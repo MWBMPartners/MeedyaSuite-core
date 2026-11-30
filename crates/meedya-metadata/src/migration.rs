@@ -43,7 +43,7 @@ use mp4ameta::{Data, DataIdent, FreeformIdent, Tag, WriteConfig};
 
 use crate::json_path::normalise_utc_datetime;
 use crate::media_check::MediaMap;
-use crate::safe_save::{save, SaveError, StepError, Target};
+use crate::safe_save::{guarded, save, SaveError, StepError, Target};
 use crate::tag_registry::{AtomTarget, KnownWrong, ReadAlias, TagRegistry, TagValueType};
 
 // ============================================================
@@ -593,8 +593,8 @@ fn contents(tag: &Tag) -> Vec<(&DataIdent, &Data)> {
 
 /// Write `tag` into the file and check it reads back exactly.
 fn write_and_read_back(tag: &Tag, file: &Path) -> Result<Tag, StepError> {
-    tag.write_with_path(file, &TAGS_ONLY)?;
-    let saved = Tag::read_from_path(file)?;
+    guarded(|| tag.write_with_path(file, &TAGS_ONLY))?;
+    let saved = guarded(|| Tag::read_from_path(file))?;
     if contents(&saved) != contents(tag) {
         return Err(StepError::Refused(
             "the tags read back differ from what was written".into(),
@@ -607,6 +607,20 @@ fn empty_images(tag: &Tag) -> usize {
     tag.data()
         .filter(|(_, d)| d.is_image() && d.is_empty())
         .count()
+}
+
+/// Roughly how much room the tags take: never less than their change in size
+/// by more than the allowance added to it.
+fn tag_bytes(tag: &Tag) -> u64 {
+    tag.data()
+        .map(|(ident, data)| {
+            let names = match ident {
+                DataIdent::Freeform { mean, name } => mean.len() + name.len() + 40,
+                DataIdent::Fourcc(_) => 8,
+            };
+            data.len() + names as u64
+        })
+        .sum()
 }
 
 /// Refuse a tag that would erase what the caller never read.
@@ -626,7 +640,7 @@ fn check_nothing_unread(found: &Tag, next: &Tag) -> Result<(), &'static str> {
 }
 
 fn read_found(target: &Target) -> Result<Tag, SaveError> {
-    Tag::read_from_path(target.path()).map_err(|e| target.error(e.into()))
+    guarded(|| Tag::read_from_path(target.path())).map_err(|e| target.error(e))
 }
 
 /// Save `next` over the file `found` was read from, in one save.
@@ -642,15 +656,23 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
 
     let mut removed = Vec::new();
     let mut kept = Vec::new();
+    if target.in_place() {
+        // There is no copy to check first, so every question the original can
+        // answer is asked before the one write.
+        let growth = tag_bytes(&new).saturating_sub(tag_bytes(found)) + 4096;
+        media
+            .check_before_writing(growth)
+            .map_err(|e| target.refused(e))?;
+        (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &new));
+        apply_removals(&mut new, &removed);
+    }
     save(
         target,
         |file| {
-            if target.in_place() {
-                // No copy to check first: rule out an overflow beforehand.
-                let growth = new.data().map(|(_, d)| d.len() + 512).sum();
-                media.check_room_to_grow(growth)?;
-            }
             let saved = write_and_read_back(&new, file)?;
+            if target.in_place() {
+                return Ok(());
+            }
             // Decided from what was read back, not from what we meant to write.
             (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &saved));
             if !removed.is_empty() {
@@ -684,10 +706,15 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
 /// and every chunk offset are checked; then one rename swaps the copy in. If
 /// another program changed the file meanwhile, the save is refused. A file
 /// with more than one hard link is changed in place instead, without crash
-/// protection. See [`SaveError`] for what each failure leaves behind.
+/// protection: it is checked as far as the original allows, written once, and
+/// read back. See [`SaveError`] for what each failure leaves behind.
 ///
 /// Permissions are kept; the modification time becomes now. Only tags are
 /// saved, not chapter changes. The caller must hold any per-file write lock.
+///
+/// It cannot remove **every** tag: a result with no tags and no pictures at
+/// all is refused, because that is also what a tag read without its tags looks
+/// like.
 pub fn edit_tags(path: &Path, edit: impl FnOnce(&mut Tag)) -> Result<MigrationReport, SaveError> {
     let target = Target::open(path)?;
     let found = read_found(&target)?;
@@ -713,10 +740,9 @@ pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, Sa
 /// to move is not rewritten.
 pub fn migrate_old_names_in_file(path: &Path) -> Result<MigrationReport, SaveError> {
     let rules = MigrationRules::bundled();
-    let found = Tag::read_from_path(path).map_err(|e| SaveError::Write {
-        path: path.into(),
-        reason: e.to_string(),
-    })?;
+    // No `Target` yet: a file with nothing to move need not be writable.
+    let found =
+        guarded(|| Tag::read_from_path(path)).map_err(|e| SaveError::unreadable(path, e))?;
     let snapshot = snapshot_of(rules, &found);
     let plan = plan_migration(rules, &snapshot, &snapshot);
     if plan.written.is_empty() && plan.removed.is_empty() {

@@ -242,4 +242,5 @@ Branch `feat/115-master-tag-list`.
 - Decisions: [docs/decisions/](../docs/decisions/README.md).
 - After independent review of PR #123: MP4 files are no longer re-saved through lofty; every save goes through a confirmed temporary copy (`safe_save`); `com.apple.iTunes` old names need proof; some old names are recognised only (D-004 to D-007).
 - After the second review: a save is refused if another program changed the file; chunk offsets are checked (`media_check`); hard-linked files are saved in place (D-008); `edit_tags` is the one-save writer hook (D-009); non-MP4 saves confirm the written fields.
+- After the third review: in-place saves check the original first and write once; the box walk follows only the real nesting; `mp4ameta` panics on damaged files become errors; fragmented files with absolute positions are refused (#124).
 

@@ -40,6 +40,8 @@ struct Offsets {
 pub(crate) struct MediaMap {
     media: Vec<MediaBox>,
     tracks: Vec<Offsets>,
+    /// Positions of the `moov` boxes. A tag change moves what follows one.
+    movies: Vec<u64>,
     /// Positions of the movie fragments (`moof`).
     fragments: Vec<u64>,
     /// Some fragment index holds positions counted from the start of the file
@@ -56,11 +58,22 @@ impl MediaMap {
         let mut file = File::open(path)?;
         let end = file.seek(SeekFrom::End(0))?;
         let mut map = Self::default();
-        map.walk(&mut file, 0, end, true)?;
+        map.walk(&mut file, 0, end, None)?;
         Ok(map)
     }
 
-    fn walk(&mut self, file: &mut File, mut at: u64, end: u64, top: bool) -> Result<(), StepError> {
+    /// Read the boxes between `at` and `end`, the content of a `parent` box
+    /// (`None` for the file itself). Only the real nesting is followed, so the
+    /// depth cannot exceed five boxes
+    /// (`moov/trak/mdia/minf/stbl`); a box found inside the wrong box, or a
+    /// container inside itself, means the file is damaged.
+    fn walk(
+        &mut self,
+        file: &mut File,
+        mut at: u64,
+        end: u64,
+        parent: Option<&[u8; 4]>,
+    ) -> Result<(), StepError> {
         let damaged = || refuse("the file structure is damaged");
         while at + 8 <= end {
             file.seek(SeekFrom::Start(at))?;
@@ -69,6 +82,9 @@ impl MediaMap {
             let mut size = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
             let mut header = 8;
             if size == 1 {
+                if end - at < 16 {
+                    return Err(damaged());
+                }
                 let mut long = [0; 8];
                 file.read_exact(&mut long)?;
                 size = u64::from_be_bytes(long);
@@ -80,8 +96,32 @@ impl MediaMap {
                 return Err(damaged());
             }
             let (content, len) = (at + header, size - header);
-            match &head[4..] {
-                b"mdat" if top => {
+            let kind = [head[4], head[5], head[6], head[7]];
+            // The box each container of interest belongs in.
+            let home: Option<Option<&[u8; 4]>> = match &kind {
+                b"moov" | b"moof" => Some(None),
+                b"trak" => Some(Some(b"moov")),
+                b"mdia" => Some(Some(b"trak")),
+                b"minf" => Some(Some(b"mdia")),
+                b"stbl" => Some(Some(b"minf")),
+                b"traf" => Some(Some(b"moof")),
+                _ => None,
+            };
+            if let Some(home) = home {
+                if home != parent {
+                    return Err(damaged());
+                }
+                match &kind {
+                    b"moov" => self.movies.push(at),
+                    b"moof" => self.fragments.push(at),
+                    _ => {}
+                }
+                self.walk(file, content, at + size, Some(&kind))?;
+                at += size;
+                continue;
+            }
+            match &kind {
+                b"mdat" if parent.is_none() => {
                     let hash = hash_of(file, content, len)?;
                     self.media.push(MediaBox {
                         start: content,
@@ -89,16 +129,9 @@ impl MediaMap {
                         hash,
                     });
                 }
-                b"moof" if top => {
-                    self.fragments.push(at);
-                    self.walk(file, content, at + size, false)?;
-                }
-                b"mfra" if top => self.absolute_fragment_positions = true,
-                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"traf" => {
-                    self.walk(file, content, at + size, false)?;
-                }
-                kind @ (b"stco" | b"co64") => {
-                    let wide = kind == b"co64";
+                b"mfra" if parent.is_none() => self.absolute_fragment_positions = true,
+                b"stco" | b"co64" if parent == Some(b"stbl") => {
+                    let wide = &kind == b"co64";
                     let width: u64 = if wide { 8 } else { 4 };
                     if len < 8 {
                         return Err(damaged());
@@ -118,7 +151,7 @@ impl MediaMap {
                         .collect();
                     self.tracks.push(Offsets { wide, values });
                 }
-                b"tfhd" if len >= 4 => {
+                b"tfhd" if parent == Some(b"traf") && len >= 4 => {
                     file.seek(SeekFrom::Start(content))?;
                     let mut flags = [0; 4];
                     file.read_exact(&mut flags)?;
@@ -133,17 +166,37 @@ impl MediaMap {
         Ok(())
     }
 
-    /// Refuse, before anything is written, a save that could push a 32-bit
-    /// offset past its limit. Only needed when there is no copy to check.
-    pub(crate) fn check_room_to_grow(&self, growth: u64) -> Result<(), StepError> {
-        let overflows = self
-            .tracks
-            .iter()
-            .filter(|t| !t.wide)
-            .flat_map(|t| &t.values)
-            .any(|v| v.saturating_add(growth) > u64::from(u32::MAX));
-        if overflows {
-            return Err(refuse(TOO_LARGE));
+    /// Everything that can be answered from the original, asked before a file
+    /// is changed **in place**, where there is no copy to check first.
+    /// `growth` is the most the tags can grow by.
+    pub(crate) fn check_before_writing(&self, growth: u64) -> Result<(), StepError> {
+        // Media present, and every offset pointing into it.
+        self.check_unchanged(self)?;
+        let &[movie] = self.movies.as_slice() else {
+            return Err(refuse("the file does not hold exactly one `moov` box"));
+        };
+        // Only what follows `moov` moves when the tags change size.
+        if self.absolute_fragment_positions && self.fragments.iter().any(|f| *f > movie) {
+            return Err(refuse(FRAGMENTS));
+        }
+        for track in &self.tracks {
+            let moving = |v: &&u64| **v > movie;
+            // The tag writer shifts a table's offsets in one pass, which is
+            // only right if they rise or all lie on the same side.
+            let moved = track.values.iter().filter(moving).count();
+            if moved != 0 && moved != track.values.len() && !track.values.is_sorted() {
+                return Err(refuse(
+                    "the chunk offsets are in an order that cannot be moved",
+                ));
+            }
+            let overflows = track
+                .values
+                .iter()
+                .filter(moving)
+                .any(|v| v.saturating_add(growth) > u64::from(u32::MAX));
+            if !track.wide && overflows {
+                return Err(refuse(TOO_LARGE));
+            }
         }
         Ok(())
     }
@@ -192,13 +245,13 @@ impl MediaMap {
         if self.fragments.len() != after.fragments.len()
             || (self.absolute_fragment_positions && self.fragments != after.fragments)
         {
-            return Err(refuse(
-                "this fragmented file records positions that cannot be moved",
-            ));
+            return Err(refuse(FRAGMENTS));
         }
         Ok(())
     }
 }
+
+const FRAGMENTS: &str = "this fragmented file records positions that cannot be moved";
 
 const TOO_LARGE: &str = "the file is too large for its 32-bit chunk offsets to move";
 
@@ -336,12 +389,117 @@ mod tests {
         at(limit - 10, limit - 5, true)
             .check_unchanged(&at(limit + 10, limit + 15, true))
             .unwrap();
+    }
 
-        assert!(before.check_room_to_grow(5).is_ok());
-        assert!(before.check_room_to_grow(6).is_err());
-        assert!(at(limit - 10, limit - 5, true)
-            .check_room_to_grow(1000)
+    /// A `moov` at `movie` and one media box at `start` with one offset in it.
+    fn near_limit(movie: u64, start: u64, offset: u64, wide: bool) -> MediaMap {
+        MediaMap {
+            media: vec![MediaBox {
+                start,
+                len: 100,
+                hash: 1,
+            }],
+            tracks: vec![Offsets {
+                wide,
+                values: vec![offset],
+            }],
+            movies: vec![movie],
+            ..MediaMap::default()
+        }
+    }
+
+    #[test]
+    fn room_to_grow_matters_only_for_offsets_that_would_move() {
+        let limit = u64::from(u32::MAX);
+        // Media after `moov`: it moves.
+        let after = near_limit(0, limit - 10, limit - 5, false);
+        assert!(after.check_before_writing(5).is_ok());
+        assert!(after.check_before_writing(6).is_err());
+        assert!(near_limit(0, limit - 10, limit - 5, true)
+            .check_before_writing(1000)
             .is_ok());
+        // Media before `moov`: nothing moves, however close to the limit.
+        let before = near_limit(limit, limit - 200, limit - 150, false);
+        assert!(before.check_before_writing(1 << 30).is_ok());
+    }
+
+    #[test]
+    fn in_place_checks_are_answered_from_the_original() {
+        let good = near_limit(0, 100, 150, false);
+        good.check_before_writing(10).unwrap();
+        let mut no_moov = good.clone();
+        no_moov.movies.clear();
+        let mut two = good.clone();
+        two.movies.push(500);
+        let mut no_media = good.clone();
+        no_media.media.clear();
+        let mut outside = good.clone();
+        outside.tracks[0].values[0] = 5;
+        let mut absolute = good.clone();
+        absolute.fragments = vec![90];
+        absolute.absolute_fragment_positions = true;
+        let mut unsorted = near_limit(120, 100, 150, false);
+        unsorted.tracks[0].values = vec![150, 110];
+        for (name, map) in [
+            ("no moov", no_moov),
+            ("two moov", two),
+            ("no media", no_media),
+            ("outside", outside),
+            ("absolute", absolute),
+            ("unsorted", unsorted),
+        ] {
+            assert!(map.check_before_writing(10).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn malformed_sizes_are_errors() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let sized = |size: u32, rest: &[u8]| {
+            let mut b = size.to_be_bytes().to_vec();
+            b.extend(b"moov");
+            b.extend(rest);
+            b
+        };
+        let long = |size: u64| sized(1, &size.to_be_bytes());
+        let cases = [
+            sized(1, &[]),
+            sized(1, &[0; 4]),
+            sized(2, &[]),
+            sized(7, &[]),
+            sized(9, &[]),
+            sized(u32::MAX, &[]),
+            long(0),
+            long(15),
+            long(17),
+            long(u64::MAX),
+            // A table that claims more entries than it holds.
+            [b"stbl", b"minf", b"mdia", b"trak", b"moov"].iter().fold(
+                boxed(b"stco", &[0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]),
+                |inner, k| boxed(k, &inner),
+            ),
+            // A container inside itself, and in the wrong place.
+            boxed(b"moov", &boxed(b"moov", &[])),
+            boxed(b"moov", &boxed(b"stbl", &[])),
+            boxed(b"traf", &[]),
+        ];
+        for (n, bytes) in cases.iter().enumerate() {
+            std::fs::write(file.path(), bytes).unwrap();
+            assert!(MediaMap::read(file.path()).is_err(), "case {n}");
+        }
+        // Every truncation of a good file is read or refused, never a crash.
+        let good = [
+            [b"stbl", b"minf", b"mdia", b"trak", b"moov"]
+                .iter()
+                .fold(boxed(b"co64", &[0; 8]), |inner, k| boxed(k, &inner)),
+            long(16),
+            boxed(b"mdat", b"AAAA"),
+        ]
+        .concat();
+        for end in 0..=good.len() {
+            std::fs::write(file.path(), &good[..end]).unwrap();
+            let _ = MediaMap::read(file.path());
+        }
     }
 
     #[test]

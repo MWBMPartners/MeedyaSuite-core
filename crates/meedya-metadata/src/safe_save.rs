@@ -54,6 +54,16 @@ pub enum SaveError {
     InPlace { path: PathBuf, reason: String },
 }
 
+impl SaveError {
+    /// The file could not even be read.
+    pub(crate) fn unreadable(path: &Path, error: StepError) -> Self {
+        Self::Write {
+            path: path.into(),
+            reason: error.reason(),
+        }
+    }
+}
+
 /// What went wrong while changing or checking a file.
 #[derive(Debug)]
 pub(crate) enum StepError {
@@ -87,6 +97,20 @@ impl From<mp4ameta::Error> for StepError {
 impl From<io::Error> for StepError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+/// Run `mp4ameta` on a file. Some damaged files make it panic instead of
+/// returning an error; the panic becomes an error here. (A program built with
+/// `panic = "abort"` still stops.)
+pub(crate) fn guarded<T>(
+    work: impl FnOnce() -> Result<T, mp4ameta::Error>,
+) -> Result<T, StepError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(StepError::Other(
+            "the file is damaged in a way the tag library cannot handle".into(),
+        )),
     }
 }
 
@@ -235,10 +259,12 @@ impl Target {
     }
 
     pub(crate) fn error(&self, error: StepError) -> SaveError {
-        SaveError::Write {
-            path: self.given.clone(),
-            reason: error.reason(),
-        }
+        SaveError::unreadable(&self.given, error)
+    }
+
+    /// A check said no before anything was written.
+    pub(crate) fn refused(&self, error: StepError) -> SaveError {
+        self.refusal(&error.reason())
     }
 
     pub(crate) fn refusal(&self, reason: &str) -> SaveError {
@@ -266,6 +292,10 @@ impl Target {
 /// `change` edits the file it is given (the temporary copy, or the original
 /// when [`Target::in_place`]); `confirm` checks that same file afterwards.
 ///
+/// In place, there is nothing to throw away: **the caller must make every
+/// check it can before calling this**, because any failure of `change` or
+/// `confirm` is reported as [`SaveError::InPlace`].
+///
 /// A symbolic link is followed, so the file it points to is saved and the
 /// link stays. Permissions are kept, and owner, group and (on Linux and
 /// macOS) extended attributes as far as the system allows. The modification
@@ -291,14 +321,8 @@ fn save_in_place(
         path: target.given.clone(),
         reason: e.reason(),
     };
-    change(&target.real).map_err(|e| match e {
-        // Said no before writing anything.
-        StepError::Refused(reason) => SaveError::NotConfirmed {
-            path: target.given.clone(),
-            reason,
-        },
-        other => failed(other),
-    })?;
+    // Whatever fails from here on, the file may have been written to.
+    change(&target.real).map_err(failed)?;
     confirm(&target.real).map_err(failed)?;
     flush(&target.real).map_err(|e| failed(e.into()))
 }
@@ -344,9 +368,19 @@ fn save_through_copy(
         reason: e.reason(),
     })?;
 
-    flush(&temp).map_err(|e| io_error(path, "flush the temporary copy to disk", e))?;
+    // Opened first: the details given next may not allow opening it later.
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&temp)
+        .map_err(|e| io_error(path, "open the temporary copy", e))?;
     keep_details(&target.real, &metadata, &temp)
         .map_err(|e| io_error(path, "keep the permissions", e))?;
+    // Last, so that the owner, attributes and permissions are on disk too.
+    handle
+        .sync_all()
+        .map_err(|e| io_error(path, "flush the temporary copy to disk", e))?;
+    drop(handle);
 
     // As late as possible: only the rename follows.
     target.check_not_changed()?;
@@ -625,15 +659,6 @@ mod tests {
         std::fs::hard_link(&f.file, &other).unwrap();
         assert!(f.target().in_place());
 
-        let refused = save(
-            &f.target(),
-            |_| Err(StepError::Refused("no room".into())),
-            approve,
-        )
-        .unwrap_err();
-        assert!(matches!(refused, SaveError::NotConfirmed { .. }));
-        assert_eq!(std::fs::read(&other).unwrap(), ORIGINAL);
-
         let failed = save(
             &f.target(),
             |file| {
@@ -680,5 +705,22 @@ mod tests {
             xattr::get(&f.file, "user.meedya.test").unwrap().as_deref(),
             Some(&b"kept"[..])
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_failed_check_after_writing_in_place_is_never_reported_as_untouched() {
+        let f = Folder::new();
+        std::fs::hard_link(&f.file, f.dir.path().join("other")).unwrap();
+        let error = save(
+            &f.target(),
+            |file| {
+                scribble(file)?;
+                Err(StepError::Refused("read back differently".into()))
+            },
+            approve,
+        )
+        .unwrap_err();
+        assert!(matches!(error, SaveError::InPlace { .. }), "{error}");
     }
 }

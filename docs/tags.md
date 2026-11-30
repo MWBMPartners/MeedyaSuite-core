@@ -114,7 +114,8 @@ The checks on the copy: the tags are exactly what was meant; the audio and
 video data is unchanged; and every track's chunk offsets (`stco`, `co64`) still
 point at the same byte of the same media box. A save that would push a 32-bit
 offset past its limit is refused, and so is a fragmented file that records
-positions which would have to move.
+positions which would have to move. A file whose box structure is damaged, or
+that makes the tag library fail, gives an error and is left alone.
 
 A failure or crash before the rename leaves the original intact.
 
@@ -123,8 +124,12 @@ A failure or crash before the rename leaves the original intact.
   between the last look and the rename, or one that keeps the length, time and
   identity, cannot be noticed. Apps still need their own per-file lock.
 - **Hard links:** a file with more than one is changed **in place**, so every
-  name keeps seeing it. This has **no crash protection**: a crash, a full disk
-  or a failure can leave it damaged, reported as `SaveError::InPlace`.
+  name keeps seeing it. Everything the original can answer is checked first
+  (media present, offsets pointing into it and able to move, one `moov`, no
+  fragment positions that would move); a refusal then is
+  `SaveError::NotConfirmed` with the file untouched. It is written once and read
+  back. This has **no crash protection**: a crash, a full disk or any failure
+  after writing began can leave it damaged, reported as `SaveError::InPlace`.
 - **Artwork:** a tag read without its pictures, or without any tags, is refused.
   Removing or replacing artwork on purpose works.
 - **Permission to write:** the file must be writable by this user, as for an
@@ -143,6 +148,19 @@ A failure or crash before the rename leaves the original intact.
   tested). The modification time becomes now.
 - A killed process can leave a `.meedya-save-*.tmp` file behind; delete it.
 - Only tags are saved. Chapter changes made on the tag object are not.
+- `edit_tags` cannot remove **every** tag: a result with no tags and no
+  pictures at all is refused, because a tag read without its tags looks the
+  same. Leave at least one tag, or clear the file with another tool.
+
+#### Fragmented MP4
+
+A fragmented file keeps its media in many pieces. Where the pieces record their
+positions relative to themselves (the CMAF style, `default-base-is-moof`) and
+there is no index at the end, tags can be saved. Where they record positions
+from the start of the file (`tfhd` base data offset, or an `mfra` index), and a
+tag change would move them, the save is **refused**: nothing here rewrites those
+positions (issue #124). `ffmpeg`'s fragmented output (without
+`default_base_moof`, or with its index) and `MP4Box -frag` are of this kind.
 
 **Other formats** (`tag_io` on FLAC, MP3 and so on) are saved the same way, and
 the copy must hold the fields that were written. So a value `lofty` cannot
@@ -173,6 +191,9 @@ and `plan_migration` are pure functions, for dry runs and tests.
 - Reading through `tag_io::read_tags` still uses `lofty`, which shows only part
   of some several-value tags. Read with `mp4ameta` when that matters.
 - Offsets inside encryption boxes (`saio`) are not checked.
+- A crafted or damaged file can make `mp4ameta` panic. The library turns that
+  into an error, but the panic message is still printed (and a program's panic
+  hook still runs); a program built with `panic = "abort"` stops.
 
 <!-- generated from tags.toml: do not edit below this line -->
 
