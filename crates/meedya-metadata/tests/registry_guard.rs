@@ -334,13 +334,43 @@ fn golden() -> String {
     lines.join("\n") + "\n"
 }
 
-fn short(namespace: &str, name: &str) -> String {
-    let ns = match namespace {
-        "com.apple.iTunes" => "it",
-        "MeedyaMeta" => "mm",
-        other => other,
-    };
-    format!("`{ns}:{name}`")
+/// A tag name as the tables print it: always with the whole group name.
+fn shown(namespace: &str, name: &str) -> String {
+    format!("`{namespace}:{name}`")
+}
+
+/// No document may shorten a tag group's name (D-010).
+#[test]
+fn no_document_abbreviates_a_tag_group() {
+    let docs = manifest("../../docs");
+    let mut files = vec![manifest("../../README.md"), manifest("tags.toml")];
+    for folder in [docs.clone(), docs.join("decisions")] {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "md") {
+                files.push(path);
+            }
+        }
+    }
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for short in [["m", "m:"].concat(), ["i", "t:"].concat()] {
+            for (at, _) in text.match_indices(&short) {
+                let before = text[..at].chars().next_back();
+                // Not an abbreviation: part of a longer word ("unit:"), the
+                // English word before a space, or a time such as "[mm:ss.xx]".
+                let a_word = before.is_some_and(char::is_alphanumeric);
+                let after = &text[at + short.len()..];
+                let no_name = after.chars().next().is_none_or(char::is_whitespace);
+                assert!(
+                    a_word || no_name || after.starts_with("ss"),
+                    "{}: write the group name in full near {:?}",
+                    path.display(),
+                    after.chars().take(30).collect::<String>()
+                );
+            }
+        }
+    }
 }
 
 fn list(items: impl IntoIterator<Item = String>) -> String {
@@ -354,10 +384,10 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 
 fn tables() -> String {
     let r = bundled();
-    let names = |atoms: &[AtomTarget]| list(atoms.iter().map(|a| short(&a.namespace, &a.name)));
+    let names = |atoms: &[AtomTarget]| list(atoms.iter().map(|a| shown(&a.namespace, &a.name)));
     let olds = |aliases: &[ReadAlias]| {
         list(aliases.iter().map(|a| {
-            let old = short(&a.namespace, &a.name);
+            let old = shown(&a.namespace, &a.name);
             if a.never_move {
                 return format!("{old}: recognised only, never moved or removed");
             }
@@ -365,12 +395,12 @@ fn tables() -> String {
                 "removed, value known wrong".to_string()
             } else {
                 a.to.iter()
-                    .map(|t| short(&t.namespace, &t.name))
+                    .map(|t| shown(&t.namespace, &t.name))
                     .collect::<Vec<_>>()
                     .join(" + ")
             };
             if let Some(f) = &a.former_ids {
-                let former = short(&f.namespace, &f.name);
+                let former = shown(&f.namespace, &f.name);
                 write!(
                     to,
                     " (added to {former} if a different ID is already there)"
@@ -381,7 +411,7 @@ fn tables() -> String {
                 let proof: Vec<_> = a
                     .proof
                     .iter()
-                    .map(|p| short(&p.namespace, &p.name))
+                    .map(|p| shown(&p.namespace, &p.name))
                     .collect();
                 write!(to, ". Proof needed: {}", proof.join(" or ")).unwrap();
             }
