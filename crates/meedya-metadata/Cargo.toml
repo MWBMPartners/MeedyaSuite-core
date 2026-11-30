@@ -12,8 +12,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true }
 log = { workspace = true }
 lofty = { workspace = true }
 mp4ameta = "0.13"
 meedya-codecs = { workspace = true }
 meedya-fingerprint = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

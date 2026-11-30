@@ -6,12 +6,27 @@
 //
 // Adding a new metadata tag requires only editing the TOML config —
 // zero Rust code changes.
+//
+// This is the one parser of `tags.toml`; `registry.rs` (the mp4ameta surface)
+// builds its types from [`TagRegistry::bundled`].
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use serde::Deserialize;
 
 use crate::error::MetadataError;
+use crate::names::{
+    ALBUM_ARTIST_ATOM, BPM_ATOM, GENERIC_NAMESPACE, ITUNES_NAMESPACE, LYRICS_ATOM,
+    MEEDYA_NAMESPACE, STANDARD_NAMESPACE,
+};
+
+/// The master tag list compiled into the library.
+const BUNDLED_TAGS_TOML: &str = include_str!("../tags.toml");
+
+static BUNDLED: LazyLock<TagRegistry> = LazyLock::new(|| {
+    TagRegistry::from_toml(BUNDLED_TAGS_TOML).expect("Failed to parse compiled-in tags.toml")
+});
 
 // ============================================================
 // Public Types
@@ -35,6 +50,10 @@ pub struct TagRegistry {
     pub track_tags: Vec<TagDefinition>,
     /// Namespace aliases (e.g., "itunes" -> "com.apple.iTunes").
     pub namespaces: HashMap<String, String>,
+    /// `[local.*]` entries: tags not read from the source JSON.
+    pub local_tags: Vec<LocalTagDefinition>,
+    /// `[registry] schema_version`; 1 when the file does not say.
+    pub schema_version: u32,
 }
 
 /// A single tag definition.
@@ -48,6 +67,84 @@ pub struct TagDefinition {
     pub value_type: TagValueType,
     /// Target atoms to write this value to.
     pub atoms: Vec<AtomTarget>,
+    /// Paths tried in order when `json_path` gives no value.
+    pub fallback_paths: Vec<String>,
+    /// `false`: the automatic pass skips this entry; the app writes it.
+    pub auto_write: bool,
+    /// A standard atom the writer also sets (only `aART` is supported).
+    pub writes_standard: Option<String>,
+    /// Old names: accepted when reading, never written.
+    pub read_aliases: Vec<ReadAlias>,
+    /// Standard atoms with the same meaning (documentation only).
+    pub standard: Vec<String>,
+    /// Documentation only.
+    pub description: Option<String>,
+}
+
+impl TagDefinition {
+    /// The string this entry takes from `json`: `json_path` first, then each
+    /// of `fallback_paths`. An entry with fallbacks also skips empty strings.
+    pub fn value_from(&self, json: &serde_json::Value) -> Option<String> {
+        std::iter::once(&self.json_path)
+            .chain(&self.fallback_paths)
+            .filter_map(|path| crate::json_path::extract_json_value(json, path))
+            .filter_map(|value| crate::json_path::value_to_string(&value, &self.value_type))
+            .find(|s| self.fallback_paths.is_empty() || !s.is_empty())
+    }
+}
+
+/// An old tag name and what replaced it. See [`crate::migration`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAlias {
+    /// Full namespace of the old name.
+    pub namespace: String,
+    /// The old name (case matters).
+    pub name: String,
+    /// The name(s) that replaced it. Empty only when `known_wrong` is set.
+    pub to: Vec<AtomTarget>,
+    /// Set when the old value is known to be wrong and is not carried over.
+    pub known_wrong: Option<KnownWrong>,
+    /// Documentation only.
+    pub note: Option<String>,
+}
+
+/// How to recognise an old value that is known to be wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownWrong {
+    /// The value is a JSON array written as text (a list of album IDs stored
+    /// where a date belongs).
+    JsonList,
+}
+
+/// A tag that is not read from the source JSON (`[local.<id>]`).
+#[derive(Debug, Clone)]
+pub struct LocalTagDefinition {
+    pub id: String,
+    /// "album" or "track".
+    pub scope: TagScope,
+    /// Fixed names. Empty when the entry only has a `name_pattern`.
+    pub atoms: Vec<AtomTarget>,
+    /// A family of names, with a `{Placeholder}` in the name.
+    pub name_pattern: Option<AtomTarget>,
+    /// What the value looks like.
+    pub value: String,
+    /// Where the value comes from.
+    pub source: String,
+    pub description: Option<String>,
+    /// Old names: accepted when reading, never written.
+    pub read_aliases: Vec<ReadAlias>,
+}
+
+/// One name in the master list, for readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownAtom<'a> {
+    pub namespace: &'a str,
+    pub name: &'a str,
+    /// The id of the entry that lists it.
+    pub entry_id: &'a str,
+    pub scope: TagScope,
+    /// `true` for an old name (read, never written).
+    pub is_alias: bool,
 }
 
 /// Rules for converting a JSON value to a metadata string.
@@ -65,10 +162,13 @@ pub enum TagValueType {
     Array,
     /// First element of a JSON string array.
     FirstOfArray,
+    /// A date or date-time, written as UTC `YYYY-MM-DDTHH:MM:SSZ`. Anything
+    /// unreadable gives no value.
+    UtcDateTime,
 }
 
 /// A target metadata atom/field (namespace + name).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtomTarget {
     /// Full namespace string (e.g., "com.apple.iTunes" or "MeedyaMeta").
     pub namespace: String,
@@ -83,11 +183,20 @@ pub struct AtomTarget {
 #[derive(Deserialize)]
 struct RawTagsToml {
     #[serde(default)]
+    registry: RawRegistryTable,
+    #[serde(default)]
     namespaces: HashMap<String, String>,
     #[serde(default)]
     album: HashMap<String, RawTagDefinition>,
     #[serde(default)]
     track: HashMap<String, RawTagDefinition>,
+    #[serde(default)]
+    local: HashMap<String, RawLocalDefinition>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawRegistryTable {
+    schema_version: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -95,12 +204,44 @@ struct RawTagDefinition {
     json_path: String,
     value_type: String,
     atoms: Vec<RawAtom>,
+    #[serde(default)]
+    fallback_paths: Vec<String>,
+    auto_write: Option<bool>,
+    writes_standard: Option<String>,
+    #[serde(default)]
+    read_aliases: Vec<RawAlias>,
+    #[serde(default)]
+    standard: Vec<String>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawLocalDefinition {
+    scope: String,
+    #[serde(default)]
+    atoms: Vec<RawAtom>,
+    name_pattern: Option<RawAtom>,
+    value: String,
+    source: String,
+    description: Option<String>,
+    #[serde(default)]
+    read_aliases: Vec<RawAlias>,
 }
 
 #[derive(Deserialize)]
 struct RawAtom {
     namespace: String,
     name: String,
+}
+
+#[derive(Deserialize)]
+struct RawAlias {
+    namespace: String,
+    name: String,
+    #[serde(default)]
+    to: Vec<RawAtom>,
+    known_wrong: Option<String>,
+    note: Option<String>,
 }
 
 // ============================================================
@@ -110,8 +251,8 @@ struct RawAtom {
 /// Standard namespace aliases used across MeedyaSuite apps.
 fn default_namespaces() -> HashMap<String, String> {
     let mut m = HashMap::new();
-    m.insert("itunes".into(), "com.apple.iTunes".into());
-    m.insert("meedya".into(), "MeedyaMeta".into());
+    m.insert("itunes".into(), ITUNES_NAMESPACE.into());
+    m.insert("meedya".into(), MEEDYA_NAMESPACE.into());
     m
 }
 
@@ -120,6 +261,45 @@ fn default_namespaces() -> HashMap<String, String> {
 // ============================================================
 
 impl TagRegistry {
+    /// The master tag list compiled into this library.
+    pub fn bundled() -> &'static TagRegistry {
+        &BUNDLED
+    }
+
+    /// Every name in the list, old names included, for code that reads files.
+    /// Families of names (`name_pattern`) are not listed.
+    pub fn all_atoms(&self) -> Vec<KnownAtom<'_>> {
+        let json = self
+            .album_tags
+            .iter()
+            .map(|d| (TagScope::Album, d))
+            .chain(self.track_tags.iter().map(|d| (TagScope::Track, d)))
+            .map(|(scope, d)| (d.id.as_str(), scope, &d.atoms, &d.read_aliases));
+        let local = self
+            .local_tags
+            .iter()
+            .map(|d| (d.id.as_str(), d.scope, &d.atoms, &d.read_aliases));
+
+        let mut out = Vec::new();
+        for (entry_id, scope, atoms, aliases) in json.chain(local) {
+            out.extend(atoms.iter().map(|a| KnownAtom {
+                namespace: &a.namespace,
+                name: &a.name,
+                entry_id,
+                scope,
+                is_alias: false,
+            }));
+            out.extend(aliases.iter().map(|a| KnownAtom {
+                namespace: &a.namespace,
+                name: &a.name,
+                entry_id,
+                scope,
+                is_alias: true,
+            }));
+        }
+        out
+    }
+
     /// Parse a tag registry from TOML content.
     ///
     /// The TOML should have optional `[namespaces]`, `[album.*]`, and
@@ -149,10 +329,19 @@ impl TagRegistry {
             .collect::<Result<_, _>>()?;
         track_tags.sort_by(|a, b| a.id.cmp(&b.id));
 
+        let mut local_tags: Vec<LocalTagDefinition> = raw
+            .local
+            .into_iter()
+            .map(|(id, def)| convert_local(id, def, &namespaces))
+            .collect::<Result<_, _>>()?;
+        local_tags.sort_by(|a, b| a.id.cmp(&b.id));
+
         Ok(TagRegistry {
             album_tags,
             track_tags,
             namespaces,
+            local_tags,
+            schema_version: raw.registry.schema_version.unwrap_or(1),
         })
     }
 
@@ -208,6 +397,7 @@ fn convert_definition(
         "u64" => TagValueType::U64,
         "array" => TagValueType::Array,
         "first_of_array" => TagValueType::FirstOfArray,
+        "utc_datetime" => TagValueType::UtcDateTime,
         other => {
             return Err(MetadataError::UnknownValueType {
                 tag_id: id,
@@ -216,27 +406,134 @@ fn convert_definition(
         }
     };
 
-    let atoms = raw
+    if let Some(bad) = raw
         .atoms
-        .into_iter()
-        .map(|raw_atom| {
-            let full_ns = namespaces
-                .get(&raw_atom.namespace)
-                .cloned()
-                .unwrap_or_else(|| raw_atom.namespace.clone());
-            Ok(AtomTarget {
-                namespace: full_ns,
-                name: raw_atom.name,
-            })
-        })
-        .collect::<Result<Vec<_>, MetadataError>>()?;
+        .iter()
+        .find(|a| a.namespace == STANDARD_NAMESPACE || a.namespace == GENERIC_NAMESPACE)
+    {
+        return Err(invalid(
+            &id,
+            format!("'{}' atoms belong in a [local.*] entry", bad.namespace),
+        ));
+    }
+    if let Some(name) = raw.writes_standard.as_deref() {
+        if name != ALBUM_ARTIST_ATOM {
+            return Err(invalid(&id, format!("writes_standard cannot be '{name}'")));
+        }
+    }
 
     Ok(TagDefinition {
+        atoms: convert_atoms(raw.atoms, namespaces),
+        read_aliases: convert_aliases(&id, raw.read_aliases, namespaces)?,
         id,
         json_path: raw.json_path,
         value_type,
-        atoms,
+        fallback_paths: raw.fallback_paths,
+        auto_write: raw.auto_write.unwrap_or(true),
+        writes_standard: raw.writes_standard,
+        standard: raw.standard,
+        description: raw.description,
     })
+}
+
+fn convert_local(
+    id: String,
+    raw: RawLocalDefinition,
+    namespaces: &HashMap<String, String>,
+) -> Result<LocalTagDefinition, MetadataError> {
+    let scope = match raw.scope.as_str() {
+        "album" => TagScope::Album,
+        "track" => TagScope::Track,
+        other => return Err(invalid(&id, format!("unknown scope '{other}'"))),
+    };
+    let atoms = convert_atoms(raw.atoms, namespaces);
+    if atoms.is_empty() && raw.name_pattern.is_none() {
+        return Err(invalid(&id, "needs atoms or a name_pattern".into()));
+    }
+    for atom in &atoms {
+        if atom.namespace == STANDARD_NAMESPACE
+            && ![ALBUM_ARTIST_ATOM, LYRICS_ATOM, BPM_ATOM].contains(&atom.name.as_str())
+        {
+            return Err(invalid(
+                &id,
+                format!("unknown standard atom '{}'", atom.name),
+            ));
+        }
+    }
+    Ok(LocalTagDefinition {
+        read_aliases: convert_aliases(&id, raw.read_aliases, namespaces)?,
+        id,
+        scope,
+        atoms,
+        name_pattern: raw.name_pattern.map(|a| convert_atom(a, namespaces)),
+        value: raw.value,
+        source: raw.source,
+        description: raw.description,
+    })
+}
+
+fn convert_atom(raw: RawAtom, namespaces: &HashMap<String, String>) -> AtomTarget {
+    AtomTarget {
+        namespace: namespaces
+            .get(&raw.namespace)
+            .cloned()
+            .unwrap_or(raw.namespace),
+        name: raw.name,
+    }
+}
+
+fn convert_atoms(raw: Vec<RawAtom>, namespaces: &HashMap<String, String>) -> Vec<AtomTarget> {
+    raw.into_iter()
+        .map(|a| convert_atom(a, namespaces))
+        .collect()
+}
+
+fn convert_aliases(
+    id: &str,
+    raw: Vec<RawAlias>,
+    namespaces: &HashMap<String, String>,
+) -> Result<Vec<ReadAlias>, MetadataError> {
+    raw.into_iter()
+        .map(|alias| {
+            let known_wrong = match alias.known_wrong.as_deref() {
+                None => None,
+                Some("json_list") => Some(KnownWrong::JsonList),
+                Some(other) => return Err(invalid(id, format!("unknown known_wrong '{other}'"))),
+            };
+            let to = convert_atoms(alias.to, namespaces);
+            // Exactly one of the two: a name to move to, or a reason to drop.
+            if to.is_empty() == known_wrong.is_none() {
+                return Err(invalid(
+                    id,
+                    format!("alias '{}' needs either `to` or `known_wrong`", alias.name),
+                ));
+            }
+            if let Some(bad) = to
+                .iter()
+                .find(|t| t.namespace == STANDARD_NAMESPACE && t.name != ALBUM_ARTIST_ATOM)
+            {
+                return Err(invalid(
+                    id,
+                    format!("an alias cannot move to standard atom '{}'", bad.name),
+                ));
+            }
+            let namespace = namespaces
+                .get(&alias.namespace)
+                .cloned()
+                .unwrap_or(alias.namespace);
+            Ok(ReadAlias {
+                namespace,
+                name: alias.name,
+                to,
+                known_wrong,
+                note: alias.note,
+            })
+        })
+        .collect()
+}
+
+fn invalid(id: &str, reason: String) -> MetadataError {
+    MetadataError::RegistryParseError(format!("tag '{id}': {reason}"))
 }
 
 #[cfg(test)]

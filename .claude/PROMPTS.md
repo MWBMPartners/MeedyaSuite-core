@@ -14,7 +14,7 @@ Add a new tag to crates/meedya-metadata/tags.toml:
 - Value type: [string | bool | u32 | u64 | array | first_of_array]
 - Atom targets: [list of (namespace, atom name) pairs]
 
-After editing, bump the test count in registry.rs (album_tags_count or track_tags_count) and run `cargo test -p meedya-metadata`. No other Rust code should need to change — the registry is config-driven.
+After editing, bump the test count in registry.rs (album_tags_count or track_tags_count), run `UPDATE_GOLDEN=1 cargo test -p meedya-metadata --test registry_guard`, review the golden file and docs/tags.md, then run `cargo test -p meedya-metadata`. No other Rust code should need to change — the registry is config-driven. A renamed tag keeps its old name under `read_aliases`.
 ```
 
 ---

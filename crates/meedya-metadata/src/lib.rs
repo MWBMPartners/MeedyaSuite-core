@@ -13,6 +13,10 @@
 // - `tag_registry` — TOML-driven definitions (`TagDefinition`, `TagScope`).
 // - `json_path` — dot-path extraction with array indexing.
 //
+// **The master tag list** is `tags.toml`; both surfaces read it. `names`
+// holds the shared name constants, and `migration` holds the rule every
+// MeedyaSuite app must follow for old tag names (see `docs/tags.md`).
+//
 // **mp4ameta-backed (sandbox / App Store safe — no subprocess spawning):**
 // - `registry` — Tag definitions from `tags.toml`, JSON path extraction,
 //   value type conversion. The `TAG_REGISTRY` static provides cached access.
@@ -27,6 +31,8 @@ pub mod codec_tags;
 pub mod common_tags;
 mod error;
 pub mod json_path;
+pub mod migration;
+pub mod names;
 pub mod playback_bounds;
 pub mod registry;
 pub mod tag_io;
@@ -36,9 +42,16 @@ pub mod writer;
 
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
-pub use json_path::{extract_json_value, value_to_string};
+pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
+pub use migration::{
+    migrate_old_names, migrate_old_names_in_file, plan_migration, plan_removals, plan_writes,
+    write_migrating, KeptReason, MigrationReport, MigrationRules, TagKey, TagSnapshot, TagValues,
+};
 pub use tag_io::{
     read_tags, write_acoustid_tags, write_registry_tags, write_replaygain_tags, write_tags, TagMap,
 };
-pub use tag_registry::{AtomTarget, TagDefinition, TagRegistry, TagScope, TagValueType};
+pub use tag_registry::{
+    AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias, TagDefinition, TagRegistry,
+    TagScope, TagValueType,
+};
 pub use template::{TagSource, Template, TemplateError};

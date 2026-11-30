@@ -29,6 +29,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Decision register shape
+        run: python3 tools/audit-checks/check_decisions_recorded.py
+
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 

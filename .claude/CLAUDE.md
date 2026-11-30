@@ -104,7 +104,7 @@ cargo doc   --workspace --no-deps --open      # exhaustive auto-generated docs
 
 ### Adding a metadata tag
 
-Edit `crates/meedya-metadata/tags.toml` (see the procedure in [PROMPTS.md → Adding a new metadata tag](PROMPTS.md#adding-a-new-metadata-tag)). Zero Rust changes. Bump test count in `registry.rs`.
+Edit `crates/meedya-metadata/tags.toml` (see the procedure in [PROMPTS.md → Adding a new metadata tag](PROMPTS.md#adding-a-new-metadata-tag)). It is the master tag list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)). Never delete or rename a name without listing the old one in `read_aliases`; the old-name rule there is binding for all apps. Decisions: [docs/decisions/](../docs/decisions/README.md).
 
 ### Adding a workspace crate
 

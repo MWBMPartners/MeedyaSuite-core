@@ -52,17 +52,37 @@
 #   Industry std: Established names where they exist (LABEL, COPYRIGHT, etc.)
 #   MeedyaMeta:   "Apple*" prefix (e.g., AppleRecordLabel, AppleReleaseDate)
 #
-# ## What This File Does NOT Cover
+# ## Optional keys on [album.*] / [track.*] entries
 #
-# The following tags are written by Rust functions because they have
-# conditional logic that doesn't fit a declarative TOML model:
+#   fallback_paths  — Tried in order after `json_path`.
+#   auto_write      — `false`: the automatic pass skips the entry; the app
+#                     writes it itself. Default `true`.
+#   writes_standard — Also set this standard atom (only "aART" is supported).
+#   read_aliases    — Old names. Readers accept them. Nothing writes them.
+#                     When an app writes a file anyway they are moved to the
+#                     new names (see src/migration.rs and docs/tags.md).
+#                       to          — the new name(s)
+#                       known_wrong — "json_list": the old value is known to be
+#                                     wrong; it is removed, not carried over
+#                     An old name listed by more than one entry is ambiguous:
+#                     it is never copied, only removed once every name it
+#                     could have meant holds its value.
+#   standard        — Standard atom(s) with the same meaning (documentation).
+#   description     — Documentation.
 #
-#   - Codec-specific: isLossless (ALAC only), SpatialType (Atmos only)
-#   - Always-on local: SourceStore, EncodeSource, iTunesMediaType, isMedley
-#   - Channel detection: ChannelConfig (via ffprobe, not API)
+# `value_type` may also be "utc_datetime": written as `YYYY-MM-DDTHH:MM:SSZ`;
+# an unreadable date writes nothing.
 #
-# @see registry.rs — Rust module that loads and queries this file
-# @see writer.rs — Calls write_tags_from_registry()
+# ## Tags not read from the API JSON
+#
+# `[local.<id>]` sections list every other tag a MeedyaSuite app or this
+# library writes. Apps or Rust functions write them; this file is the record
+# of their names.
+#
+# This file is the master tag list for every MeedyaSuite app.
+#
+[registry]
+schema_version = 2
 
 # ============================================================
 # Album-Scope Tags
@@ -78,19 +98,35 @@ atoms = [
     { namespace = "itunes", name = "AlbumAdvisory" },
     { namespace = "meedya", name = "AppleAlbumContentRating" },
 ]
+standard = ["rtng"]
+read_aliases = [
+    { namespace = "meedya", name = "AlbumContentRating", to = [{ namespace = "meedya", name = "AppleAlbumContentRating" }] },
+]
 
 [album.artist_id]
 json_path = "relationships.artists.data[0].id"
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "AlbumArtistID" },
+    { namespace = "meedya", name = "AppleMusicAlbumArtistId" },
+]
+read_aliases = [
+    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "AlbumArtistID" }], note = "written from both the album and the track entry" },
+    { namespace = "meedya", name = "AppleArtistID", to = [{ namespace = "meedya", name = "AppleMusicAlbumArtistId" }], note = "written from both the album and the track entry" },
 ]
 
 [album.artist_name]
 json_path = "attributes.artistName"
 value_type = "string"
 atoms = [
-    { namespace = "itunes", name = "AlbumArtistSort" },
+    { namespace = "meedya", name = "AppleAlbumArtistName" },
+]
+writes_standard = "aART"
+standard = ["aART"]
+read_aliases = [
+    { namespace = "itunes", name = "AlbumArtistSort", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }], note = "held the display name, not a sort name" },
+    { namespace = "itunes", name = "ArtistName", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }] },
+    { namespace = "meedya", name = "AlbumArtistName", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }] },
 ]
 
 [album.genre]
@@ -98,6 +134,11 @@ json_path = "attributes.genreNames"
 value_type = "first_of_array"
 atoms = [
     { namespace = "itunes", name = "AlbumGenre" },
+    { namespace = "meedya", name = "AppleAlbumGenre" },
+]
+standard = ["©gen"]
+read_aliases = [
+    { namespace = "meedya", name = "AlbumGenre", to = [{ namespace = "meedya", name = "AppleAlbumGenre" }] },
 ]
 
 [album.upc]
@@ -106,8 +147,10 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "UPC" },
     { namespace = "itunes", name = "Barcode" },
+    { namespace = "itunes", name = "BARCODE" },
     { namespace = "meedya", name = "AppleUPC" },
 ]
+description = "BARCODE is the spelling MusicBrainz Picard and beets read."
 
 # Industry standard: "LABEL" (recognised by MusicBrainz Picard, Mp3tag, foobar2000, beets)
 [album.record_label]
@@ -116,6 +159,10 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "LABEL" },
     { namespace = "meedya", name = "AppleRecordLabel" },
+]
+read_aliases = [
+    { namespace = "itunes", name = "Label", to = [{ namespace = "itunes", name = "LABEL" }] },
+    { namespace = "meedya", name = "RecordLabel", to = [{ namespace = "meedya", name = "AppleRecordLabel" }] },
 ]
 
 # Industry standard: "COPYRIGHT" (recognised by Mp3tag, foobar2000)
@@ -126,6 +173,11 @@ atoms = [
     { namespace = "itunes", name = "COPYRIGHT" },
     { namespace = "meedya", name = "AppleCopyright" },
 ]
+standard = ["cprt"]
+read_aliases = [
+    { namespace = "itunes", name = "Copyright", to = [{ namespace = "itunes", name = "COPYRIGHT" }] },
+    { namespace = "meedya", name = "Copyright", to = [{ namespace = "meedya", name = "AppleCopyright" }] },
+]
 
 [album.release_date]
 json_path = "attributes.releaseDate"
@@ -133,6 +185,10 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "AlbumReleaseDate" },
     { namespace = "meedya", name = "AppleAlbumReleaseDate" },
+]
+standard = ["©day"]
+read_aliases = [
+    { namespace = "meedya", name = "AlbumReleaseDate", to = [{ namespace = "meedya", name = "AppleAlbumReleaseDate" }] },
 ]
 
 # Industry standard: "COMPILATION" (recognised by MusicBrainz Picard, Mp3tag, beets)
@@ -144,6 +200,11 @@ atoms = [
     { namespace = "itunes", name = "COMPILATION" },
     { namespace = "meedya", name = "AppleIsCompilation" },
 ]
+standard = ["cpil"]
+read_aliases = [
+    { namespace = "itunes", name = "IsCompilation", to = [{ namespace = "itunes", name = "COMPILATION" }] },
+    { namespace = "meedya", name = "IsCompilation", to = [{ namespace = "meedya", name = "AppleIsCompilation" }] },
+]
 
 [album.is_single]
 json_path = "attributes.isSingle"
@@ -151,6 +212,10 @@ value_type = "bool"
 atoms = [
     { namespace = "itunes", name = "AlbumIsSingle" },
     { namespace = "meedya", name = "AppleIsSingle" },
+]
+read_aliases = [
+    { namespace = "itunes", name = "IsSingle", to = [{ namespace = "itunes", name = "AlbumIsSingle" }] },
+    { namespace = "meedya", name = "IsSingle", to = [{ namespace = "meedya", name = "AppleIsSingle" }] },
 ]
 
 # Whether all tracks in the album were available at download time.
@@ -162,6 +227,10 @@ atoms = [
     { namespace = "itunes", name = "AlbumIsComplete" },
     { namespace = "meedya", name = "AppleIsComplete" },
 ]
+read_aliases = [
+    { namespace = "itunes", name = "IsComplete", to = [{ namespace = "itunes", name = "AlbumIsComplete" }] },
+    { namespace = "meedya", name = "IsComplete", to = [{ namespace = "meedya", name = "AppleIsComplete" }] },
+]
 
 [album.is_mastered_for_itunes]
 json_path = "attributes.isMasteredForItunes"
@@ -169,6 +238,10 @@ value_type = "bool"
 atoms = [
     { namespace = "itunes", name = "AlbumMasteredForItunes" },
     { namespace = "meedya", name = "AppleMasteredForItunes" },
+]
+read_aliases = [
+    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AlbumMasteredForItunes" }], note = "written from both the album and the track entry" },
+    { namespace = "meedya", name = "IsAppleDigitalMaster", to = [{ namespace = "meedya", name = "AppleMasteredForItunes" }], note = "written from both the album and the track entry" },
 ]
 
 # Industry standard: "TOTALTRACKS" (recognised by MusicBrainz Picard, foobar2000)
@@ -181,6 +254,11 @@ atoms = [
     { namespace = "itunes", name = "TOTALTRACKS" },
     { namespace = "meedya", name = "AppleTrackCount" },
 ]
+standard = ["trkn"]
+read_aliases = [
+    { namespace = "itunes", name = "TrackCount", to = [{ namespace = "itunes", name = "AlbumTrackCount" }, { namespace = "itunes", name = "TOTALTRACKS" }] },
+    { namespace = "meedya", name = "TrackCount", to = [{ namespace = "meedya", name = "AppleTrackCount" }] },
+]
 
 [album.editorial_notes]
 json_path = "attributes.editorialNotes.short"
@@ -189,30 +267,79 @@ atoms = [
     { namespace = "itunes", name = "AlbumEditorialNote" },
     { namespace = "meedya", name = "AppleEditorialNote" },
 ]
+read_aliases = [
+    { namespace = "itunes", name = "EditorialNotes", to = [{ namespace = "itunes", name = "AlbumEditorialNote" }] },
+    { namespace = "meedya", name = "EditorialNotes", to = [{ namespace = "meedya", name = "AppleEditorialNote" }] },
+]
 
 # Animated artwork HLS M3U8 URLs (album-scope, same on all tracks)
 [album.artwork_square_url]
-json_path = "attributes.editorialVideo.motionDetailSquare.video"
+json_path = "attributes.editorialVideo.motionSquareVideo1x1.video"
+fallback_paths = [
+    "attributes.editorialVideo.motionSquareVideo1x1.video.url",
+    "attributes.editorialVideo.motionDetailSquare.video",
+    "attributes.editorialVideo.motionDetailSquare.video.url",
+]
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "MotionArtURL" },
     { namespace = "meedya", name = "MotionArtURL" },
 ]
+read_aliases = [
+    { namespace = "meedya", name = "MotionArtworkSquareURL", to = [{ namespace = "itunes", name = "MotionArtURL" }, { namespace = "meedya", name = "MotionArtURL" }] },
+]
 
 [album.artwork_tall_url]
-json_path = "attributes.editorialVideo.motionDetailTall.video"
+json_path = "attributes.editorialVideo.motionTallVideo3x4.video"
+fallback_paths = [
+    "attributes.editorialVideo.motionTallVideo3x4.video.url",
+    "attributes.editorialVideo.motionDetailTall.video",
+    "attributes.editorialVideo.motionDetailTall.video.url",
+]
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "MotionArtPortraitURL" },
     { namespace = "meedya", name = "MotionArtPortraitURL" },
 ]
+read_aliases = [
+    { namespace = "meedya", name = "MotionArtworkTallURL", to = [{ namespace = "itunes", name = "MotionArtPortraitURL" }, { namespace = "meedya", name = "MotionArtPortraitURL" }] },
+]
 
+# When the service the file came from last updated the release (#115).
+# One service-neutral name. Always UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+# `auto_write = false`: the app writes it (writer::write_last_modified), and
+# only into files the current download saved, never into older files.
 [album.last_modified_date]
 json_path = "attributes.lastModifiedDate"
-value_type = "string"
+value_type = "utc_datetime"
+auto_write = false
 atoms = [
     { namespace = "itunes", name = "AlbumLastModified" },
-    { namespace = "meedya", name = "AppleLastModifiedDate" },
+    { namespace = "meedya", name = "LastModified" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "AppleLastModifiedDate", to = [{ namespace = "meedya", name = "LastModified" }] },
+    { namespace = "meedya", name = "AppleLastModified", known_wrong = "json_list", note = "held the list of earlier album IDs, not a date" },
+]
+
+# Apple Music IDs. Written by the app, only into files the current download
+# saved. The former-ID tag holds several values and is only ever added to.
+[album.apple_music_album_id]
+json_path = "id"
+value_type = "string"
+auto_write = false
+standard = ["plID"]
+atoms = [
+    { namespace = "meedya", name = "AppleMusicAlbumId" },
+]
+
+[album.apple_music_former_album_ids]
+json_path = "meta.formerIds"
+value_type = "array"
+auto_write = false
+description = "Several values in one tag. The app only ever adds to it."
+atoms = [
+    { namespace = "meedya", name = "AppleMusicFormerAlbumIds" },
 ]
 
 # ============================================================
@@ -229,12 +356,21 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "ISRC" },
 ]
+description = "An app may fill a missing value from the com.apple.iTunes:Vendor tag."
+read_aliases = [
+    { namespace = "meedya", name = "ISRC", to = [{ namespace = "itunes", name = "ISRC" }], note = "standards first: no MeedyaMeta copy" },
+]
 
 [track.content_rating]
 json_path = "attributes.contentRating"
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "iTunesAdvisory" },
+    { namespace = "meedya", name = "AppleContentRating" },
+]
+standard = ["rtng"]
+read_aliases = [
+    { namespace = "meedya", name = "ContentRating", to = [{ namespace = "meedya", name = "AppleContentRating" }] },
 ]
 
 [track.artist_id]
@@ -242,6 +378,12 @@ json_path = "relationships.artists.data[0].id"
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "iTunesArtistID" },
+    { namespace = "meedya", name = "AppleMusicArtistId" },
+]
+standard = ["atID"]
+read_aliases = [
+    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "iTunesArtistID" }], note = "written from both the album and the track entry" },
+    { namespace = "meedya", name = "AppleArtistID", to = [{ namespace = "meedya", name = "AppleMusicArtistId" }], note = "written from both the album and the track entry" },
 ]
 
 # Song ID is written to two different atom names for compatibility
@@ -252,12 +394,41 @@ atoms = [
     { namespace = "itunes", name = "iTunesCatalogID" },
     { namespace = "itunes", name = "StoreID/AppleMusic" },
 ]
+standard = ["cnID"]
+read_aliases = [
+    { namespace = "itunes", name = "CatalogID", to = [{ namespace = "itunes", name = "iTunesCatalogID" }, { namespace = "itunes", name = "StoreID/AppleMusic" }] },
+]
+
+# Written by the app, only into files the current download saved.
+[track.apple_music_song_id]
+json_path = "id"
+value_type = "string"
+auto_write = false
+standard = ["cnID"]
+atoms = [
+    { namespace = "meedya", name = "AppleMusicSongId" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "AppleSongID", to = [{ namespace = "meedya", name = "AppleMusicSongId" }] },
+]
+
+[track.apple_music_former_song_ids]
+json_path = "meta.formerIds"
+value_type = "array"
+auto_write = false
+description = "Several values in one tag. The app only ever adds to it."
+atoms = [
+    { namespace = "meedya", name = "AppleMusicFormerSongIds" },
+]
 
 [track.audio_traits]
 json_path = "attributes.audioTraits"
 value_type = "array"
 atoms = [
     { namespace = "meedya", name = "AppleAudioTraits" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "AudioTraits", to = [{ namespace = "meedya", name = "AppleAudioTraits" }] },
 ]
 
 [track.is_apple_digital_master]
@@ -266,6 +437,10 @@ value_type = "bool"
 atoms = [
     { namespace = "itunes", name = "AppleDigitalMaster" },
     { namespace = "meedya", name = "AppleDigitalMaster" },
+]
+read_aliases = [
+    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AppleDigitalMaster" }], note = "written from both the album and the track entry" },
+    { namespace = "meedya", name = "IsAppleDigitalMaster", to = [{ namespace = "meedya", name = "AppleDigitalMaster" }], note = "written from both the album and the track entry" },
 ]
 
 # Note: native `©day` atom may already exist from GAMDL — this is supplementary.
@@ -276,6 +451,10 @@ atoms = [
     { namespace = "itunes", name = "ReleaseDate" },
     { namespace = "meedya", name = "AppleReleaseDate" },
 ]
+standard = ["©day"]
+read_aliases = [
+    { namespace = "meedya", name = "TrackReleaseDate", to = [{ namespace = "meedya", name = "AppleReleaseDate" }] },
+]
 
 # Note: native `©wrt` atom may already exist from GAMDL — this is supplementary.
 [track.composer_name]
@@ -285,6 +464,10 @@ atoms = [
     { namespace = "itunes", name = "Composer" },
     { namespace = "meedya", name = "AppleComposerName" },
 ]
+standard = ["©wrt"]
+read_aliases = [
+    { namespace = "meedya", name = "Composer", to = [{ namespace = "meedya", name = "AppleComposerName" }] },
+]
 
 [track.duration_in_millis]
 json_path = "attributes.durationInMillis"
@@ -292,6 +475,9 @@ value_type = "u64"
 atoms = [
     { namespace = "itunes", name = "DurationMs" },
     { namespace = "meedya", name = "AppleDurationMs" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "DurationMs", to = [{ namespace = "meedya", name = "AppleDurationMs" }] },
 ]
 
 [track.has_lyrics]
@@ -301,6 +487,9 @@ atoms = [
     { namespace = "itunes", name = "HasLyrics" },
     { namespace = "meedya", name = "AppleHasLyrics" },
 ]
+read_aliases = [
+    { namespace = "meedya", name = "HasLyrics", to = [{ namespace = "meedya", name = "AppleHasLyrics" }] },
+]
 
 [track.play_params_id]
 json_path = "attributes.playParams.id"
@@ -308,6 +497,9 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "PlayParamsId" },
     { namespace = "meedya", name = "ApplePlayParamsId" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "PlayParamsID", to = [{ namespace = "meedya", name = "ApplePlayParamsId" }] },
 ]
 
 [track.url]
@@ -317,6 +509,9 @@ atoms = [
     { namespace = "itunes", name = "TrackUrl" },
     { namespace = "meedya", name = "AppleTrackUrl" },
 ]
+read_aliases = [
+    { namespace = "meedya", name = "AppleMusicURL", to = [{ namespace = "meedya", name = "AppleTrackUrl" }] },
+]
 
 [track.preview_url]
 json_path = "attributes.previews[0].url"
@@ -324,6 +519,9 @@ value_type = "string"
 atoms = [
     { namespace = "itunes", name = "PreviewUrl" },
     { namespace = "meedya", name = "ApplePreviewUrl" },
+]
+read_aliases = [
+    { namespace = "meedya", name = "PreviewURL", to = [{ namespace = "meedya", name = "ApplePreviewUrl" }] },
 ]
 
 # Note: native `©gen` atom may already exist from GAMDL — this is supplementary.
@@ -334,3 +532,533 @@ atoms = [
     { namespace = "itunes", name = "Genre" },
     { namespace = "meedya", name = "AppleGenres" },
 ]
+standard = ["©gen"]
+read_aliases = [
+    { namespace = "meedya", name = "Genres", to = [{ namespace = "meedya", name = "AppleGenres" }] },
+]
+
+# ============================================================
+# Tags not read from the API JSON
+# ============================================================
+#
+# Namespaces here may also be "standard" (a standard MP4 atom) or "generic"
+# (a free-text field with no namespace).
+
+[local.is_lossless]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "isLossless" },
+]
+value = "Y (ALAC only)"
+source = "codec"
+
+[local.spatial_type]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "SpatialType" },
+    { namespace = "meedya", name = "SpatialType" },
+]
+value = "Dolby Atmos or Dolby Digital"
+source = "codec"
+
+[local.is_binaural]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "isBinaural" },
+    { namespace = "meedya", name = "isBinaural" },
+]
+value = "Y; removed for other codecs"
+source = "codec"
+
+[local.is_downmix]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "isDownmix" },
+    { namespace = "meedya", name = "isDownmix" },
+]
+value = "Y; removed for other codecs"
+source = "codec"
+
+[local.spatial_audio_codec]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SpatialAudioCodec" },
+]
+value = "atmos, ac3 or aac-binaural"
+source = "codec"
+
+[local.source_store]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "SourceStore" },
+    { namespace = "meedya", name = "SourceStore" },
+]
+value = "Apple Music"
+source = "app"
+
+[local.encode_source]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "EncodeSource" },
+]
+value = "Web"
+source = "app"
+
+[local.itunes_media_type]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "iTunesMediaType" },
+]
+value = "Music"
+source = "app"
+
+[local.is_medley]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "isMedley" },
+]
+value = "Y (title contains Medley)"
+source = "app"
+
+[local.itunes_vendor]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "Vendor" },
+]
+value = "Label:isrc:CODE"
+source = "download source"
+description = "Written by the download engine; MeedyaSuite apps only read it."
+
+[local.channel_config]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ChannelConfig" },
+]
+value = "2.0, 5.1 or 7.1"
+source = "ffprobe"
+
+[local.replaygain_track_gain]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "replaygain_track_gain" },
+]
+value = "gain in dB"
+source = "loudness analysis"
+description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN."
+read_aliases = [
+    { namespace = "itunes", name = "REPLAYGAIN_TRACK_GAIN", to = [{ namespace = "itunes", name = "replaygain_track_gain" }] },
+]
+
+[local.replaygain_track_peak]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "replaygain_track_peak" },
+]
+value = "peak"
+source = "loudness analysis"
+description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK."
+read_aliases = [
+    { namespace = "itunes", name = "REPLAYGAIN_TRACK_PEAK", to = [{ namespace = "itunes", name = "replaygain_track_peak" }] },
+]
+
+[local.replaygain_album_gain]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "replaygain_album_gain" },
+]
+value = "gain in dB"
+source = "loudness analysis"
+description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN."
+read_aliases = [
+    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_GAIN", to = [{ namespace = "itunes", name = "replaygain_album_gain" }] },
+]
+
+[local.replaygain_album_peak]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "replaygain_album_peak" },
+]
+value = "peak"
+source = "loudness analysis"
+description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK."
+read_aliases = [
+    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_PEAK", to = [{ namespace = "itunes", name = "replaygain_album_peak" }] },
+]
+
+[local.replaygain_reference_loudness]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "replaygain_reference_loudness" },
+]
+value = "loudness in LUFS"
+source = "loudness analysis"
+description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS."
+read_aliases = [
+    { namespace = "itunes", name = "REPLAYGAIN_REFERENCE_LOUDNESS", to = [{ namespace = "itunes", name = "replaygain_reference_loudness" }] },
+]
+
+[local.acoustid_id]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "Acoustid Id" },
+]
+value = "AcoustID identifier"
+source = "AcoustID"
+description = "Vorbis: ACOUSTID_ID."
+
+[local.acoustid_fingerprint]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "Acoustid Fingerprint" },
+]
+value = "Chromaprint fingerprint"
+source = "AcoustID"
+description = "Vorbis: ACOUSTID_FINGERPRINT."
+
+[local.subtitles_srt]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "subtitles-srt" },
+]
+value = "subtitle text"
+source = "lyrics file"
+
+[local.subtitles_srt_language]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SubtitlesSrtLanguage" },
+]
+value = "BCP 47 tag (rules in meedya-lang); und when unknown"
+source = "lyrics file"
+
+[local.subtitles_srt_purpose]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SubtitlesSrtPurpose" },
+]
+value = "lyrics"
+source = "app"
+
+[local.subtitles_vtt]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "subtitles-vtt" },
+]
+value = "subtitle text"
+source = "lyrics file"
+
+[local.subtitles_vtt_language]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SubtitlesVttLanguage" },
+]
+value = "BCP 47 tag (rules in meedya-lang); und when unknown"
+source = "lyrics file"
+
+[local.subtitles_vtt_purpose]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SubtitlesVttPurpose" },
+]
+value = "lyrics"
+source = "app"
+
+[local.itunes_country]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "Country" },
+]
+value = "country"
+source = "iTunes Search API: country"
+
+[local.itunes_disc_count]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "DiscCount" },
+]
+value = "number of discs"
+source = "iTunes Search API: discCount"
+description = "The disk total is the standard place."
+
+[local.itunes_track_url]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "iTunesTrackURL" },
+]
+value = "web address"
+source = "iTunes Search API: trackViewUrl"
+
+[local.service_links]
+scope = "track"
+name_pattern = { namespace = "meedya", name = "{Platform}Url" }
+value = "web address of the release on another service"
+source = "song.link (Odesli)"
+description = "Platform is the service key with a capital first letter, for example SpotifyUrl, YoutubeMusicUrl, AppleMusicUrl."
+
+[local.lyrics]
+scope = "track"
+atoms = [
+    { namespace = "standard", name = "©lyr" },
+]
+value = "lyrics, Enhanced LRC when word timed"
+source = "lyrics file"
+
+[local.album_artist]
+scope = "track"
+atoms = [
+    { namespace = "standard", name = "aART" },
+]
+value = "full album artist"
+source = "Apple Music: attributes.artistName"
+
+[local.bpm]
+scope = "track"
+atoms = [
+    { namespace = "standard", name = "tmpo" },
+]
+value = "beats per minute"
+source = "audio analysis"
+description = "Listed for completeness; MeedyaDL does not write it yet."
+
+[local.playback_start_ms]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "PlaybackStartMs" },
+]
+value = "milliseconds"
+source = "user"
+
+[local.playback_stop_ms]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "PlaybackStopMs" },
+]
+value = "milliseconds"
+source = "user"
+
+[local.playback_start]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "PlaybackStart" },
+]
+value = "HH:MM:SS.mmm"
+source = "user"
+
+[local.playback_stop]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "PlaybackStop" },
+]
+value = "HH:MM:SS.mmm"
+source = "user"
+
+[local.energy]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "Energy" },
+]
+value = "energy rating"
+source = "Mixed In Key"
+
+[local.mik_source_locations]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "MikSourceLocations" },
+]
+value = "where values were found"
+source = "Mixed In Key"
+
+[local.play_count]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "PlayCount" },
+]
+value = "number or date"
+source = "play history"
+
+[local.last_played]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "LastPlayed" },
+]
+value = "number or date"
+source = "play history"
+
+[local.first_played]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "FirstPlayed" },
+]
+value = "number or date"
+source = "play history"
+
+[local.dj_play_count]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "DjPlayCount" },
+]
+value = "number or date"
+source = "play history"
+
+[local.dj_last_played]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "DjLastPlayed" },
+]
+value = "number or date"
+source = "play history"
+
+[local.skip_count]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SkipCount" },
+]
+value = "number or date"
+source = "play history"
+
+[local.genre_root]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "GenreRoot" },
+]
+value = "text"
+source = "genre hierarchy"
+
+[local.genre_subgenre]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "GenreSubgenre" },
+]
+value = "text"
+source = "genre hierarchy"
+
+[local.genre_style]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "GenreStyle" },
+]
+value = "text"
+source = "genre hierarchy"
+
+[local.genre_source]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "GenreSource" },
+]
+value = "text"
+source = "genre hierarchy"
+
+[local.genre_full]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "GenreFull" },
+]
+value = "text"
+source = "genre hierarchy"
+
+[local.is_ai]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "IsAI" },
+    { namespace = "generic", name = "IS_AI" },
+]
+value = "flag or text"
+source = "AI content"
+
+[local.ai_used]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "AIUsed" },
+    { namespace = "generic", name = "AI_USED" },
+]
+value = "flag or text"
+source = "AI content"
+
+[local.ai_enhanced]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "AIEnhanced" },
+    { namespace = "generic", name = "AI_ENHANCED" },
+]
+value = "flag or text"
+source = "AI content"
+
+[local.ai_enhance_detail]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "AIEnhanceDetail" },
+    { namespace = "generic", name = "AI_ENHANCE_DETAIL" },
+]
+value = "flag or text"
+source = "AI content"
+
+[local.stem_role]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemRole" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_instruments]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemInstruments" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_collection_id]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemCollectionId" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_parent_track_id]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemParentTrackId" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_source]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemSource" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_total_count]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemTotalCount" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_index]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemIndex" },
+]
+value = "text or number"
+source = "stems"
+
+[local.stem_model_version]
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "StemModelVersion" },
+]
+value = "text or number"
+source = "stems"
+
+[local.quick_tag]
+scope = "track"
+name_pattern = { namespace = "meedya", name = "QuickTag{Category}" }
+value = "comma-separated values"
+source = "Quick Tag schema"
+description = "One tag per category of the Quick Tag schema."

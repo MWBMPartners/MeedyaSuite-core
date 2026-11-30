@@ -8,7 +8,7 @@
 
 use mp4ameta::{Data, FreeformIdent, Tag};
 
-use crate::registry::{ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
+use crate::names::{self, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
 
 /// Audio codec variant for metadata tagging purposes.
 ///
@@ -99,7 +99,7 @@ pub fn apply_codec_metadata_tags(output_path: &str, codec: &CodecKind) -> Result
 ///
 /// Tags written: `----:com.apple.iTunes:isLossless` → "Y"
 pub fn write_lossless_tags(tag: &mut Tag) {
-    let ident = FreeformIdent::new_static(ITUNES_NAMESPACE, "isLossless");
+    let ident = FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_LOSSLESS);
     tag.set_data(ident, Data::Utf8("Y".to_owned()));
 }
 
@@ -109,10 +109,10 @@ pub fn write_lossless_tags(tag: &mut Tag) {
 ///   - `----:com.apple.iTunes:SpatialType` → "Dolby Atmos"
 ///   - `----:MeedyaMeta:SpatialType`       → "Dolby Atmos"
 pub fn write_atmos_tags(tag: &mut Tag) {
-    let itunes_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, "SpatialType");
+    let itunes_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, names::SPATIAL_TYPE);
     tag.set_data(itunes_ident, Data::Utf8("Dolby Atmos".to_owned()));
 
-    let meedya_ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, "SpatialType");
+    let meedya_ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, names::SPATIAL_TYPE);
     tag.set_data(meedya_ident, Data::Utf8("Dolby Atmos".to_owned()));
 }
 
@@ -122,10 +122,10 @@ pub fn write_atmos_tags(tag: &mut Tag) {
 ///   - `----:com.apple.iTunes:SpatialType` → "Dolby Digital"
 ///   - `----:MeedyaMeta:SpatialType`       → "Dolby Digital"
 pub fn write_dolby_digital_tags(tag: &mut Tag) {
-    let itunes_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, "SpatialType");
+    let itunes_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, names::SPATIAL_TYPE);
     tag.set_data(itunes_ident, Data::Utf8("Dolby Digital".to_owned()));
 
-    let meedya_ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, "SpatialType");
+    let meedya_ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, names::SPATIAL_TYPE);
     tag.set_data(meedya_ident, Data::Utf8("Dolby Digital".to_owned()));
 }
 
@@ -136,11 +136,11 @@ pub fn write_dolby_digital_tags(tag: &mut Tag) {
 ///   - `----:MeedyaMeta:isBinaural`       → "Y"
 pub fn write_binaural_tags(tag: &mut Tag) {
     tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, "isBinaural"),
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_BINAURAL),
         Data::Utf8("Y".to_owned()),
     );
     tag.set_data(
-        FreeformIdent::new_static(MEEDYA_NAMESPACE, "isBinaural"),
+        FreeformIdent::new_static(MEEDYA_NAMESPACE, names::IS_BINAURAL),
         Data::Utf8("Y".to_owned()),
     );
 }
@@ -152,11 +152,11 @@ pub fn write_binaural_tags(tag: &mut Tag) {
 ///   - `----:MeedyaMeta:isDownmix`       → "Y"
 pub fn write_downmix_tags(tag: &mut Tag) {
     tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, "isDownmix"),
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_DOWNMIX),
         Data::Utf8("Y".to_owned()),
     );
     tag.set_data(
-        FreeformIdent::new_static(MEEDYA_NAMESPACE, "isDownmix"),
+        FreeformIdent::new_static(MEEDYA_NAMESPACE, names::IS_DOWNMIX),
         Data::Utf8("Y".to_owned()),
     );
 }
@@ -167,10 +167,10 @@ pub fn write_downmix_tags(tag: &mut Tag) {
 /// of which codec was actually downloaded. This strips them when the
 /// effective codec is not binaural or downmix.
 pub fn clear_binaural_downmix_tags(tag: &mut Tag) {
-    let binaural_itunes = FreeformIdent::new_static(ITUNES_NAMESPACE, "isBinaural");
-    let binaural_meedya = FreeformIdent::new_static(MEEDYA_NAMESPACE, "isBinaural");
-    let downmix_itunes = FreeformIdent::new_static(ITUNES_NAMESPACE, "isDownmix");
-    let downmix_meedya = FreeformIdent::new_static(MEEDYA_NAMESPACE, "isDownmix");
+    let binaural_itunes = FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_BINAURAL);
+    let binaural_meedya = FreeformIdent::new_static(MEEDYA_NAMESPACE, names::IS_BINAURAL);
+    let downmix_itunes = FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_DOWNMIX);
+    let downmix_meedya = FreeformIdent::new_static(MEEDYA_NAMESPACE, names::IS_DOWNMIX);
 
     let had_binaural = tag.strings_of(&binaural_itunes).next().is_some()
         || tag.strings_of(&binaural_meedya).next().is_some();
@@ -201,7 +201,7 @@ pub fn write_spatial_codec_tag(tag: &mut Tag, codec: &CodecKind) {
         CodecKind::Binaural,
     ];
     if spatial_codecs.contains(codec) {
-        let ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, "SpatialAudioCodec");
+        let ident = FreeformIdent::new_static(MEEDYA_NAMESPACE, names::SPATIAL_AUDIO_CODEC);
         tag.set_data(ident, Data::Utf8(codec.as_str().to_string()));
     }
 }

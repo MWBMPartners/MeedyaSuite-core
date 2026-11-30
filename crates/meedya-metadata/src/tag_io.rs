@@ -18,13 +18,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use lofty::config::WriteOptions;
+use lofty::file::FileType;
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
 
 use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
-use crate::json_path;
+use crate::names::ITUNES_NAMESPACE;
 use crate::tag_registry::{TagRegistry, TagScope};
 
 /// A map of common tags to their values (supports multi-value fields).
@@ -137,24 +138,41 @@ pub fn read_tags(path: &Path) -> Result<TagMap, MetadataError> {
         }
     }
 
-    // Extract ReplayGain tags (stored as custom/freeform fields)
-    let rg_mappings: &[(&str, CommonTag)] = &[
-        ("REPLAYGAIN_TRACK_GAIN", CommonTag::ReplayGainTrackGain),
-        ("REPLAYGAIN_TRACK_PEAK", CommonTag::ReplayGainTrackPeak),
-        ("REPLAYGAIN_ALBUM_GAIN", CommonTag::ReplayGainAlbumGain),
-        ("REPLAYGAIN_ALBUM_PEAK", CommonTag::ReplayGainAlbumPeak),
-        (
-            "REPLAYGAIN_REFERENCE_LOUDNESS",
-            CommonTag::ReplayGainReferenceLoudness,
-        ),
+    // ReplayGain: lofty gives the four gain/peak fields their own keys.
+    let rg_keys: &[(ItemKey, CommonTag)] = &[
+        (ItemKey::ReplayGainTrackGain, CommonTag::ReplayGainTrackGain),
+        (ItemKey::ReplayGainTrackPeak, CommonTag::ReplayGainTrackPeak),
+        (ItemKey::ReplayGainAlbumGain, CommonTag::ReplayGainAlbumGain),
+        (ItemKey::ReplayGainAlbumPeak, CommonTag::ReplayGainAlbumPeak),
     ];
-
-    for (field_name, common_tag) in rg_mappings {
-        // Try as a custom text item (works for Vorbis, ID3v2 TXXX, MP4 freeform)
-        let key = ItemKey::Unknown(field_name.to_string());
-        for item in tag.get_items(&key) {
+    for (key, common_tag) in rg_keys {
+        for item in tag.get_items(key) {
             if let ItemValue::Text(text) = item.value() {
                 result.entry(*common_tag).or_default().push(text.clone());
+            }
+        }
+    }
+
+    // Free-text fields, whose key depends on the tag type.
+    for common_tag in [
+        CommonTag::ReplayGainReferenceLoudness,
+        CommonTag::AcoustId,
+        CommonTag::AcoustIdFingerprint,
+    ] {
+        let mp4 = format!("----:{ITUNES_NAMESPACE}:{}", common_tag.itunes_atom_name());
+        let names = [
+            mp4.as_str(),
+            common_tag.vorbis_comment_name(),
+            common_tag.id3v2_frame().trim_start_matches("TXXX:"),
+        ];
+        for (i, name) in names.iter().enumerate() {
+            if names[..i].contains(name) {
+                continue;
+            }
+            for item in tag.get_items(&ItemKey::Unknown(name.to_string())) {
+                if let ItemValue::Text(text) = item.value() {
+                    result.entry(common_tag).or_default().push(text.clone());
+                }
             }
         }
     }
@@ -181,7 +199,7 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
     let tag_type = tagged_file
         .primary_tag()
         .map(Tag::tag_type)
-        .unwrap_or(TagType::Id3v2);
+        .unwrap_or_else(|| tagged_file.primary_tag_type());
 
     // Ensure the tag exists before borrowing mutably
     if tagged_file.tag(tag_type).is_none() {
@@ -195,6 +213,7 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
     }
 
     tagged_file.save_to_path(path, WriteOptions::default())?;
+    migrate_after_save(path, tagged_file.file_type());
     Ok(())
 }
 
@@ -243,10 +262,14 @@ pub fn write_acoustid_tags(
 /// Write tags driven by a TagRegistry and a JSON source document.
 ///
 /// Iterates tag definitions in the given scope, extracts values from
-/// the JSON source using each definition's `json_path`, and writes
-/// the converted values to the file's freeform atoms.
+/// the JSON source using each definition's paths, and writes the converted
+/// values to the file's freeform atoms. Entries with `auto_write = false`
+/// are skipped.
 ///
-/// Returns the number of tags successfully written.
+/// The freeform names are written to MP4 files only: no naming for them has
+/// been agreed for other formats yet.
+///
+/// Returns the number of entries that had a value.
 pub fn write_registry_tags(
     path: &Path,
     registry: &TagRegistry,
@@ -267,7 +290,7 @@ pub fn write_registry_tags(
     let tag_type = tagged_file
         .primary_tag()
         .map(Tag::tag_type)
-        .unwrap_or(TagType::Id3v2);
+        .unwrap_or_else(|| tagged_file.primary_tag_type());
 
     if tagged_file.tag(tag_type).is_none() {
         tagged_file.insert_tag(Tag::new(tag_type));
@@ -277,29 +300,67 @@ pub fn write_registry_tags(
 
     let mut count = 0;
 
-    for def in defs {
-        let Some(json_val) = json_path::extract_json_value(json_source, &def.json_path) else {
-            continue;
-        };
-        let Some(string_val) = json_path::value_to_string(&json_val, &def.value_type) else {
+    for def in defs.iter().filter(|d| d.auto_write) {
+        let Some(string_val) = def.value_from(json_source) else {
             continue;
         };
 
         for atom in &def.atoms {
-            // Write as a custom/freeform item with the full namespace
-            let key = ItemKey::Unknown(format!("{}:{}", atom.namespace, atom.name));
-            tag.insert(TagItem::new(key, ItemValue::Text(string_val.clone())));
+            if tag_type == TagType::Mp4Ilst {
+                // MP4 freeform atoms are addressed as "----:mean:name", and
+                // lofty only keeps such an item through `insert_unchecked`.
+                let key = format!("----:{}:{}", atom.namespace, atom.name);
+                tag.insert_unchecked(TagItem::new(
+                    ItemKey::Unknown(key),
+                    ItemValue::Text(string_val.clone()),
+                ));
+            } else {
+                let key = ItemKey::Unknown(format!("{}:{}", atom.namespace, atom.name));
+                tag.insert(TagItem::new(key, ItemValue::Text(string_val.clone())));
+            }
+        }
+        if def.writes_standard.is_some() && !string_val.is_empty() {
+            write_common_tag_to_lofty(tag, CommonTag::AlbumArtist, &string_val);
         }
         count += 1;
     }
 
     tagged_file.save_to_path(path, WriteOptions::default())?;
+    migrate_after_save(path, tagged_file.file_type());
     Ok(count)
 }
 
 // ============================================================
 // Internal helpers
 // ============================================================
+
+/// The binding tag-name rule for a file this module has just written: move
+/// any old names in it to the new ones. Only MP4 files ever carried them.
+///
+/// A failure is logged, not returned: the caller's tags are already saved and
+/// the old names are still in the file, so nothing is lost.
+fn migrate_after_save(path: &Path, file_type: FileType) {
+    if file_type != FileType::Mp4 {
+        return;
+    }
+    if let Err(e) = crate::migration::migrate_old_names_in_file(path) {
+        log::warn!("Old tag names left in {}: {e}", path.display());
+    }
+}
+
+/// Insert a field that has no lofty `ItemKey`, under the name the tag type
+/// expects. (`Tag::insert` silently refuses such items.)
+fn insert_free_text(tag: &mut Tag, common_tag: CommonTag, value: &str) {
+    let name = match tag.tag_type() {
+        TagType::Mp4Ilst => format!("----:{ITUNES_NAMESPACE}:{}", common_tag.itunes_atom_name()),
+        TagType::Id3v2 => common_tag.id3v2_frame().trim_start_matches("TXXX:").into(),
+        _ => common_tag.vorbis_comment_name().into(),
+    };
+    tag.insert_unchecked(TagItem::new(
+        ItemKey::Unknown(name),
+        ItemValue::Text(value.into()),
+    ));
+}
 
 /// Write a single CommonTag value to a lofty Tag, using the appropriate
 /// ItemKey for the tag type.
@@ -411,11 +472,8 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
         }
 
         // Custom/freeform fields — use Unknown key with standard field names
-        CommonTag::AcoustId => {
-            tag.insert(TagItem::new(
-                ItemKey::Unknown("Acoustid Id".into()),
-                ItemValue::Text(value.into()),
-            ));
+        CommonTag::AcoustId | CommonTag::AcoustIdFingerprint => {
+            insert_free_text(tag, common_tag, value);
         }
         CommonTag::ReplayGainTrackGain => {
             tag.insert(TagItem::new(
@@ -442,10 +500,7 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
             ));
         }
         CommonTag::ReplayGainReferenceLoudness => {
-            tag.insert(TagItem::new(
-                ItemKey::Unknown("REPLAYGAIN_REFERENCE_LOUDNESS".into()),
-                ItemValue::Text(value.into()),
-            ));
+            insert_free_text(tag, common_tag, value);
         }
         CommonTag::CatalogNumber => {
             tag.insert(TagItem::new(

@@ -10,7 +10,10 @@ use std::path::Path;
 
 use mp4ameta::{Data, FreeformIdent, Tag};
 
-use crate::registry::{self, TagRegistry, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
+use crate::json_path::normalise_utc_datetime;
+use crate::migration::write_migrating;
+use crate::names::{self, ALBUM_ARTIST_ATOM, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
+use crate::registry::{TagDefinition, TagRegistry};
 
 // ============================================================
 // Registry-Driven Tag Writing
@@ -20,7 +23,9 @@ use crate::registry::{self, TagRegistry, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
 ///
 /// Iterates album-scope and track-scope tag definitions, extracts values
 /// from the raw API JSON using configured paths, and writes them as
-/// freeform atoms.
+/// freeform atoms. Entries with `auto_write = false` are skipped: the app
+/// writes those itself (see [`write_last_modified`]). Old names
+/// (`read_aliases`) are never written.
 ///
 /// # Arguments
 /// * `tag` — Mutable reference to an open MP4 tag
@@ -37,37 +42,58 @@ pub fn write_tags_from_registry(
         return;
     }
 
-    for def in &registry.album_tags {
-        if let Some(raw_value) = registry::extract_json_value(album_json, &def.json_path) {
-            if let Some(string_value) = registry::value_to_string(&raw_value, &def.value_type) {
-                for atom in &def.atoms {
-                    tag.set_data(
-                        FreeformIdent::new_borrowed(atom.namespace, &atom.name),
-                        Data::Utf8(string_value.clone()),
-                    );
-                }
-            }
-        }
-    }
+    write_definitions(tag, &registry.album_tags, album_json);
 
     if let Some(track_json) = track_json {
         if !track_json.is_null() {
-            for def in &registry.track_tags {
-                if let Some(raw_value) = registry::extract_json_value(track_json, &def.json_path) {
-                    if let Some(string_value) =
-                        registry::value_to_string(&raw_value, &def.value_type)
-                    {
-                        for atom in &def.atoms {
-                            tag.set_data(
-                                FreeformIdent::new_borrowed(atom.namespace, &atom.name),
-                                Data::Utf8(string_value.clone()),
-                            );
-                        }
-                    }
-                }
-            }
+            write_definitions(tag, &registry.track_tags, track_json);
         }
     }
+}
+
+fn write_definitions(tag: &mut Tag, defs: &[TagDefinition], json: &serde_json::Value) {
+    for def in defs.iter().filter(|d| d.auto_write) {
+        let Some(value) = def.value_from(json) else {
+            continue;
+        };
+        for atom in &def.atoms {
+            tag.set_data(
+                FreeformIdent::new_borrowed(atom.namespace, &atom.name),
+                Data::Utf8(value.clone()),
+            );
+        }
+        if def.writes_standard.as_deref() == Some(ALBUM_ARTIST_ATOM) && !value.is_empty() {
+            tag.set_album_artist(value);
+        }
+    }
+}
+
+// ============================================================
+// Last-Modified Date (written by the app)
+// ============================================================
+
+/// Write when the source service last updated the release, as
+/// `MeedyaMeta:LastModified` and `com.apple.iTunes:AlbumLastModified`, in UTC
+/// (`YYYY-MM-DDTHH:MM:SSZ`, see [`normalise_utc_datetime`]).
+///
+/// Writes nothing, and leaves any date already there alone, when `date` is
+/// absent or unreadable. Returns whether it wrote.
+///
+/// Call this only for files the current download saved: stamping an older
+/// file would wrongly mark it as current (#115).
+pub fn write_last_modified(tag: &mut Tag, date: Option<&str>) -> bool {
+    let Some(value) = date.and_then(normalise_utc_datetime) else {
+        return false;
+    };
+    tag.set_data(
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::ALBUM_LAST_MODIFIED),
+        Data::Utf8(value.clone()),
+    );
+    tag.set_data(
+        FreeformIdent::new_static(MEEDYA_NAMESPACE, names::LAST_MODIFIED),
+        Data::Utf8(value),
+    );
+    true
 }
 
 // ============================================================
@@ -87,27 +113,27 @@ pub fn write_local_tags(tag: &mut Tag) {
         .is_some_and(|t| t.to_ascii_lowercase().contains("medley"));
 
     tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, "SourceStore"),
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::SOURCE_STORE),
         Data::Utf8("Apple Music".to_owned()),
     );
     tag.set_data(
-        FreeformIdent::new_static(MEEDYA_NAMESPACE, "SourceStore"),
+        FreeformIdent::new_static(MEEDYA_NAMESPACE, names::SOURCE_STORE),
         Data::Utf8("Apple Music".to_owned()),
     );
 
     tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, "EncodeSource"),
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::ENCODE_SOURCE),
         Data::Utf8("Web".to_owned()),
     );
 
     tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, "iTunesMediaType"),
+        FreeformIdent::new_static(ITUNES_NAMESPACE, names::ITUNES_MEDIA_TYPE),
         Data::Utf8("Music".to_owned()),
     );
 
     if is_medley {
         tag.set_data(
-            FreeformIdent::new_static(ITUNES_NAMESPACE, "isMedley"),
+            FreeformIdent::new_static(ITUNES_NAMESPACE, names::IS_MEDLEY),
             Data::Utf8("Y".to_owned()),
         );
     }
@@ -129,7 +155,7 @@ pub fn write_local_tags(tag: &mut Tag) {
 ///      additional value; if identical, do nothing
 ///   3. ISRC set, no Vendor ISRC → do nothing
 pub fn extract_isrc_from_vendor(tag: &mut Tag) {
-    let vendor_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, "Vendor");
+    let vendor_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, names::VENDOR);
     let vendor_value = match tag.strings_of(&vendor_ident).next() {
         Some(v) => v.to_owned(),
         None => return,
@@ -148,7 +174,7 @@ pub fn extract_isrc_from_vendor(tag: &mut Tag) {
         None => return,
     };
 
-    let isrc_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, "ISRC");
+    let isrc_ident = FreeformIdent::new_static(ITUNES_NAMESPACE, names::ISRC);
     let existing_isrc: Option<String> = tag.strings_of(&isrc_ident).next().map(|s| s.to_owned());
 
     match existing_isrc {
@@ -175,14 +201,23 @@ pub fn extract_isrc_from_vendor(tag: &mut Tag) {
 
 /// Tag a single M4A file by opening it, applying the writer function,
 /// and saving the modified metadata back to disk.
+///
+/// The save goes through [`write_migrating`], so any old tag name in this
+/// file is moved to its new name at the same time.
 pub fn tag_single_file(path: &Path, tag_writer: &dyn Fn(&mut Tag)) -> Result<(), String> {
     let mut tag = Tag::read_from_path(path)
         .map_err(|e| format!("Failed to read M4A metadata from {}: {}", path.display(), e))?;
 
     tag_writer(&mut tag);
 
-    tag.write_to_path(path)
-        .map_err(|e| format!("Failed to write M4A metadata to {}: {}", path.display(), e))?;
+    let report = write_migrating(&mut tag, path)?;
+    if !report.removed.is_empty() {
+        log::debug!(
+            "Moved {} old tag name(s) in {}",
+            report.removed.len(),
+            path.display()
+        );
+    }
 
     log::debug!("Tagged: {}", path.display());
     Ok(())

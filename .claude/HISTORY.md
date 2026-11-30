@@ -228,3 +228,16 @@ Each issue has its own commit; see commit messages for full per-issue API detail
 ### Standing task compliance
 
 `docs/API.md` workspace overview table updated with new module lists + test counts. CLAUDE.md standing task says "in the same commit as the code change" — bundled into the end-of-batch docs commit here (matches the precedent set by the 2026-05-18 batch).
+
+---
+
+## 2026-11-30 — master tag list (#115)
+
+Branch `feat/115-master-tag-list`.
+
+- `tags.toml` became the master tag list (schema 2): `read_aliases`, `auto_write`, `fallback_paths`, `writes_standard`, `[local.*]`, the `utc_datetime` type, `MeedyaMeta:LastModified`.
+- New `migration` module: the binding rule for moving old tag names ([docs/tags.md](../docs/tags.md)).
+- Workspace version 0.2.0. Dates use `time`, not `chrono` (RUSTSEC-2026-0543 matters to MeedyaDL).
+- Found while testing on a real MP4: `tag_io` silently dropped AcoustID and registry tags (fixed for MP4), and lofty saves lose values of some multi-value freeform tags (not fixed; tracked as an issue).
+- Decisions: [docs/decisions/](../docs/decisions/README.md).
+

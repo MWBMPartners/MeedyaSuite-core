@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::names;
+
 /// Standard namespace aliases used across MeedyaSuite.
 pub const STANDARD_NAMESPACES: &[(&str, &str)] =
     &[("itunes", "com.apple.iTunes"), ("meedya", "MeedyaMeta")];
@@ -29,6 +31,8 @@ pub enum CommonTag {
     MusicBrainzReleaseId,
     /// AcoustID fingerprint identifier
     AcoustId,
+    /// Chromaprint fingerprint used for the AcoustID lookup
+    AcoustIdFingerprint,
 
     // --- Basic metadata ---
     Title,
@@ -82,7 +86,8 @@ impl CommonTag {
             Self::Upc => "UPC",
             Self::MusicBrainzRecordingId => "MusicBrainz Track Id",
             Self::MusicBrainzReleaseId => "MusicBrainz Album Id",
-            Self::AcoustId => "Acoustid Id",
+            Self::AcoustId => names::ACOUSTID_ID,
+            Self::AcoustIdFingerprint => names::ACOUSTID_FINGERPRINT,
             Self::Title => "TITLE",
             Self::Artist => "ARTIST",
             Self::AlbumArtist => "ALBUMARTIST",
@@ -102,11 +107,12 @@ impl CommonTag {
             Self::Lyrics => "LYRICS",
             Self::Description => "DESCRIPTION",
             Self::Encoder => "ENCODER",
-            Self::ReplayGainTrackGain => "REPLAYGAIN_TRACK_GAIN",
-            Self::ReplayGainTrackPeak => "REPLAYGAIN_TRACK_PEAK",
-            Self::ReplayGainAlbumGain => "REPLAYGAIN_ALBUM_GAIN",
-            Self::ReplayGainAlbumPeak => "REPLAYGAIN_ALBUM_PEAK",
-            Self::ReplayGainReferenceLoudness => "REPLAYGAIN_REFERENCE_LOUDNESS",
+            // Lower case in MP4: what foobar2000, Picard and rsgain use.
+            Self::ReplayGainTrackGain => names::REPLAYGAIN_TRACK_GAIN,
+            Self::ReplayGainTrackPeak => names::REPLAYGAIN_TRACK_PEAK,
+            Self::ReplayGainAlbumGain => names::REPLAYGAIN_ALBUM_GAIN,
+            Self::ReplayGainAlbumPeak => names::REPLAYGAIN_ALBUM_PEAK,
+            Self::ReplayGainReferenceLoudness => names::REPLAYGAIN_REFERENCE_LOUDNESS,
             Self::CatalogNumber => "CATALOGNUMBER",
             Self::Barcode => "BARCODE",
             Self::OriginalDate => "ORIGINALDATE",
@@ -121,6 +127,7 @@ impl CommonTag {
             Self::MusicBrainzRecordingId => "MUSICBRAINZ_TRACKID",
             Self::MusicBrainzReleaseId => "MUSICBRAINZ_ALBUMID",
             Self::AcoustId => "ACOUSTID_ID",
+            Self::AcoustIdFingerprint => "ACOUSTID_FINGERPRINT",
             Self::Title => "TITLE",
             Self::Artist => "ARTIST",
             Self::AlbumArtist => "ALBUMARTIST",
@@ -160,6 +167,7 @@ impl CommonTag {
             Self::MusicBrainzRecordingId => "TXXX:MusicBrainz Track Id",
             Self::MusicBrainzReleaseId => "TXXX:MusicBrainz Album Id",
             Self::AcoustId => "TXXX:Acoustid Id",
+            Self::AcoustIdFingerprint => "TXXX:Acoustid Fingerprint",
             Self::Title => "TIT2",
             Self::Artist => "TPE1",
             Self::AlbumArtist => "TPE2",
@@ -247,6 +255,21 @@ mod tests {
             CommonTag::CatalogNumber.id3v2_frame(),
             CommonTag::MusicBrainzReleaseId.id3v2_frame()
         );
+    }
+
+    #[test]
+    fn replaygain_is_lower_case_in_mp4_only() {
+        for tag in [
+            CommonTag::ReplayGainTrackGain,
+            CommonTag::ReplayGainTrackPeak,
+            CommonTag::ReplayGainAlbumGain,
+            CommonTag::ReplayGainAlbumPeak,
+            CommonTag::ReplayGainReferenceLoudness,
+        ] {
+            let mp4 = tag.itunes_atom_name();
+            assert_eq!(mp4, mp4.to_ascii_lowercase());
+            assert_eq!(tag.vorbis_comment_name(), mp4.to_ascii_uppercase());
+        }
     }
 
     #[test]

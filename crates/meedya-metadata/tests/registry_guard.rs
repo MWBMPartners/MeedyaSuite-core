@@ -1,0 +1,413 @@
+// Copyright (c) 2026 MeedyaSuite
+// Licensed under the MIT License. See LICENSE file in the project root.
+//
+// Guards for the master tag list (`tags.toml`).
+//
+// To accept an intended change to the golden file or to docs/tags.md:
+//   UPDATE_GOLDEN=1 cargo test -p meedya-metadata --test registry_guard
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use meedya_metadata::registry;
+use meedya_metadata::{AtomTarget, ReadAlias, TagRegistry};
+
+fn manifest(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(manifest(path))
+        .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+        .replace("\r\n", "\n")
+}
+
+fn full(atom: &AtomTarget) -> String {
+    format!("{}:{}", atom.namespace, atom.name)
+}
+
+fn bundled() -> &'static TagRegistry {
+    TagRegistry::bundled()
+}
+
+fn live_names() -> BTreeSet<String> {
+    bundled()
+        .all_atoms()
+        .iter()
+        .filter(|a| !a.is_alias)
+        .map(|a| format!("{}:{}", a.namespace, a.name))
+        .collect()
+}
+
+fn old_names() -> BTreeSet<String> {
+    bundled()
+        .all_atoms()
+        .iter()
+        .filter(|a| a.is_alias)
+        .map(|a| format!("{}:{}", a.namespace, a.name))
+        .collect()
+}
+
+#[test]
+fn no_two_entries_write_the_same_tag_ignoring_case() {
+    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut exact: BTreeSet<String> = BTreeSet::new();
+    for atom in bundled().all_atoms().iter().filter(|a| !a.is_alias) {
+        let name = format!("{}:{}", atom.namespace, atom.name);
+        let owner = format!("{:?}.{}", atom.scope, atom.entry_id);
+        assert!(exact.insert(name.clone()), "{name} is listed twice");
+        owners.entry(name.to_lowercase()).or_default().insert(owner);
+    }
+    let clashes: Vec<_> = owners.iter().filter(|(_, o)| o.len() > 1).collect();
+    assert!(
+        clashes.is_empty(),
+        "written by more than one entry: {clashes:?}"
+    );
+}
+
+#[test]
+fn no_old_name_equals_a_live_name() {
+    let both: Vec<_> = old_names().intersection(&live_names()).cloned().collect();
+    assert!(both.is_empty(), "both old and live: {both:?}");
+}
+
+#[test]
+fn every_old_name_moves_to_a_live_name() {
+    let live = live_names();
+    let aliases: Vec<&ReadAlias> = bundled()
+        .album_tags
+        .iter()
+        .chain(&bundled().track_tags)
+        .flat_map(|d| &d.read_aliases)
+        .chain(bundled().local_tags.iter().flat_map(|d| &d.read_aliases))
+        .collect();
+    assert!(!aliases.is_empty());
+    for alias in aliases {
+        for target in &alias.to {
+            assert!(
+                live.contains(&full(target)),
+                "{}:{} moves to unlisted {}",
+                alias.namespace,
+                alias.name,
+                full(target)
+            );
+        }
+    }
+}
+
+#[test]
+fn names_that_older_lists_wrote_are_all_still_known() {
+    let known: BTreeSet<String> = live_names().union(&old_names()).cloned().collect();
+    for fixture in [
+        "tests/fixtures/names-core-29eef38.txt",
+        "tests/fixtures/names-meedyadl-releases-0a4654ff.txt",
+    ] {
+        let missing: Vec<String> = read(fixture)
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter(|l| !known.contains(*l))
+            .map(str::to_owned)
+            .collect();
+        assert!(missing.is_empty(), "{fixture}: forgotten names {missing:?}");
+    }
+}
+
+/// The text of each `const` string in a source file, with the const's name.
+fn string_consts(source: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in source.lines() {
+        let line = line.trim().trim_start_matches("pub ");
+        let Some(rest) = line.strip_prefix("const ") else {
+            continue;
+        };
+        let Some((name, rest)) = rest.split_once(": &str = \"") else {
+            continue;
+        };
+        let Some((value, _)) = rest.split_once('"') else {
+            continue;
+        };
+        out.push((name.to_string(), value.to_string()));
+    }
+    out
+}
+
+fn listed_bare_names() -> BTreeSet<String> {
+    bundled()
+        .all_atoms()
+        .iter()
+        .map(|a| a.name.to_string())
+        .collect()
+}
+
+#[test]
+fn every_name_constant_is_listed() {
+    let consts = string_consts(&read("src/names.rs"));
+    assert!(consts.len() > 30, "the scan found too few constants");
+    let listed = listed_bare_names();
+    let missing: Vec<_> = consts
+        .iter()
+        .filter(|(name, _)| !name.ends_with("_NAMESPACE") && !name.ends_with("_VALUE"))
+        .filter(|(_, value)| !listed.contains(value))
+        .collect();
+    assert!(missing.is_empty(), "not in tags.toml: {missing:?}");
+}
+
+#[test]
+fn no_source_file_types_a_tag_name_by_hand() {
+    for entry in std::fs::read_dir(manifest("src")).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        // Code before the unit tests only.
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        let squashed: String = code.split_whitespace().collect();
+        for call in ["FreeformIdent::new_static(", "FreeformIdent::new_borrowed("] {
+            for part in squashed.split(call).skip(1) {
+                let args = part.split(')').next().unwrap();
+                assert!(
+                    !args.contains('"'),
+                    "{}: use a constant from names.rs, not {args}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// `meedya-tags-extended` keeps its own constants; they must be listed too.
+#[test]
+fn every_extended_crate_meedya_name_is_listed() {
+    let listed = listed_bare_names();
+    let mut found = 0;
+    for entry in std::fs::read_dir(manifest("../meedya-tags-extended/src")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (name, value) in string_consts(&source) {
+            let is_tag = (name.starts_with("ATOM_") && name != "ATOM_PREFIX")
+                || name.starts_with("GENERIC_")
+                || (name.starts_with("MIK_") && name.ends_with("_ATOM"));
+            if is_tag {
+                found += 1;
+                assert!(
+                    listed.contains(&value),
+                    "{}: {name} = {value} is not in tags.toml",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(found >= 25, "the scan found only {found} constants");
+    // The one family of names built at run time.
+    assert!(bundled().local_tags.iter().any(|t| t
+        .name_pattern
+        .as_ref()
+        .is_some_and(|p| p.name == "QuickTag{Category}")));
+}
+
+#[test]
+fn both_loaders_load_the_bundled_file_and_agree() {
+    let a = bundled();
+    let b = registry::load_tag_registry();
+    assert_eq!(a.schema_version, 2);
+
+    let pairs = [
+        (&a.album_tags, &b.album_tags),
+        (&a.track_tags, &b.track_tags),
+    ];
+    for (lofty, mp4) in pairs {
+        assert_eq!(lofty.len(), mp4.len());
+        for (x, y) in lofty.iter().zip(mp4) {
+            assert_eq!(x.id, y.id);
+            assert_eq!(x.json_path, y.json_path);
+            assert_eq!(x.fallback_paths, y.fallback_paths);
+            assert_eq!(x.value_type, y.value_type);
+            assert_eq!(x.auto_write, y.auto_write);
+            assert_eq!(x.writes_standard, y.writes_standard);
+            assert_eq!(x.read_aliases, y.read_aliases);
+            assert_eq!(x.standard, y.standard);
+            assert_eq!(x.description, y.description);
+            let xa: Vec<String> = x.atoms.iter().map(full).collect();
+            let ya: Vec<String> = y
+                .atoms
+                .iter()
+                .map(|t| format!("{}:{}", t.namespace, t.name))
+                .collect();
+            assert_eq!(xa, ya);
+        }
+    }
+    assert_eq!(a.local_tags.len(), b.local_tags.len());
+    assert_eq!(a.all_atoms(), registry::all_atoms());
+}
+
+#[test]
+fn only_these_entries_are_left_to_the_app() {
+    let app: Vec<&str> = bundled()
+        .album_tags
+        .iter()
+        .chain(&bundled().track_tags)
+        .filter(|d| !d.auto_write)
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(
+        app,
+        [
+            "apple_music_album_id",
+            "apple_music_former_album_ids",
+            "last_modified_date",
+            "apple_music_former_song_ids",
+            "apple_music_song_id",
+        ]
+    );
+}
+
+// ------------------------------------------------------------
+// Golden file and the generated tables in docs/tags.md
+// ------------------------------------------------------------
+
+/// One line per name, so any rename shows up as a reviewed difference.
+fn golden() -> String {
+    let r = bundled();
+    let mut lines = Vec::new();
+    let mut add = |entry: String, atoms: &[AtomTarget], aliases: &[ReadAlias]| {
+        for a in atoms {
+            lines.push(format!("{entry} writes {}", full(a)));
+        }
+        for a in aliases {
+            let to = if a.to.is_empty() {
+                "(removed, value known wrong)".to_string()
+            } else {
+                a.to.iter().map(full).collect::<Vec<_>>().join(" + ")
+            };
+            lines.push(format!("{entry} old {}:{} -> {to}", a.namespace, a.name));
+        }
+    };
+    for d in &r.album_tags {
+        add(format!("album.{}", d.id), &d.atoms, &d.read_aliases);
+    }
+    for d in &r.track_tags {
+        add(format!("track.{}", d.id), &d.atoms, &d.read_aliases);
+    }
+    for d in &r.local_tags {
+        let mut atoms = d.atoms.clone();
+        atoms.extend(d.name_pattern.clone());
+        add(format!("local.{}", d.id), &atoms, &d.read_aliases);
+    }
+    lines.join("\n") + "\n"
+}
+
+fn short(namespace: &str, name: &str) -> String {
+    let ns = match namespace {
+        "com.apple.iTunes" => "it",
+        "MeedyaMeta" => "mm",
+        other => other,
+    };
+    format!("`{ns}:{name}`")
+}
+
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    let joined = items.into_iter().collect::<Vec<_>>().join("<br>");
+    if joined.is_empty() {
+        "-".into()
+    } else {
+        joined
+    }
+}
+
+fn tables() -> String {
+    let r = bundled();
+    let names = |atoms: &[AtomTarget]| list(atoms.iter().map(|a| short(&a.namespace, &a.name)));
+    let olds = |aliases: &[ReadAlias]| {
+        list(aliases.iter().map(|a| {
+            let to = if a.to.is_empty() {
+                "removed, value known wrong".to_string()
+            } else {
+                a.to.iter()
+                    .map(|t| short(&t.namespace, &t.name))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            };
+            format!("{} → {to}", short(&a.namespace, &a.name))
+        }))
+    };
+    let mut out = String::new();
+    for (title, defs) in [("Album tags", &r.album_tags), ("Track tags", &r.track_tags)] {
+        writeln!(out, "## {title}\n").unwrap();
+        writeln!(
+            out,
+            "| id | Written | JSON source | Written by | Standard atom | Old names → new |"
+        )
+        .unwrap();
+        writeln!(out, "|---|---|---|---|---|---|").unwrap();
+        for d in defs {
+            let source = list(
+                std::iter::once(&d.json_path)
+                    .chain(&d.fallback_paths)
+                    .map(|p| format!("`{p}`")),
+            );
+            writeln!(
+                out,
+                "| {} | {} | {source} | {} | {} | {} |",
+                d.id,
+                names(&d.atoms),
+                if d.auto_write { "library" } else { "app" },
+                list(d.standard.iter().map(|s| format!("`{s}`"))),
+                olds(&d.read_aliases),
+            )
+            .unwrap();
+        }
+        writeln!(out).unwrap();
+    }
+    writeln!(out, "## Tags not read from the API JSON\n").unwrap();
+    writeln!(
+        out,
+        "| id | Written | Value | Source | Old names → new | Notes |"
+    )
+    .unwrap();
+    writeln!(out, "|---|---|---|---|---|---|").unwrap();
+    for d in &r.local_tags {
+        let mut atoms = d.atoms.clone();
+        atoms.extend(d.name_pattern.clone());
+        writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} |",
+            d.id,
+            names(&atoms),
+            d.value,
+            d.source,
+            olds(&d.read_aliases),
+            d.description.as_deref().unwrap_or("-"),
+        )
+        .unwrap();
+    }
+    out
+}
+
+fn check_generated(path: &str, wanted: String) {
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(manifest(path), wanted).unwrap();
+        return;
+    }
+    assert!(
+        read(path) == wanted,
+        "{path} is out of step with tags.toml. If the change is intended run \
+         `UPDATE_GOLDEN=1 cargo test -p meedya-metadata --test registry_guard` \
+         and review the difference."
+    );
+}
+
+#[test]
+fn golden_file_lists_every_name() {
+    check_generated("tests/golden/tag-names.txt", golden());
+}
+
+#[test]
+fn docs_tables_match_the_list() {
+    const PATH: &str = "../../docs/tags.md";
+    const MARKER: &str = "<!-- generated from tags.toml: do not edit below this line -->\n";
+    let doc = read(PATH);
+    let (prose, _) = doc.split_once(MARKER).expect("marker line in docs/tags.md");
+    check_generated(PATH, format!("{prose}{MARKER}\n{}", tables()));
+}

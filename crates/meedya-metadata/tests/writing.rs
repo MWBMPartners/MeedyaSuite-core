@@ -1,0 +1,218 @@
+// Copyright (c) 2026 MeedyaSuite
+// Licensed under the MIT License. See LICENSE file in the project root.
+//
+// What the two writers put in a real MP4 file.
+
+mod common;
+
+use common::{TestFile, IT, MM};
+use meedya_metadata::registry::TAG_REGISTRY;
+use meedya_metadata::writer::{write_last_modified, write_tags_from_registry};
+use meedya_metadata::{
+    read_tags, write_acoustid_tags, write_registry_tags, write_replaygain_tags, write_tags,
+    CommonTag, TagRegistry, TagScope,
+};
+use serde_json::{json, Value};
+
+/// Album JSON holding both a list of earlier IDs and the real date (#115).
+fn album() -> Value {
+    json!({
+        "id": "100",
+        "meta": {"formerIds": ["1", "2"]},
+        "attributes": {
+            "lastModifiedDate": "2026-11-17T05:12:35.5+01:00",
+            "artistName": "A & B",
+            "upc": "0123",
+            "recordLabel": "Warp"
+        }
+    })
+}
+
+fn track() -> Value {
+    json!({"id": "200", "meta": {"formerIds": ["9"]}, "attributes": {"isrc": "GB1"}})
+}
+
+fn tagged(album: &Value, track: Option<&Value>) -> mp4ameta::Tag {
+    let mut tag = TestFile::new(&[]).tag();
+    write_tags_from_registry(&mut tag, &TAG_REGISTRY, album, track);
+    tag
+}
+
+#[test]
+fn last_modified_reads_the_date_and_never_the_former_ids() {
+    let (def, _) = TagRegistry::bundled()
+        .find_tag("last_modified_date")
+        .unwrap();
+    assert_eq!(def.json_path, "attributes.lastModifiedDate");
+    assert!(!def.auto_write);
+    assert_eq!(
+        def.value_from(&album()).as_deref(),
+        Some("2026-11-17T04:12:35Z")
+    );
+    let mut tag = TestFile::new(&[]).tag();
+    let date = album()["attributes"]["lastModifiedDate"]
+        .as_str()
+        .map(str::to_owned);
+    assert!(write_last_modified(&mut tag, date.as_deref()));
+    for (ns, name) in [(MM, "LastModified"), (IT, "AlbumLastModified")] {
+        assert_eq!(common::values(&tag, ns, name), ["2026-11-17T04:12:35Z"]);
+    }
+    assert!(common::values(&tag, MM, "AppleLastModifiedDate").is_empty());
+    assert!(common::values(&tag, MM, "AppleLastModified").is_empty());
+
+    // Nothing readable: nothing written, an existing date left alone.
+    for bad in [None, Some(""), Some(r#"["1","2"]"#)] {
+        assert!(!write_last_modified(&mut tag, bad));
+    }
+    assert_eq!(
+        common::values(&tag, MM, "LastModified"),
+        ["2026-11-17T04:12:35Z"]
+    );
+}
+
+#[test]
+fn the_automatic_pass_never_writes_app_written_tags_or_old_names() {
+    let album = album();
+    let track = track();
+    let tag = tagged(&album, Some(&track));
+    for name in [
+        "LastModified",
+        "AppleMusicAlbumId",
+        "AppleMusicFormerAlbumIds",
+        "AppleMusicSongId",
+        "AppleMusicFormerSongIds",
+    ] {
+        assert!(common::values(&tag, MM, name).is_empty(), "{name}");
+    }
+    assert!(common::values(&tag, IT, "AlbumLastModified").is_empty());
+    for atom in TagRegistry::bundled().all_atoms() {
+        if atom.is_alias {
+            assert!(
+                common::values(&tag, atom.namespace, atom.name).is_empty(),
+                "old name {}:{} was written",
+                atom.namespace,
+                atom.name
+            );
+        }
+    }
+}
+
+#[test]
+fn player_names_are_written() {
+    let tag = tagged(&album(), None);
+    for name in ["UPC", "Barcode", "BARCODE"] {
+        assert_eq!(common::values(&tag, IT, name), ["0123"], "{name}");
+    }
+    assert_eq!(tag.album_artist(), Some("A & B"));
+    assert_eq!(common::values(&tag, MM, "AppleAlbumArtistName"), ["A & B"]);
+    assert!(common::values(&tag, IT, "AlbumArtistSort").is_empty());
+}
+
+#[test]
+fn animated_cover_paths_take_both_keys_and_both_shapes() {
+    for (id, first, second, name) in [
+        (
+            "artwork_square_url",
+            "motionSquareVideo1x1",
+            "motionDetailSquare",
+            "MotionArtURL",
+        ),
+        (
+            "artwork_tall_url",
+            "motionTallVideo3x4",
+            "motionDetailTall",
+            "MotionArtPortraitURL",
+        ),
+    ] {
+        let url = "https://example.com/a.m3u8";
+        for key in [first, second] {
+            for video in [json!(url), json!({ "url": url })] {
+                let a = json!({"attributes": {"editorialVideo": {(key): {"video": video}}}});
+                let tag = tagged(&a, None);
+                for ns in [IT, MM] {
+                    assert_eq!(common::values(&tag, ns, name), [url], "{id} {key}");
+                }
+            }
+        }
+        // The first key wins; an unusable first key falls through.
+        let a = json!({"attributes": {"editorialVideo": {
+            (first): {"video": "https://first"}, (second): {"video": "https://second"}}}});
+        assert_eq!(
+            common::values(&tagged(&a, None), MM, name),
+            ["https://first"]
+        );
+        let a = json!({"attributes": {"editorialVideo": {
+            (first): {"video": {"other": 1}}, (second): {"video": "https://second"}}}});
+        assert_eq!(
+            common::values(&tagged(&a, None), MM, name),
+            ["https://second"]
+        );
+        // An object is never written as JSON text.
+        let a = json!({"attributes": {"editorialVideo": {(first): {"video": {"other": 1}}}}});
+        assert!(common::values(&tagged(&a, None), MM, name).is_empty());
+    }
+}
+
+#[test]
+fn lofty_registry_writer_writes_master_names_and_skips_app_entries() {
+    let f = TestFile::new(&[]);
+    write_registry_tags(&f.path, TagRegistry::bundled(), &album(), TagScope::Album).unwrap();
+    assert_eq!(f.values(IT, "LABEL"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(IT, "BARCODE"), ["0123"]);
+    assert_eq!(f.tag().album_artist(), Some("A & B"));
+    assert!(f.values(MM, "LastModified").is_empty());
+    assert!(f.values(MM, "AppleMusicAlbumId").is_empty());
+}
+
+#[test]
+fn lofty_writers_apply_the_migration_rule() {
+    let f = TestFile::new(&[(MM, "AudioTraits", "lossless")]);
+    write_tags(&f.path, &[(CommonTag::Title, "T".into())]).unwrap();
+    assert!(f.values(MM, "AudioTraits").is_empty());
+    assert_eq!(f.values(MM, "AppleAudioTraits"), ["lossless"]);
+}
+
+#[test]
+fn replaygain_is_written_lower_case_and_read_back() {
+    let f = TestFile::new(&[(IT, "REPLAYGAIN_TRACK_GAIN", "-4.00 dB")]);
+    let result = meedya_fingerprint::ReplayGainResult {
+        integrated_loudness: -14.0,
+        true_peak: 0.9,
+        gain_db: -4.0,
+        reference_level: -18.0,
+    };
+    write_replaygain_tags(&f.path, &result, None).unwrap();
+    assert_eq!(f.values(IT, "replaygain_track_gain"), ["-4.00 dB"]);
+    assert_eq!(f.values(IT, "replaygain_track_peak"), ["0.900000"]);
+    assert_eq!(
+        f.values(IT, "replaygain_reference_loudness"),
+        ["-18.0 LUFS"]
+    );
+    assert!(f.values(IT, "REPLAYGAIN_TRACK_GAIN").is_empty());
+
+    let read = read_tags(&f.path).unwrap();
+    assert_eq!(read[&CommonTag::ReplayGainTrackGain], ["-4.00 dB"]);
+    assert_eq!(
+        read[&CommonTag::ReplayGainReferenceLoudness],
+        ["-18.0 LUFS"]
+    );
+}
+
+#[test]
+fn acoustid_tags_reach_the_file() {
+    let f = TestFile::new(&[]);
+    let result = meedya_fingerprint::AcoustIdResult {
+        acoustid: "abc".into(),
+        score: 1.0,
+        recording_ids: vec![],
+        fingerprint: "AQAA".into(),
+        duration_secs: 1,
+    };
+    write_acoustid_tags(&f.path, &result).unwrap();
+    assert_eq!(f.values(IT, "Acoustid Id"), ["abc"]);
+    write_tags(&f.path, &[(CommonTag::AcoustIdFingerprint, "AQAA".into())]).unwrap();
+    assert_eq!(f.values(IT, "Acoustid Fingerprint"), ["AQAA"]);
+    let read = read_tags(&f.path).unwrap();
+    assert_eq!(read[&CommonTag::AcoustId], ["abc"]);
+}
