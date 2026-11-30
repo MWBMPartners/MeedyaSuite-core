@@ -677,7 +677,7 @@ pub(crate) fn edit_once(
     settings: &SaveSettings<'_>,
     edit: impl FnOnce(&mut Tag),
 ) -> Result<MigrationReport, SaveError> {
-    let target = Target::open(path)?;
+    let target = Target::open(path, settings)?;
     let found = read_found(&target)?;
     let mut tag = found.clone();
     edit(&mut tag);
@@ -737,9 +737,10 @@ pub fn edit_tags_with(
 /// read without its artwork, or without any tags, is refused. On success
 /// `tag` is updated to match the file.
 pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, SaveError> {
-    let target = Target::open(path)?;
+    let settings = SaveSettings::default();
+    let target = Target::open(path, &settings)?;
     let found = read_found(&target)?;
-    commit(&target, &SaveSettings::default(), &found, tag)
+    commit(&target, &settings, &found, tag)
 }
 
 /// Apply the rule to a file the app has **just written** by another route. Do

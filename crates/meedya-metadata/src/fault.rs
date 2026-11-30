@@ -27,6 +27,10 @@ pub(crate) enum Step {
     Link(usize),
     /// About to check and rename over a name.
     Rename(usize),
+    /// About to swap the new file in over a name in one step.
+    Swap(usize),
+    /// A name is moved aside, the first of two steps.
+    Aside(usize),
     /// A name now holds the new file.
     Renamed(usize),
     /// About to put the old file back on a name.
@@ -47,8 +51,13 @@ pub(crate) fn crashed() -> bool {
     false
 }
 
+#[cfg(not(test))]
+pub(crate) fn links_unknown() -> bool {
+    false
+}
+
 #[cfg(test)]
-pub(crate) use test::{at, crash, crashed, with};
+pub(crate) use test::{at, crash, crashed, hide_link_counts, links_unknown, with};
 
 #[cfg(test)]
 mod test {
@@ -61,6 +70,7 @@ mod test {
     thread_local! {
         static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static CRASHED: Cell<bool> = const { Cell::new(false) };
+        static HIDDEN: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The payload of a simulated crash.
@@ -75,6 +85,15 @@ mod test {
 
     pub(crate) fn crashed() -> bool {
         CRASHED.with(Cell::get)
+    }
+
+    /// Whether to behave as a drive that cannot count a file's names.
+    pub(crate) fn links_unknown() -> bool {
+        HIDDEN.with(Cell::get)
+    }
+
+    pub(crate) fn hide_link_counts(hide: bool) {
+        HIDDEN.with(|h| h.set(hide));
     }
 
     /// Stop here, as a killed process would.

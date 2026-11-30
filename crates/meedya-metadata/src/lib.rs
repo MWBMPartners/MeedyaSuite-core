@@ -31,6 +31,7 @@
 // rare, so their size does not matter.
 #![allow(clippy::result_large_err)]
 
+mod audio_check;
 pub mod codec_tags;
 pub mod common_tags;
 mod error;
@@ -38,6 +39,7 @@ mod fault;
 mod hard_links;
 pub mod json_path;
 mod leftovers;
+mod lock;
 mod media_check;
 pub mod migration;
 pub mod names;
@@ -54,7 +56,8 @@ pub mod writer;
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
 pub use hard_links::{
-    finish_interrupted_save, finish_interrupted_saves, Finished, LinkJournal, LinkRecord,
+    discard_interrupted_save, finish_interrupted_save, finish_interrupted_saves,
+    force_finish_interrupted_save, Closed, Finished, LinkJournal, LinkRecord,
 };
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
 pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
@@ -67,6 +70,7 @@ pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
 pub use save_settings::{
     after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure, SaveSettings,
+    SaveWarning,
 };
 pub use tag_io::{
     read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_replaygain_tags,

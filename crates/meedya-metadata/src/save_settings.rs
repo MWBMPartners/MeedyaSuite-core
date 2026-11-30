@@ -3,9 +3,12 @@
 //
 // What an app supplies for saving, and what happens after a failure.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +36,17 @@ pub struct SaveSettings<'a> {
     /// Where records of hard-link saves are kept.
     pub journal: Option<&'a dyn LinkJournal>,
     pub retries: RetrySettings,
+    /// Keep the file's modification date. Off: it becomes now.
+    pub keep_modification_time: bool,
+    /// On a drive that cannot swap a file in one step, save in two steps that
+    /// never lose a good copy (needs `journal`). Off: such a save is refused.
+    /// Where one step works it is always used.
+    pub two_step_publish: bool,
+    /// The longest wait for another save of the same file to end.
+    pub lock_wait: Duration,
+    /// Told about a drive that limits what saving can promise, once per drive
+    /// and kind for as long as the app runs. Warnings are also logged.
+    pub on_warning: Option<&'a dyn Fn(&SaveWarning)>,
 }
 
 impl Default for SaveSettings<'_> {
@@ -45,6 +59,10 @@ impl Default for SaveSettings<'_> {
             cancel: None,
             journal: None,
             retries: RetrySettings::default(),
+            keep_modification_time: false,
+            two_step_publish: true,
+            lock_wait: Duration::from_secs(30),
+            on_warning: None,
         }
     }
 }
@@ -53,9 +71,66 @@ impl SaveSettings<'_> {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
     }
+
+    /// Report a drive's limit, once per drive (`volume`, or the start of the
+    /// path when the drive gives no number).
+    pub(crate) fn warn(&self, volume: u64, warning: SaveWarning) {
+        static TOLD: LazyLock<Mutex<HashSet<(std::mem::Discriminant<SaveWarning>, String)>>> =
+            LazyLock::new(Mutex::default);
+        let drive = if volume != 0 {
+            volume.to_string()
+        } else {
+            let start: PathBuf = warning.path().components().take(3).collect();
+            start.display().to_string()
+        };
+        let new = TOLD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((std::mem::discriminant(&warning), drive));
+        if new {
+            log::warn!("{warning}");
+            if let Some(tell) = self.on_warning {
+                tell(&warning);
+            }
+        }
+    }
+}
+
+/// A limit of the drive a file is on. The save went ahead.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SaveWarning {
+    #[error(
+        "the drive holding {path} cannot say how many names a file has: if it has \
+         other names (hard links), they keep the old content"
+    )]
+    LinkCountUnknown { path: PathBuf },
+    #[error(
+        "the drive holding {path} cannot swap a file in one step: it is saved in \
+         two steps, and a crash between them is repaired at the next start"
+    )]
+    TwoStepPublish { path: PathBuf },
+    #[error(
+        "the drive holding {path} cannot lock files ({reason}): another program \
+         saving the same file at the same moment may not be noticed"
+    )]
+    NotLocked { path: PathBuf, reason: String },
+}
+
+impl SaveWarning {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::LinkCountUnknown { path }
+            | Self::TwoStepPublish { path }
+            | Self::NotLocked { path, .. } => path,
+        }
+    }
 }
 
 /// How often a failed save is tried again.
+///
+/// `later_runs` counts runs after the one that first failed: with 3, a file is
+/// tried in that run and in up to three later ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetrySettings {
     /// Further tries at once, for a temporary failure.

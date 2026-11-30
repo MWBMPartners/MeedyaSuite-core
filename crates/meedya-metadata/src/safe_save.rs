@@ -27,9 +27,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::fault::{self, Step};
-use crate::hard_links::{flush_folder, replace_all};
+use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
 use crate::leftovers::{folder_of, stored_name, Kind, Scratch};
-use crate::save_settings::{classify_io, FailureClass, SaveSettings};
+use crate::lock::{self, FileLock};
+use crate::save_settings::{classify_io, FailureClass, SaveSettings, SaveWarning};
 
 /// Why a file was not saved. Except for [`SaveError::Incomplete`] and
 /// [`SaveError::RecordMismatch`], every name of the file is as this library
@@ -71,10 +72,16 @@ pub enum SaveError {
         why: String,
     },
     #[error(
-        "{path} has {names} names (hard links) and the app gave no store for the \
-         record of such a save; nothing was changed"
+        "saving {path} ({names} name(s)) needs a record that survives a crash and the \
+         app gave no store for one; nothing was changed"
     )]
     NoRecordStore { path: PathBuf, names: u64 },
+    /// Only when the app switched two-step saving off.
+    #[error(
+        "the drive holding {path} cannot swap a file in one step and two-step saving \
+         is switched off; the file was left unchanged"
+    )]
+    NoOneStep { path: PathBuf },
     #[error(
         "no hard link could be made beside {name}, so no name of {path} was changed: \
          {source}"
@@ -148,6 +155,7 @@ impl SaveError {
             | Self::Write { .. }
             | Self::NotConfirmed { .. }
             | Self::NoRecordStore { .. }
+            | Self::NoOneStep { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
             Self::Changed { .. } | Self::Busy { .. } => FailureClass::Temporary,
             Self::Io { source, .. } | Self::Links { source, .. } => classify_io(source),
@@ -258,7 +266,9 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
         modified: m.modified().ok(),
         identity: (m.dev(), m.ino()),
     };
-    Ok((stamp, m.nlink()))
+    // 0 (some network and virtual drives) means the drive cannot say.
+    let links = if fault::links_unknown() { 0 } else { m.nlink() };
+    Ok((stamp, links))
 }
 
 /// The stamp of a file, and how many hard links it has.
@@ -272,7 +282,12 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
             (i.volume_serial_number(), i.file_index()),
             i.number_of_links(),
         ),
-        Err(_) => ((0, 0), 1),
+        Err(_) => ((0, 0), 0),
+    };
+    let links = if fault::links_unknown() {
+        0
+    } else {
+        u64::from(links)
     };
     let stamp = Stamp {
         len: m.len(),
@@ -291,7 +306,7 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
         modified: m.modified().ok(),
         identity: (0, 0),
     };
-    Ok((stamp, 1))
+    Ok((stamp, 0))
 }
 
 /// The file `path` stands for: links followed. Some file systems cannot
@@ -320,46 +335,75 @@ fn resolve(
     Err(io::Error::other("too many symbolic links"))
 }
 
-/// A file about to be saved, as it was when work on it began.
+/// A file about to be saved, as it was when work on it began, locked against
+/// every other save until dropped.
 #[derive(Debug)]
 pub(crate) struct Target {
     /// The path the caller gave, for messages.
     given: PathBuf,
     real: PathBuf,
     stamp: Stamp,
+    /// 0: the drive cannot say.
     links: u64,
+    _lock: FileLock,
 }
 
 impl Target {
-    /// Take this **before** reading the file's content, so that a change made
-    /// by another program at any later point is noticed.
-    pub(crate) fn open(path: &Path) -> Result<Self, SaveError> {
-        let real = resolve(path, |p| std::fs::canonicalize(p))
-            .map_err(|e| io_error(path, "find the file", e))?;
-        let metadata =
-            std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
-        // A rename would silently replace a file we may not write to, so ask
-        // the system the same question a write would.
-        if metadata.permissions().readonly() {
-            return Err(SaveError::ReadOnly { path: path.into() });
-        }
-        if let Err(e) = OpenOptions::new().write(true).open(&real) {
-            return Err(match e.kind() {
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-                    SaveError::ReadOnly { path: path.into() }
+    /// Take this **before** reading the file's content: it locks the file, so
+    /// no other save runs meanwhile, and notes it, so that a change made by
+    /// anything else at any later point is noticed.
+    pub(crate) fn open(path: &Path, settings: &SaveSettings<'_>) -> Result<Self, SaveError> {
+        // The path may be given a new file while we wait for the lock.
+        for _ in 0..100 {
+            let real = resolve(path, |p| std::fs::canonicalize(p))
+                .map_err(|e| io_error(path, "find the file", e))?;
+            let metadata =
+                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            // A rename would silently replace a file we may not write to, so
+            // ask the system the same question a write would.
+            if metadata.permissions().readonly() {
+                return Err(SaveError::ReadOnly { path: path.into() });
+            }
+            if let Err(e) = OpenOptions::new().write(true).open(&real) {
+                return Err(match e.kind() {
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                        SaveError::ReadOnly { path: path.into() }
+                    }
+                    // For example, in use by another program, or just swapped.
+                    _ => io_error(path, "open the file", e),
+                });
+            }
+            // Under the name as its folder stores it: a rename must not change
+            // its capitals or Unicode form.
+            let name = stored_name(&real).map_err(|e| io_error(path, "find the file", e))?;
+            let real = folder_of(&real).join(name);
+            let (seen, _) = stamp(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            let Some(lock) = lock::acquire(&real, seen.identity, settings, path)? else {
+                continue;
+            };
+            let (stamp, links) =
+                stamp(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            if stamp.identity != seen.identity {
+                continue;
+            }
+            // Read the records only now that the file is ours.
+            if let Some(journal) = settings.journal {
+                let records = journal
+                    .records()
+                    .map_err(|e| io_error(path, "read the records of earlier saves", e))?;
+                if records.iter().any(|r| r.involves(stamp.identity)) {
+                    return Err(SaveError::UnfinishedSave { path: path.into() });
                 }
-                // For example, in use by another program.
-                _ => io_error(path, "open the file", e),
+            }
+            return Ok(Self {
+                given: path.into(),
+                real,
+                stamp,
+                links,
+                _lock: lock,
             });
         }
-        let (stamp, links) =
-            stamp(&real).map_err(|e| io_error(path, "read the file details", e))?;
-        Ok(Self {
-            given: path.into(),
-            real,
-            stamp,
-            links,
-        })
+        Err(SaveError::Changed { path: path.into() })
     }
 
     /// Where to read the file from.
@@ -431,22 +475,14 @@ fn save_with_copy(
     confirm: impl FnOnce(&Path) -> Result<(), StepError>,
 ) -> Result<(), SaveError> {
     let path = target.given.as_path();
-    if let Some(journal) = settings.journal {
-        let records = journal
-            .records()
-            .map_err(|e| io_error(path, "read the records of earlier saves", e))?;
-        if records.iter().any(|r| r.involves(target.stamp.identity)) {
-            return Err(SaveError::UnfinishedSave { path: path.into() });
-        }
-    }
     let folder = folder_of(&target.real);
     let metadata =
         std::fs::metadata(&target.real).map_err(|e| io_error(path, "read the file details", e))?;
-    let name = stored_name(&target.real).map_err(|e| io_error(path, "find the file", e))?;
+    let name = target.real.file_name().unwrap_or_default();
     let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
 
     // Removed when dropped, so on every early return and on a panic.
-    let mut temp = Scratch::new(folder, Kind::Copy, &name)
+    let mut temp = Scratch::new(folder, Kind::Copy, name)
         .map_err(|e| io_error(path, "create a temporary copy", e))?;
     step(Step::Reserved, "create a temporary copy")?;
 
@@ -482,12 +518,24 @@ fn save_with_copy(
         .map_err(|e| io_error(path, "open the temporary copy", e))?;
     keep_details(&target.real, &metadata, temp.path())
         .map_err(|e| io_error(path, "keep the permissions", e))?;
+    if settings.keep_modification_time {
+        metadata
+            .modified()
+            .and_then(|at| handle.set_modified(at))
+            .map_err(|e| io_error(path, "keep the modification date", e))?;
+    }
     // Last, so that the owner, attributes and permissions are on disk too.
     handle
         .sync_all()
         .map_err(|e| io_error(path, "flush the temporary copy to disk", e))?;
     drop(handle);
     step(Step::Verified, "flush the temporary copy to disk")?;
+
+    // The new file is locked too, before any name can lead to it.
+    let (new, _) = stamp(temp.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
+    let Some(_new) = lock::acquire(temp.path(), new.identity, settings, path)? else {
+        return Err(SaveError::Changed { path: path.into() });
+    };
 
     if target.links > 1 {
         return replace_all(target, &mut temp, settings);
@@ -498,10 +546,23 @@ fn save_with_copy(
     step(Step::Rename(0), "swap the new file in")?;
     // As late as possible: only the rename follows.
     target.check_not_changed()?;
-    std::fs::rename(temp.path(), &target.real)
-        .map_err(|e| io_error(path, "swap the new file in", e))?;
-    flush_folder(folder);
+    let swapped =
+        fault::at(Step::Swap(0)).and_then(|()| std::fs::rename(temp.path(), &target.real));
+    match swapped {
+        Ok(()) => flush_folder(folder),
+        // The drive cannot replace a file in one step.
+        Err(e) if cannot_replace(&e) && temp.path().exists() && target.real.exists() => {
+            replace_in_two_steps(target, &mut temp, settings)?;
+        }
+        Err(e) => return Err(io_error(path, "swap the new file in", e)),
+    }
     let _ = fault::at(Step::Renamed(0));
+    if target.links == 0 {
+        settings.warn(
+            target.stamp.identity.0,
+            SaveWarning::LinkCountUnknown { path: path.into() },
+        );
+    }
     Ok(())
 }
 
@@ -567,7 +628,7 @@ mod tests {
         }
 
         fn target(&self) -> Target {
-            Target::open(&self.file).unwrap()
+            Target::open(&self.file, &SaveSettings::default()).unwrap()
         }
 
         fn entries(&self) -> usize {

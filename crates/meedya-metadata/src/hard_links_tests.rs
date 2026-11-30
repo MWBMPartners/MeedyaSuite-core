@@ -14,13 +14,16 @@ use std::time::Duration;
 
 use mp4ameta::Tag;
 
-use super::{finish_interrupted_save, finish_interrupted_saves, Finished, LinkJournal, LinkRecord};
+use super::{
+    discard_interrupted_save, finish_interrupted_save, finish_interrupted_saves,
+    force_finish_interrupted_save, Finished, LinkJournal, LinkRecord,
+};
 use crate::fault::{self, Step};
 use crate::leftovers::{is_ours, remove_leftover_save_files, LeftoverKept};
 use crate::media_check::MediaMap;
 use crate::migration::{edit_tags, edit_tags_with};
 use crate::safe_save::{stamp, SaveError};
-use crate::save_settings::{FailureClass, PendingRetry, SaveFailure, SaveSettings};
+use crate::save_settings::{FailureClass, PendingRetry, SaveFailure, SaveSettings, SaveWarning};
 
 const SILENCE: &[u8] = include_bytes!("../tests/fixtures/silence.m4a");
 
@@ -520,6 +523,7 @@ fn a_save_in_progress_cannot_be_finished_by_anyone_else() {
                 let record = journal.records().unwrap().remove(0);
                 let settings = SaveSettings {
                     journal: Some(&journal),
+                    lock_wait: Duration::from_millis(50),
                     ..SaveSettings::default()
                 };
                 let result = finish_interrupted_save(&record, &settings);
@@ -622,7 +626,7 @@ fn a_crash_with_one_name_leaves_it_whole() {
         w.assert_settled(new);
         steps += 1;
     }
-    assert_eq!(steps, 6);
+    assert_eq!(steps, 7);
 }
 
 #[test]
@@ -941,4 +945,320 @@ fn a_name_added_part_way_stops_the_save() {
         assert_eq!(w.inode(0), old);
         w.assert_untouched_but_for(&extra);
     }
+}
+
+// ------------------------------------------------------------
+// A drive that cannot swap a file in one step
+// ------------------------------------------------------------
+
+/// As on such a drive: every one-step swap over an existing file fails.
+fn no_one_step(step: Step) -> io::Result<()> {
+    match step {
+        Step::Swap(_) => fail(io::ErrorKind::Unsupported),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_drive_without_a_one_step_swap_is_saved_in_two_steps() {
+    for names in [&NAMES[..], &NAMES[..1]] {
+        let w = World::with(names);
+        let old = std::fs::File::open(&w.names[0]).unwrap();
+        fault::with(no_one_step, || w.save()).unwrap().unwrap();
+        w.assert_settled(true);
+        // Still never written to.
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut &old, &mut bytes).unwrap();
+        assert_eq!(bytes, SILENCE);
+
+        // Switched off by the app: nothing changes.
+        let w = World::with(names);
+        let mut settings = w.settings();
+        settings.two_step_publish = false;
+        let result = fault::with(no_one_step, || {
+            edit_tags_with(&w.names[0], &settings, None, change)
+        })
+        .unwrap();
+        assert!(matches!(
+            result,
+            Err(SaveFailure::Final {
+                error: SaveError::NoOneStep { .. },
+                ..
+            })
+        ));
+        w.assert_untouched();
+
+        // No store for the record: nothing changes.
+        let w = World::with(names);
+        let mut settings = w.settings();
+        settings.journal = None;
+        let result = fault::with(no_one_step, || {
+            edit_tags_with(&w.names[0], &settings, None, change)
+        })
+        .unwrap();
+        assert!(matches!(
+            result.unwrap_err().error(),
+            Some(SaveError::NoRecordStore { .. })
+        ));
+        w.assert_untouched();
+    }
+}
+
+#[test]
+fn a_failed_second_step_puts_the_name_back() {
+    for names in [&NAMES[..], &NAMES[..1]] {
+        for failing in 0..names.len() {
+            let w = World::with(names);
+            let old = w.inode(0);
+            let result = fault::with(
+                move |step| match step {
+                    Step::Aside(i) if i == failing => fail(io::ErrorKind::TimedOut),
+                    other => no_one_step(other),
+                },
+                || w.save(),
+            )
+            .unwrap();
+            // Putting earlier names back also takes two steps here.
+            let error = result.unwrap_err();
+            assert_eq!(error.class(), FailureClass::Temporary, "{error}");
+            w.assert_untouched();
+            assert_eq!(w.inode(0), old);
+        }
+    }
+}
+
+#[test]
+fn a_crash_at_any_two_step_point_leaves_a_good_copy_and_is_repaired() {
+    for names in [&NAMES[..], &NAMES[..1]] {
+        for failing in [None, Some(Step::Aside(names.len() - 1))] {
+            let mut steps = 0;
+            let mut missing_seen = false;
+            loop {
+                let w = World::with(names);
+                let mut count = 0;
+                let crashed = fault::with(
+                    move |step| {
+                        if count == steps {
+                            fault::crash();
+                        }
+                        count += 1;
+                        if Some(step) == failing {
+                            return fail(io::ErrorKind::TimedOut);
+                        }
+                        no_one_step(step)
+                    },
+                    || drop(w.save()),
+                )
+                .is_none();
+                if !crashed {
+                    break;
+                }
+                // A name may be missing for a moment; its content is aside.
+                for name in &w.names {
+                    if !name.exists() {
+                        missing_seen = true;
+                        assert!(!w.temporaries().is_empty());
+                    }
+                }
+                // Clean-up first must not remove anything needed.
+                w.clean(true);
+                fault::with(no_one_step, || w.next_run()).unwrap();
+                let new = w.states()[0];
+                w.assert_settled(new);
+                steps += 1;
+            }
+            assert!(steps > 6, "{steps}");
+            assert!(missing_seen);
+        }
+    }
+}
+
+#[test]
+fn a_drive_that_cannot_count_names_is_saved_and_reported_once() {
+    let w = World::with(&["out/track.m4a"]);
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let seen = told.clone();
+    let tell = move |warning: &SaveWarning| seen.borrow_mut().push(warning.clone());
+    let mut settings = w.settings();
+    settings.on_warning = Some(&tell);
+    fault::hide_link_counts(true);
+    edit_tags_with(&w.names[0], &settings, None, change).unwrap();
+    edit_tags_with(&w.names[0], &settings, None, change).unwrap();
+    fault::hide_link_counts(false);
+    assert_eq!(w.states(), [true]);
+    assert!(matches!(
+        told.borrow().as_slice(),
+        [SaveWarning::LinkCountUnknown { .. }]
+    ));
+}
+
+#[test]
+fn the_modification_date_is_now_unless_the_app_keeps_it() {
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    for keep in [false, true] {
+        for names in [&NAMES[..], &NAMES[..1]] {
+            let w = World::with(names);
+            std::fs::File::options()
+                .write(true)
+                .open(&w.names[0])
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let mut settings = w.settings();
+            settings.keep_modification_time = keep;
+            edit_tags_with(&w.names[0], &settings, None, change).unwrap();
+            let now = std::fs::metadata(&w.names[0]).unwrap().modified().unwrap();
+            assert_eq!(now == long_ago, keep);
+            w.assert_settled(true);
+        }
+    }
+}
+
+#[test]
+fn a_name_keeps_its_stored_spelling_however_it_is_asked_for() {
+    for stored in ["out/track.m4a", "out/Beyonce\u{301}.m4a"] {
+        let w = World::with(&[stored]);
+        let asked = if stored.contains('\u{301}') {
+            w.root.join("out/Beyonc\u{e9}.m4a")
+        } else {
+            w.root.join("out/TRACK.M4A")
+        };
+        if !asked.exists() {
+            continue; // this file system tells the two apart
+        }
+        edit_tags(&asked, change).unwrap();
+        w.assert_settled(true);
+        let listed: Vec<_> = std::fs::read_dir(w.root.join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "sub")
+            .collect();
+        assert_eq!(listed, [w.names[0].file_name().unwrap()]);
+    }
+}
+
+#[test]
+fn a_save_waits_for_another_and_gives_up_after_the_limit() {
+    let w = World::with(&["out/track.m4a"]);
+    let path = w.names[0].clone();
+    let waited = Rc::new(Cell::new(false));
+    let seen = waited.clone();
+    fault::with(
+        move |step| {
+            if step == Step::Verified && !seen.get() {
+                seen.set(true);
+                let settings = SaveSettings {
+                    lock_wait: Duration::from_millis(50),
+                    retries: crate::save_settings::RetrySettings {
+                        immediate: 0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let other = path.clone();
+                let result = edit_tags_with(&other, &settings, None, change);
+                assert!(matches!(
+                    result.unwrap_err().error(),
+                    Some(SaveError::Busy { .. })
+                ));
+            }
+            Ok(())
+        },
+        || w.save().unwrap(),
+    )
+    .unwrap();
+    assert!(waited.get());
+}
+
+// ------------------------------------------------------------
+// Records that no longer match
+// ------------------------------------------------------------
+
+/// Every content a name or temporary held before is still there somewhere.
+fn contents(w: &World) -> std::collections::BTreeSet<Vec<u8>> {
+    w.names
+        .iter()
+        .cloned()
+        .chain(w.temporaries())
+        .chain([w.root.join("elsewhere/new-name.m4a")])
+        .filter_map(|p| std::fs::read(p).ok())
+        .collect()
+}
+
+#[test]
+fn a_record_that_no_longer_matches_can_be_discarded_or_forced_without_loss() {
+    for force in [false, true] {
+        // 0: changed, 1: replaced, 2: removed, 3: a name added.
+        for damage in 0..4 {
+            let (w, old) = half_done();
+            match damage {
+                0 => std::fs::write(&old[0], b"edited since").unwrap(),
+                1 => {
+                    std::fs::remove_file(&old[0]).unwrap();
+                    std::fs::write(&old[0], b"theirs").unwrap();
+                }
+                2 => std::fs::remove_file(&old[0]).unwrap(),
+                _ => {
+                    std::fs::hard_link(&old[0], w.root.join("elsewhere/new-name.m4a")).unwrap();
+                }
+            }
+            assert_mismatch(&w);
+            let before = contents(&w);
+            let untouched = std::fs::read(&old[0]).ok();
+            let record = w.journal.records().unwrap().remove(0);
+            let closed = if force {
+                force_finish_interrupted_save(&record, &w.settings())
+            } else {
+                discard_interrupted_save(&record, &w.settings())
+            }
+            .unwrap_or_else(|e| panic!("{force} {damage}: {e}"));
+            assert!(w.journal.0.borrow().is_empty());
+            // Nothing that was there before is gone, and another program's
+            // change to a name is left.
+            w.clean(true);
+            let after = contents(&w);
+            if damage < 3 {
+                assert_eq!(std::fs::read(&old[0]).ok(), untouched, "{force} {damage}");
+            }
+            // The other name still waiting is updated only when forced, and
+            // only while it holds the unchanged old file (writing into one
+            // name, as for damage 0, changes them all).
+            let updated = Tag::read_from_path(&old[1]).is_ok_and(|t| t.comment() == Some("new"));
+            assert_eq!(updated, force && damage != 0, "{force} {damage}");
+            assert_eq!(closed.updated.len(), closed_expected(force, damage));
+            for content in before {
+                // The unused copy of an edit may go once its file is whole.
+                let ours = tempfile::NamedTempFile::new().unwrap();
+                std::fs::write(ours.path(), &content).unwrap();
+                let is_edit =
+                    Tag::read_from_path(ours.path()).is_ok_and(|t| t.comment() == Some("new"));
+                assert!(
+                    after.contains(&content) || is_edit || content == SILENCE,
+                    "{force} {damage}: {} bytes lost",
+                    content.len()
+                );
+            }
+        }
+    }
+}
+
+fn closed_expected(force: bool, damage: usize) -> usize {
+    match (force, damage) {
+        (false, _) => 1,
+        // Both waiting names hold the changed file.
+        (true, 0) => 1,
+        // A name added elsewhere does not stop the two recorded ones.
+        (true, 3) => 3,
+        (true, _) => 2,
+    }
+}
+
+#[test]
+fn forcing_keeps_the_old_content_a_user_changed() {
+    let (w, old) = half_done();
+    std::fs::write(&old[0], b"edited since").unwrap();
+    let record = w.journal.records().unwrap().remove(0);
+    force_finish_interrupted_save(&record, &w.settings()).unwrap();
+    // Their change stays under the names that held it.
+    assert_eq!(std::fs::read(&old[0]).unwrap(), b"edited since");
 }

@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::audio_check;
 use crate::hard_links::LinkJournal;
-use crate::safe_save::stamp;
+use crate::safe_save::{folder_identity, stamp};
 
 const PREFIX: &str = ".meedya-";
 const HASH_DIGITS: usize = 16;
@@ -259,6 +260,11 @@ pub enum LeftoverKept {
     OriginalMissing,
     /// It is the only name of its content.
     OnlyName,
+    /// The file it belongs to does not read as a whole media file.
+    OriginalNotWhole,
+    /// A whole copy that differs from its file: it may be the only good copy
+    /// of something.
+    MayBeOnlyGoodCopy,
     /// A further name for content its file does not hold: a hard-link save
     /// that did not finish and has no record.
     UnfinishedWithoutRecord,
@@ -275,15 +281,27 @@ pub struct LeftoverReport {
     pub unreadable: Vec<(PathBuf, String)>,
 }
 
-/// Remove temporary names this library left behind in `folders` (only those
-/// folders, not their subfolders).
+/// How far one clean-up goes.
+const MAX_DEPTH: usize = 32;
+const MAX_ENTRIES: usize = 500_000;
+
+/// Remove temporary names this library left behind in `folders` and their
+/// subfolders (links to folders are not followed).
 ///
 /// A name is removed only if it is exactly one of ours, is a regular file, is
 /// older than `older_than`, is not in use, is not needed by an unfinished save
-/// in `journal`, belongs to a file still in the folder, and is not the only
-/// name of content other than an unfinished copy of that file. No other name
-/// is ever touched. Pass the app's `journal` whenever it has one; if it cannot
-/// be read, nothing is removed.
+/// in `journal`, belongs to a file still in its folder, and losing it loses
+/// nothing:
+///
+/// - a further name goes only while its content has another name, and its file
+///   holds that content;
+/// - a copy goes if its content has another name too; if it is the only name,
+///   only when its file is a whole media file and the copy is either
+///   incomplete or holds the same audio.
+///
+/// Anything that might be the only good copy is kept and reported. No other
+/// name is ever touched. Pass the app's `journal` whenever it has one; if it
+/// cannot be read, nothing is removed.
 pub fn remove_leftover_save_files(
     folders: &[PathBuf],
     older_than: Duration,
@@ -308,38 +326,63 @@ pub fn remove_leftover_save_files(
             }
         }
     }
-    for folder in folders {
-        if let Err(e) = clean(folder, older_than, &recorded, &mut report) {
-            report.unreadable.push((folder.clone(), e.to_string()));
+    let mut seen = HashSet::new();
+    let mut queue: Vec<(PathBuf, usize)> = folders.iter().rev().map(|f| (f.clone(), 0)).collect();
+    let mut entries = 0;
+    while let Some((folder, depth)) = queue.pop() {
+        // A folder is cleaned once, however it is reached.
+        if folder_identity(&folder).is_ok_and(|id| !seen.insert(id)) {
+            continue;
+        }
+        match clean(&folder, older_than, &recorded, &mut report) {
+            Ok((count, subfolders)) => {
+                entries += count;
+                if depth < MAX_DEPTH && entries <= MAX_ENTRIES {
+                    queue.extend(subfolders.into_iter().map(|f| (f, depth + 1)));
+                } else if !subfolders.is_empty() {
+                    report
+                        .unreadable
+                        .push((folder, "too much below this folder to look at".into()));
+                }
+            }
+            Err(e) => report.unreadable.push((folder, e.to_string())),
         }
     }
     report
 }
 
+/// Clean one folder. Returns how many entries it has and its subfolders.
 fn clean(
     folder: &Path,
     older_than: Duration,
     recorded: &HashSet<OsString>,
     report: &mut LeftoverReport,
-) -> io::Result<()> {
+) -> io::Result<(usize, Vec<PathBuf>)> {
     // (kind, hash, random) -> (temporary, lock file)
     type Pair = (Option<PathBuf>, Option<PathBuf>);
     let mut ours: BTreeMap<(Kind, u64, String), Pair> = BTreeMap::new();
     let mut originals: BTreeMap<u64, PathBuf> = BTreeMap::new();
+    let mut subfolders = Vec::new();
+    let mut count = 0;
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
+        count += 1;
         let name = entry.file_name();
+        // Of the entry itself: a link is neither a file nor a folder here.
+        let kind = entry.file_type();
         match parse(&name) {
             Some((kind, hash, random, lock)) => {
                 let pair = ours.entry((kind, hash, random.to_owned())).or_default();
                 let slot = if lock { &mut pair.1 } else { &mut pair.0 };
                 *slot = Some(entry.path());
             }
-            None => {
-                if entry.file_type().is_ok_and(|t| t.is_file()) {
+            None => match kind {
+                Ok(t) if t.is_file() => {
                     originals.insert(name_hash(&name), entry.path());
                 }
-            }
+                Ok(t) if t.is_dir() => subfolders.push(entry.path()),
+                _ => {}
+            },
         }
     }
 
@@ -372,7 +415,7 @@ fn clean(
             Err(why) => report.kept.push((shown, why)),
         }
     }
-    Ok(())
+    Ok((count, subfolders))
 }
 
 /// Whether one temporary may be removed. Returns the held lock if so.
@@ -425,15 +468,26 @@ fn judge(
     let Some(original) = original else {
         return Err(LeftoverKept::OriginalMissing);
     };
+    // 0 names: the drive cannot say, so count on this one alone.
     let (own, names) = stamp(data).map_err(failed)?;
-    if kind == Kind::Link {
-        if names < 2 {
-            return Err(LeftoverKept::OnlyName);
+    match kind {
+        Kind::Link => {
+            if names < 2 {
+                return Err(LeftoverKept::OnlyName);
+            }
+            let (theirs, _) = stamp(original).map_err(failed)?;
+            if theirs.identity != own.identity {
+                return Err(LeftoverKept::UnfinishedWithoutRecord);
+            }
         }
-        let (theirs, _) = stamp(original).map_err(failed)?;
-        if theirs.identity != own.identity {
-            return Err(LeftoverKept::UnfinishedWithoutRecord);
+        Kind::Copy if names < 2 => {
+            let whole = audio_check::read(original).map_err(|_| LeftoverKept::OriginalNotWhole)?;
+            // An incomplete copy cannot be read; a redundant one matches.
+            if audio_check::read(data).is_ok_and(|copy| !whole.same(&copy)) {
+                return Err(LeftoverKept::MayBeOnlyGoodCopy);
+            }
         }
+        Kind::Copy => {}
     }
     Ok(held)
 }
@@ -443,13 +497,15 @@ mod tests {
     use super::*;
 
     const NOW: Duration = Duration::ZERO;
+    const MEDIA: &[u8] = include_bytes!("../tests/fixtures/silence.m4a");
+    const OTHER: &[u8] = include_bytes!("../tests/fixtures/fragmented-relative.m4a");
 
     struct Folder(tempfile::TempDir);
 
     impl Folder {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("track.m4a"), b"original").unwrap();
+            std::fs::write(dir.path().join("track.m4a"), MEDIA).unwrap();
             Self(dir)
         }
 
@@ -502,13 +558,13 @@ mod tests {
     fn an_old_unfinished_copy_of_a_file_that_is_there_is_removed() {
         let f = Folder::new();
         let temporary = f.temporary(Kind::Copy, "track.m4a");
-        std::fs::write(&temporary, b"half").unwrap();
+        std::fs::write(&temporary, &MEDIA[..MEDIA.len() / 2]).unwrap();
         let report = f.clean(Duration::from_secs(3600));
         assert_eq!(kept(&report), [LeftoverKept::TooNew]);
         let report = f.clean(NOW);
         assert_eq!(report.removed, [temporary]);
         assert_eq!(f.names(), 1);
-        assert_eq!(std::fs::read(f.path("track.m4a")).unwrap(), b"original");
+        assert_eq!(std::fs::read(f.path("track.m4a")).unwrap(), MEDIA);
     }
 
     #[test]
@@ -532,7 +588,7 @@ mod tests {
         let temporary = f.temporary(Kind::Copy, "track.m4a");
         std::fs::rename(f.path("track.m4a"), &temporary).unwrap();
         assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::OriginalMissing]);
-        assert_eq!(std::fs::read(&temporary).unwrap(), b"original");
+        assert_eq!(std::fs::read(&temporary).unwrap(), MEDIA);
     }
 
     #[test]
@@ -575,30 +631,56 @@ mod tests {
     }
 
     #[test]
-    fn only_named_folders_are_cleaned_and_a_missing_one_is_reported() {
+    fn an_only_copy_goes_only_when_nothing_could_be_lost() {
         let f = Folder::new();
-        let inner = f.path("inner");
-        std::fs::create_dir(&inner).unwrap();
-        std::fs::write(inner.join("track.m4a"), b"x").unwrap();
+        let put = |content: &[u8]| {
+            let temporary = f.temporary(Kind::Copy, "track.m4a");
+            std::fs::write(&temporary, content).unwrap();
+            temporary
+        };
+        // The same audio as the intact file.
+        let same = put(MEDIA);
+        assert_eq!(f.clean(NOW).removed, [same]);
+        // Whole, but different: perhaps the only good copy of it.
+        let different = put(OTHER);
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::MayBeOnlyGoodCopy]);
+        assert!(different.exists());
+        std::fs::remove_file(&different).unwrap();
+        // The file itself is damaged: even half a copy is kept.
+        std::fs::write(f.path("track.m4a"), &MEDIA[..MEDIA.len() / 2]).unwrap();
+        let half = put(&MEDIA[..MEDIA.len() / 3]);
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::OriginalNotWhole]);
+        assert!(half.exists());
+    }
+
+    #[test]
+    fn subfolders_are_cleaned_and_a_missing_folder_is_reported() {
+        let f = Folder::new();
+        let inner = f.path("Artist/Album");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("track.m4a"), MEDIA).unwrap();
         let mut scratch = Scratch::new(&inner, Kind::Copy, OsStr::new("track.m4a")).unwrap();
-        std::fs::write(scratch.path(), b"half").unwrap();
+        std::fs::write(scratch.path(), &MEDIA[..40]).unwrap();
         scratch.keep();
         let temporary = scratch.path().to_owned();
         drop(scratch);
-        let report = remove_leftover_save_files(&[f.0.path().into(), f.path("missing")], NOW, None);
-        assert!(report.removed.is_empty());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(f.0.path(), inner.join("loop")).unwrap();
+        // The same folder named twice.
+        let folders = [f.0.path().into(), inner.clone(), f.path("missing")];
+        let report = remove_leftover_save_files(&folders, NOW, None);
+        assert_eq!(report.removed, [temporary]);
         assert_eq!(report.unreadable.len(), 1);
-        assert!(temporary.exists());
     }
 
     #[test]
     fn names_are_matched_whatever_their_characters() {
         let f = Folder::new();
         for name in ["Caf\u{e9} \u{66f2}.m4a", "Cafe\u{301} 2.m4a", "-a-.tmp"] {
-            std::fs::write(f.path(name), b"x").unwrap();
+            std::fs::write(f.path(name), MEDIA).unwrap();
             let stored = stored_name(&f.path(name)).unwrap();
             let mut scratch = Scratch::new(f.0.path(), Kind::Copy, &stored).unwrap();
-            std::fs::write(scratch.path(), b"half").unwrap();
+            std::fs::write(scratch.path(), &MEDIA[..40]).unwrap();
             scratch.keep();
             drop(scratch);
             assert_eq!(f.clean(NOW).removed.len(), 1, "{name}");

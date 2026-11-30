@@ -40,6 +40,8 @@ struct Offsets {
 pub(crate) struct MediaMap {
     media: Vec<MediaBox>,
     tracks: Vec<Offsets>,
+    /// A `moov` box is there.
+    movie: bool,
     /// Positions of the movie fragments (`moof`).
     fragments: Vec<u64>,
     /// Some fragment index holds positions counted from the start of the file
@@ -109,8 +111,10 @@ impl MediaMap {
                 if home != parent {
                     return Err(damaged());
                 }
-                if &kind == b"moof" {
-                    self.fragments.push(at);
+                match &kind {
+                    b"moov" => self.movie = true,
+                    b"moof" => self.fragments.push(at),
+                    _ => {}
                 }
                 self.walk(file, content, at + size, Some(&kind))?;
                 at += size;
@@ -160,6 +164,11 @@ impl MediaMap {
             at += size;
         }
         Ok(())
+    }
+
+    /// A whole file: a movie box, media, and every offset pointing into it.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.movie && self.check_unchanged(self).is_ok()
     }
 
     /// Confirm that `after` holds the same media as `self`, still reachable.
@@ -216,7 +225,7 @@ const FRAGMENTS: &str = "this fragmented file records positions that cannot be m
 
 const TOO_LARGE: &str = "the file is too large for its 32-bit chunk offsets to move";
 
-fn hash_of(file: &mut File, start: u64, len: u64) -> Result<u64, StepError> {
+pub(crate) fn hash_of(file: &mut File, start: u64, len: u64) -> Result<u64, StepError> {
     file.seek(SeekFrom::Start(start))?;
     let mut hasher = DefaultHasher::new();
     let mut buffer = vec![0; 64 * 1024];

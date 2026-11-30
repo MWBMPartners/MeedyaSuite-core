@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::fault::{self, Step};
 use crate::leftovers::{folder_of, is_ours, is_temporary, stored_name, Kind, Scratch};
+use crate::lock::{self, FileLock};
 use crate::safe_save::{folder_identity, io_error, stamp, SaveError, Stamp, Target};
-use crate::save_settings::SaveSettings;
+use crate::save_settings::{SaveSettings, SaveWarning};
 
 /// Where an app keeps the records of hard-link saves in progress.
 ///
@@ -91,13 +92,17 @@ impl LinkRecord {
     }
 
     /// Only our own temporary names, each beside its file, may be acted on.
+    /// With one name, the new file's temporary may be the copy itself.
     fn is_well_formed(&self) -> bool {
         is_temporary(&self.copy, Kind::Copy)
             && !self.names.is_empty()
             && self.names.iter().all(|n| {
                 let beside =
                     |p: &Path| is_temporary(p, Kind::Link) && folder_of(p) == folder_of(&n.path);
-                beside(&n.new) && beside(&n.old) && n.new != n.old
+                let itself = self.names.len() == 1
+                    && n.new == self.copy
+                    && folder_of(&n.new) == folder_of(&n.path);
+                (beside(&n.new) || itself) && beside(&n.old) && n.new != n.old
             })
     }
 }
@@ -261,10 +266,7 @@ pub(crate) fn replace_all(
     settings: &SaveSettings<'_>,
 ) -> Result<(), SaveError> {
     let path = target.given();
-    let old = target.stamp();
-    let (new, _) = stamp(copy.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
     target.check_not_changed()?;
-
     let links = target.links();
     let found = match find_names(target, links, settings)? {
         Search::All(found) => found,
@@ -278,10 +280,42 @@ pub(crate) fn replace_all(
         }
     };
     fault::at(Step::Found).map_err(|e| io_error(path, "find the other names", e))?;
+    recorded_save(target, copy, found, false, settings)
+}
+
+/// Publish the verified `copy` over a file with one name, on a drive that
+/// cannot do it in one step.
+pub(crate) fn replace_in_two_steps(
+    target: &Target,
+    copy: &mut Scratch,
+    settings: &SaveSettings<'_>,
+) -> Result<(), SaveError> {
+    if !settings.two_step_publish {
+        return Err(SaveError::NoOneStep {
+            path: target.given().into(),
+        });
+    }
+    target.check_not_changed()?;
+    recorded_save(target, copy, vec![target.path().into()], true, settings)
+}
+
+/// Record the save, then replace every name. With `copy_itself`, the copy is
+/// what is renamed over the one name; otherwise a further name of it is made
+/// beside each.
+fn recorded_save(
+    target: &Target,
+    copy: &mut Scratch,
+    found: Vec<PathBuf>,
+    copy_itself: bool,
+    settings: &SaveSettings<'_>,
+) -> Result<(), SaveError> {
+    let path = target.given();
+    let old = target.stamp();
+    let (new, _) = stamp(copy.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
     let Some(journal) = settings.journal else {
         return Err(SaveError::NoRecordStore {
             path: path.into(),
-            names: links,
+            names: found.len() as u64,
         });
     };
 
@@ -290,9 +324,12 @@ pub(crate) fn replace_all(
         let own = name.file_name().unwrap_or_default();
         Scratch::new(folder_of(name), Kind::Link, own)
     };
-    let mut held: Vec<(Scratch, Scratch)> = Vec::new();
+    let mut held: Vec<(Option<Scratch>, Scratch)> = Vec::new();
     for name in &found {
-        let pair = reserve(name).and_then(|new| Ok((new, reserve(name)?)));
+        let pair = match copy_itself {
+            true => reserve(name).map(|old| (None, old)),
+            false => reserve(name).and_then(|new| Ok((Some(new), reserve(name)?))),
+        };
         held.push(pair.map_err(|e| SaveError::links(path, name, e))?);
     }
     let record = LinkRecord {
@@ -311,7 +348,7 @@ pub(crate) fn replace_all(
             .zip(&held)
             .map(|(path, (new, old))| Name {
                 path,
-                new: new.path().into(),
+                new: new.as_ref().map_or(copy.path(), Scratch::path).into(),
                 old: old.path().into(),
             })
             .collect(),
@@ -321,14 +358,16 @@ pub(crate) fn replace_all(
         .map_err(|e| io_error(path, "store the record of the save", e))?;
     fault::at(Step::Recorded).map_err(|e| io_error(path, "store the record of the save", e))?;
 
-    let mut scratches: Vec<&mut Scratch> =
-        held.iter_mut().flat_map(|(new, old)| [new, old]).collect();
+    let mut scratches: Vec<&mut Scratch> = held
+        .iter_mut()
+        .flat_map(|(new, old)| new.iter_mut().chain(std::iter::once(old)))
+        .collect();
     scratches.push(copy);
     // From here the temporaries stay unless this decides otherwise.
     for scratch in &mut scratches {
         scratch.keep();
     }
-    let outcome = swap(&record);
+    let outcome = swap(&record, settings);
     settle(journal, &record, &mut scratches, outcome)
 }
 
@@ -341,6 +380,15 @@ fn settle(
 ) -> Result<(), SaveError> {
     if matches!(outcome, Err(SaveError::Incomplete { .. })) {
         return outcome;
+    }
+    // Never remove a temporary while a name it could restore is missing.
+    if let Some(name) = record.names.iter().find(|n| is_missing_but_kept(n)) {
+        let reason = match &outcome {
+            Ok(()) => "a name is missing".to_string(),
+            Err(e) => e.to_string(),
+        };
+        let repair = format!("{} is missing", name.path.display());
+        return Err(incomplete(record, reason, repair));
     }
     for scratch in scratches.iter_mut() {
         scratch.discard();
@@ -358,9 +406,95 @@ fn holds(path: &Path, file: &Stamp) -> bool {
     stamp(path).is_ok_and(|(s, _)| s.identity == file.identity)
 }
 
+fn is_gone(path: &Path) -> bool {
+    matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+fn is_missing_but_kept(name: &Name) -> bool {
+    is_gone(&name.path) && (!is_gone(&name.old) || !is_gone(&name.new))
+}
+
+fn incomplete(record: &LinkRecord, reason: String, repair: String) -> SaveError {
+    let (updated, not_updated) = record
+        .names
+        .iter()
+        .map(|n| n.path.clone())
+        .partition(|p| holds(p, &record.new));
+    SaveError::Incomplete {
+        path: record.target.clone(),
+        reason,
+        repair,
+        updated,
+        not_updated,
+    }
+}
+
+/// Whether a rename over an existing file failed because the drive cannot do
+/// that at all.
+pub(crate) fn cannot_replace(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::AlreadyExists
+    )
+}
+
+enum PublishError {
+    Io(io::Error),
+    NoOneStep,
+}
+
+impl From<io::Error> for PublishError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Put `from` in place of `to`: in one rename where the drive can; otherwise,
+/// if allowed, by moving `to` to `aside` first. A good file is at `to` or at
+/// `aside` at every moment.
+fn publish(
+    index: usize,
+    from: &Path,
+    to: &Path,
+    aside: &Path,
+    settings: &SaveSettings<'_>,
+) -> Result<(), PublishError> {
+    let one_step = fault::at(Step::Swap(index)).and_then(|()| std::fs::rename(from, to));
+    let Err(error) = one_step else {
+        return Ok(());
+    };
+    if !cannot_replace(&error) || is_gone(from) || is_gone(to) {
+        return Err(error.into());
+    }
+    if !settings.two_step_publish {
+        return Err(PublishError::NoOneStep);
+    }
+    let volume = stamp(from).map_or(0, |(s, _)| s.identity.0);
+    settings.warn(volume, SaveWarning::TwoStepPublish { path: to.into() });
+    if !is_gone(aside) {
+        // Already a further name of the same file, which `to` then holds.
+        match (stamp(aside), stamp(to)) {
+            (Ok((a, _)), Ok((t, _))) if a.identity == t.identity => std::fs::remove_file(aside)?,
+            _ => return Err(error.into()),
+        }
+    }
+    std::fs::rename(to, aside)?;
+    flush_folder(folder_of(to));
+    let second = fault::at(Step::Aside(index)).and_then(|()| std::fs::rename(from, to));
+    if let Err(second) = second {
+        // Put the name straight back; if this fails the record repairs it.
+        if is_gone(to) {
+            fault::at(Step::Restore(index))?;
+            std::fs::rename(aside, to)?;
+        }
+        return Err(second.into());
+    }
+    Ok(())
+}
+
 /// Replace every name still holding the old file. On a failure, put the old
 /// file back on every name that holds the new one.
-fn swap(record: &LinkRecord) -> Result<(), SaveError> {
+fn swap(record: &LinkRecord, settings: &SaveSettings<'_>) -> Result<(), SaveError> {
     let path = record.target.as_path();
     let remaining: Vec<usize> = (0..record.names.len())
         .filter(|&i| !holds(&record.names[i].path, &record.new))
@@ -387,25 +521,27 @@ fn swap(record: &LinkRecord) -> Result<(), SaveError> {
                 ));
             }
         }
-        // Names of the old file that are our own.
-        let spare = record
-            .names
-            .iter()
-            .filter(|n| holds(&n.old, &record.old))
-            .count();
         for (done, &i) in remaining.iter().enumerate() {
             let name = &record.names[i];
+            // Names of the old file that are our own.
+            let spare = record
+                .names
+                .iter()
+                .filter(|n| holds(&n.old, &record.old))
+                .count();
             let left = (remaining.len() - done + spare) as u64;
             fault::at(Step::Rename(i)).map_err(|e| io_error(path, "swap the new file in", e))?;
             // Just before the rename: still the old file, unchanged, with no
-            // name we do not know of.
+            // name we do not know of (where the drive can count them).
             match stamp(&name.path) {
-                Ok((now, links)) if now == record.old && links == left => {}
+                Ok((now, links)) if now == record.old && (links == 0 || links == left) => {}
                 Ok(_) => return Err(SaveError::Changed { path: path.into() }),
                 Err(e) => return Err(io_error(path, "check a name of the file", e)),
             }
-            std::fs::rename(&name.new, &name.path)
-                .map_err(|e| io_error(path, "swap the new file in", e))?;
+            publish(i, &name.new, &name.path, &name.old, settings).map_err(|e| match e {
+                PublishError::Io(e) => io_error(path, "swap the new file in", e),
+                PublishError::NoOneStep => SaveError::NoOneStep { path: path.into() },
+            })?;
             flush_folder(folder_of(&name.path));
             fault::at(Step::Renamed(i)).map_err(|e| io_error(path, "swap the new file in", e))?;
         }
@@ -419,27 +555,27 @@ fn swap(record: &LinkRecord) -> Result<(), SaveError> {
     if record.names.iter().all(|n| holds(&n.path, &record.new)) {
         return Ok(());
     }
-    match restore(record) {
+    match restore(record, settings) {
         Ok(()) => Err(error),
-        Err(repair) => {
-            let (updated, not_updated) = record
-                .names
-                .iter()
-                .map(|n| n.path.clone())
-                .partition(|p| holds(p, &record.new));
-            Err(SaveError::Incomplete {
-                path: path.into(),
-                reason: error.to_string(),
-                repair,
-                updated,
-                not_updated,
-            })
-        }
+        Err(repair) => Err(incomplete(record, error.to_string(), repair)),
     }
 }
 
-/// Link every name that holds the new file back to the old one.
-fn restore(record: &LinkRecord) -> Result<(), String> {
+/// Put back every name that was moved aside and not replaced.
+fn restore_missing(record: &LinkRecord) -> Result<(), String> {
+    for (i, name) in record.names.iter().enumerate() {
+        if is_gone(&name.path) && holds(&name.old, &record.old) {
+            fault::at(Step::Restore(i)).map_err(|e| e.to_string())?;
+            std::fs::rename(&name.old, &name.path).map_err(|e| e.to_string())?;
+            flush_folder(folder_of(&name.path));
+        }
+    }
+    Ok(())
+}
+
+/// Put the old file back on every name that holds the new one.
+fn restore(record: &LinkRecord, settings: &SaveSettings<'_>) -> Result<(), String> {
+    restore_missing(record)?;
     for (i, name) in record.names.iter().enumerate() {
         if !holds(&name.path, &record.new) {
             continue;
@@ -458,10 +594,16 @@ fn restore(record: &LinkRecord) -> Result<(), String> {
         if !holds(&name.path, &record.new) {
             continue;
         }
-        std::fs::rename(&name.old, &name.path).map_err(|e| e.to_string())?;
+        publish(i, &name.old, &name.path, &name.new, settings).map_err(|e| match e {
+            PublishError::Io(e) => e.to_string(),
+            PublishError::NoOneStep => "the drive cannot swap a file in one step".into(),
+        })?;
         flush_folder(folder_of(&name.path));
     }
-    Ok(())
+    match record.names.iter().find(|n| is_missing_but_kept(n)) {
+        Some(name) => Err(format!("{} is missing", name.path.display())),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn flush_folder(folder: &Path) {
@@ -479,11 +621,96 @@ pub(crate) fn flush_folder(folder: &Path) {
 // Finishing later
 // ============================================================
 
-/// Finish one interrupted hard-link save from its record.
+/// Sole use of an unfinished save: both files locked and the temporaries held.
+struct Claimed<'a> {
+    journal: &'a dyn LinkJournal,
+    held: Vec<Scratch>,
+    _locks: Vec<FileLock>,
+}
+
+/// Lock the old and the new file, check the record is still stored and take
+/// its temporaries. `None`: someone else has finished it.
+fn claim<'a>(
+    record: &LinkRecord,
+    settings: &SaveSettings<'a>,
+) -> Result<Option<Claimed<'a>>, SaveError> {
+    let path = record.target.as_path();
+    let mismatch = |reason: &str| SaveError::RecordMismatch {
+        path: path.into(),
+        reason: reason.into(),
+    };
+    let Some(journal) = settings.journal else {
+        return Err(mismatch("there is no record store"));
+    };
+    if !record.is_well_formed() {
+        return Err(mismatch("the record is not one this library wrote"));
+    }
+    // The old file first, then the new one, as a save takes them.
+    let mut locks = Vec::new();
+    for identity in [record.old.identity, record.new.identity] {
+        let holder = record
+            .names()
+            .chain(record.temporaries())
+            .find(|p| stamp(p).is_ok_and(|(s, _)| s.identity == identity));
+        if let Some(holder) = holder {
+            match lock::acquire(holder, identity, settings, path)? {
+                Some(lock) => locks.push(lock),
+                None => return Err(SaveError::Changed { path: path.into() }),
+            }
+        }
+    }
+    // Read again now that nobody else can be working on it.
+    let stored = journal
+        .records()
+        .map_err(|e| io_error(path, "read the records of earlier saves", e))?;
+    if !stored.iter().any(|r| r.id == record.id) {
+        return Ok(None);
+    }
+    let mut held: Vec<Scratch> = Vec::new();
+    for temporary in record.temporaries() {
+        if held.iter().any(|s| s.path() == temporary) {
+            continue;
+        }
+        match Scratch::adopt(temporary) {
+            Ok(Some(scratch)) => held.push(scratch),
+            Ok(None) => return Err(SaveError::Busy { path: path.into() }),
+            Err(e) => return Err(io_error(path, "take over the unfinished save", e)),
+        }
+    }
+    Ok(Some(Claimed {
+        journal,
+        held,
+        _locks: locks,
+    }))
+}
+
+/// A name that still holds the unchanged new file, to link from.
+fn good_new_copy(record: &LinkRecord) -> Option<PathBuf> {
+    record
+        .temporaries()
+        .chain(record.names())
+        .find(|p| stamp(p).is_ok_and(|(s, _)| s == record.new))
+        .map(Path::to_owned)
+}
+
+/// Make sure the temporary copy that further names are linked from is there.
+fn ensure_copy(record: &LinkRecord, source: &Path) -> Result<(), String> {
+    if holds(&record.copy, &record.new) {
+        return Ok(());
+    }
+    if !is_gone(&record.copy) {
+        return Err("the temporary copy was replaced".into());
+    }
+    std::fs::hard_link(source, &record.copy).map_err(|e| e.to_string())
+}
+
+/// Finish one interrupted save from its record.
 ///
-/// Every name must hold either the unchanged old file or the new one, and the
-/// old file must have no name the record does not know. Otherwise nothing is
-/// changed and [`SaveError::RecordMismatch`] says why; the record stays.
+/// A name that was moved aside is put back first. Then every name must hold
+/// either the unchanged old file or the new one, and the old file must have no
+/// name the record does not know. Otherwise nothing more is changed and
+/// [`SaveError::RecordMismatch`] says why; the record stays, for
+/// [`force_finish_interrupted_save`] or [`discard_interrupted_save`].
 pub fn finish_interrupted_save(
     record: &LinkRecord,
     settings: &SaveSettings<'_>,
@@ -493,29 +720,15 @@ pub fn finish_interrupted_save(
         path: path.into(),
         reason,
     };
-    let Some(journal) = settings.journal else {
-        return Err(mismatch("there is no record store".into()));
+    let Some(mut claimed) = claim(record, settings)? else {
+        return Ok(Finished::AlreadyComplete);
     };
-    if !record.is_well_formed() {
-        return Err(mismatch("the record is not one this library wrote".into()));
-    }
-
-    // Nobody else may be working on it.
-    let mut held: Vec<Scratch> = Vec::new();
-    for temporary in record.temporaries() {
-        match Scratch::adopt(temporary) {
-            Ok(Some(scratch)) => held.push(scratch),
-            Ok(None) => {
-                return Err(SaveError::Busy { path: path.into() });
-            }
-            Err(e) => return Err(io_error(path, "take over the unfinished save", e)),
-        }
-    }
+    restore_missing(record).map_err(|e| mismatch(format!("a name could not be put back: {e}")))?;
 
     let mut waiting = Vec::new();
     for name in &record.names {
         match stamp(&name.path) {
-            Ok((now, links)) if now == record.old => waiting.push((name, links)),
+            Ok((now, links)) if now == record.old => waiting.push(links),
             Ok((now, _)) if now == record.new => {}
             Ok(_) => {
                 return Err(mismatch(format!(
@@ -530,42 +743,138 @@ pub fn finish_interrupted_save(
         }
     }
 
-    let result = if waiting.is_empty() {
-        Finished::AlreadyComplete
-    } else {
+    let mut result = Finished::AlreadyComplete;
+    let mut outcome = Ok(());
+    if let Some(&links) = waiting.first() {
         let spare = record
             .names
             .iter()
             .filter(|n| holds(&n.old, &record.old))
             .count();
-        if waiting[0].1 != (waiting.len() + spare) as u64 {
+        if links != 0 && links != (waiting.len() + spare) as u64 {
             return Err(mismatch(
                 "the old file has gained or lost a name since the save began".into(),
             ));
         }
-        let new_exists = std::iter::once(&record.copy)
-            .chain(record.names.iter().flat_map(|n| [&n.path, &n.new]))
-            .find(|p| stamp(p).is_ok_and(|(s, _)| s == record.new))
-            .cloned();
-        match new_exists {
-            None => Finished::NothingChanged,
+        match good_new_copy(record) {
+            None => result = Finished::NothingChanged,
             Some(source) => {
-                if !holds(&record.copy, &record.new) {
-                    if record.copy.symlink_metadata().is_ok() {
-                        return Err(mismatch("the temporary copy was replaced".into()));
-                    }
-                    std::fs::hard_link(&source, &record.copy)
-                        .map_err(|e| SaveError::links(path, &source, e))?;
-                }
-                let outcome = swap(record);
-                let mut all: Vec<&mut Scratch> = held.iter_mut().collect();
-                return settle(journal, record, &mut all, outcome).map(|()| Finished::Completed);
+                ensure_copy(record, &source).map_err(mismatch)?;
+                result = Finished::Completed;
+                outcome = swap(record, settings);
             }
         }
+    }
+    let mut all: Vec<&mut Scratch> = claimed.held.iter_mut().collect();
+    settle(claimed.journal, record, &mut all, outcome).map(|()| result)
+}
+
+/// What closing an unfinished save left.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Closed {
+    /// Names holding the new file.
+    pub updated: Vec<PathBuf>,
+    /// Names holding anything else, or nothing.
+    pub not_updated: Vec<PathBuf>,
+    /// Temporary files kept because they may be the only good copy of
+    /// something. Clean-up keeps them while that is so.
+    pub kept: Vec<PathBuf>,
+}
+
+/// Remove the temporaries that lose nothing, and the record.
+fn close(record: &LinkRecord, mut claimed: Claimed<'_>) -> Result<Closed, SaveError> {
+    let path = record.target.as_path();
+    // Put back any name still moved aside; if that fails, keep everything.
+    restore_missing(record).map_err(|reason| SaveError::RecordMismatch {
+        path: path.into(),
+        reason,
+    })?;
+    let old_intact = record
+        .names
+        .iter()
+        .all(|n| stamp(&n.path).is_ok_and(|(s, _)| s == record.old));
+    let mut done = Closed::default();
+    for scratch in &mut claimed.held {
+        let Ok((content, _)) = stamp(scratch.path()) else {
+            scratch.discard();
+            continue;
+        };
+        // Held by a real name too, or our unused copy of an intact original.
+        let lossless = record.names.iter().any(|n| holds(&n.path, &content))
+            || (content.identity == record.new.identity && old_intact);
+        if lossless {
+            scratch.discard();
+            let _ = std::fs::remove_file(scratch.path());
+        } else {
+            scratch.keep();
+            done.kept.push(scratch.path().into());
+        }
+    }
+    (done.updated, done.not_updated) = record
+        .names
+        .iter()
+        .map(|n| n.path.clone())
+        .partition(|p| holds(p, &record.new));
+    claimed
+        .journal
+        .remove(&record.id)
+        .map_err(|e| io_error(path, "remove the record", e))?;
+    Ok(done)
+}
+
+/// Give up an unfinished save, typically one that no longer matches its
+/// record. No name is changed, except that one moved aside is put back.
+/// Temporaries that may be the only good copy of something are kept and listed.
+pub fn discard_interrupted_save(
+    record: &LinkRecord,
+    settings: &SaveSettings<'_>,
+) -> Result<Closed, SaveError> {
+    match claim(record, settings)? {
+        Some(claimed) => close(record, claimed),
+        None => Ok(Closed::default()),
+    }
+}
+
+/// Finish what can still be finished of a save that no longer matches its
+/// record, then close it. Only names still holding the **unchanged** old file
+/// get the new one; a name another program changed, replaced or removed is
+/// left as it is.
+pub fn force_finish_interrupted_save(
+    record: &LinkRecord,
+    settings: &SaveSettings<'_>,
+) -> Result<Closed, SaveError> {
+    let Some(claimed) = claim(record, settings)? else {
+        return Ok(Closed::default());
     };
-    let mut all: Vec<&mut Scratch> = held.iter_mut().collect();
-    settle(journal, record, &mut all, Ok(()))?;
-    Ok(result)
+    let path = record.target.as_path();
+    restore_missing(record).map_err(|reason| SaveError::RecordMismatch {
+        path: path.into(),
+        reason,
+    })?;
+    if let Some(source) = good_new_copy(record) {
+        for (i, name) in record.names.iter().enumerate() {
+            if !stamp(&name.path).is_ok_and(|(s, _)| s == record.old) {
+                continue;
+            }
+            if !holds(&name.new, &record.new) {
+                ensure_copy(record, &source)
+                    .and_then(|()| {
+                        std::fs::hard_link(&record.copy, &name.new).map_err(|e| e.to_string())
+                    })
+                    .map_err(|reason| SaveError::RecordMismatch {
+                        path: path.into(),
+                        reason,
+                    })?;
+            }
+            publish(i, &name.new, &name.path, &name.old, settings).map_err(|e| match e {
+                PublishError::Io(e) => io_error(path, "swap the new file in", e),
+                PublishError::NoOneStep => SaveError::NoOneStep { path: path.into() },
+            })?;
+            flush_folder(folder_of(&name.path));
+        }
+    }
+    close(record, claimed)
 }
 
 /// [`finish_interrupted_save`] for every record in the store. Call it at

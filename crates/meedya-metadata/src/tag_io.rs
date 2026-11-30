@@ -24,6 +24,7 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
 use mp4ameta::{Data, Fourcc, FreeformIdent};
 
+use crate::audio_check;
 use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
 use crate::migration::{edit_once, edit_tags};
@@ -258,7 +259,7 @@ fn write_tags_once(
         return Ok(());
     }
 
-    let target = Target::open(path)?;
+    let target = Target::open(path, settings)?;
     let mut tagged_file = Probe::open(path)?.read()?;
 
     let tag_type = tagged_file
@@ -391,7 +392,8 @@ pub fn write_registry_tags(
         return Ok(count);
     }
 
-    let target = Target::open(path)?;
+    let settings = SaveSettings::default();
+    let target = Target::open(path, &settings)?;
     let mut tagged_file = Probe::open(path)?.read()?;
 
     let tag_type = tagged_file
@@ -418,7 +420,6 @@ pub fn write_registry_tags(
     }
     let intended = intended_items(tag, &before, &named);
 
-    let settings = SaveSettings::default();
     save_lofty_safely(&target, &settings, &tagged_file, tag_type, &intended)?;
     Ok(count)
 }
@@ -451,6 +452,12 @@ fn save_lofty_safely(
     tag_type: TagType,
     intended: &[TagItem],
 ) -> Result<(), MetadataError> {
+    // The audio must be shown unchanged afterwards, so it must be readable now.
+    let before = audio_check::read(target.path()).map_err(|reason| {
+        target.refusal(&format!(
+            "its audio data cannot be verified, so it was not saved: {reason}"
+        ))
+    })?;
     save(
         target,
         settings,
@@ -458,7 +465,16 @@ fn save_lofty_safely(
             file.save_to_path(output, WriteOptions::default())
                 .map_err(|e| StepError::Other(e.to_string()))
         },
-        |output| confirm_written(output, tag_type, intended),
+        |output| {
+            confirm_written(output, tag_type, intended)?;
+            let after = audio_check::read(output).map_err(|reason| {
+                StepError::Refused(format!("the audio data cannot be verified: {reason}"))
+            })?;
+            match before.same(&after) {
+                true => Ok(()),
+                false => Err(StepError::Refused("the audio data changed".into())),
+            }
+        },
     )?;
     Ok(())
 }
