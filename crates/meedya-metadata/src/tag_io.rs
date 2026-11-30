@@ -21,11 +21,14 @@ use lofty::config::WriteOptions;
 use lofty::file::FileType;
 use lofty::prelude::*;
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem};
+use mp4ameta::{Data, Fourcc, FreeformIdent};
 
 use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
+use crate::migration::write_migrating;
 use crate::names::ITUNES_NAMESPACE;
+use crate::safe_save::{replace_file, StepError};
 use crate::tag_registry::{TagRegistry, TagScope};
 
 /// A map of common tags to their values (supports multi-value fields).
@@ -189,9 +192,23 @@ pub fn read_tags(path: &Path) -> Result<TagMap, MetadataError> {
 /// Auto-detects the file format. Uses the file's existing primary tag type,
 /// or creates an appropriate new one. Existing values for the given tags
 /// are overwritten; other tags are preserved.
+///
+/// MP4 files are written with `mp4ameta`, never re-saved through `lofty`, so
+/// no other value is lost, merged or re-typed; an empty value is skipped, and
+/// old tag names are handled by [`write_migrating`]. Every format is saved to
+/// a temporary copy that replaces the file only once it reads back.
 pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), MetadataError> {
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
+    }
+
+    if is_mp4(path)? {
+        let mut tag = read_mp4(path)?;
+        for (common_tag, value) in tags {
+            write_common_tag_to_mp4(&mut tag, *common_tag, value);
+        }
+        write_migrating(&mut tag, path)?;
+        return Ok(());
     }
 
     let mut tagged_file = Probe::open(path)?.read()?;
@@ -212,9 +229,7 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
         write_common_tag_to_lofty(tag, *common_tag, value);
     }
 
-    tagged_file.save_to_path(path, WriteOptions::default())?;
-    migrate_after_save(path, tagged_file.file_type());
-    Ok(())
+    save_lofty_safely(path, &tagged_file)
 }
 
 /// Write ReplayGain analysis results to a media file.
@@ -266,8 +281,10 @@ pub fn write_acoustid_tags(
 /// values to the file's freeform atoms. Entries with `auto_write = false`
 /// are skipped.
 ///
-/// The freeform names are written to MP4 files only: no naming for them has
-/// been agreed for other formats yet.
+/// The freeform names are meant for MP4 files, which are written with
+/// `mp4ameta` as [`write_tags`] describes; only there does an entry's
+/// `writes_standard` set the album artist. No naming has been agreed for
+/// other formats: they get what they got before.
 ///
 /// Returns the number of entries that had a value.
 pub fn write_registry_tags(
@@ -284,6 +301,29 @@ pub fn write_registry_tags(
         TagScope::Album => &registry.album_tags,
         TagScope::Track => &registry.track_tags,
     };
+    let values: Vec<_> = defs
+        .iter()
+        .filter(|d| d.auto_write)
+        .filter_map(|d| d.value_from(json_source).map(|v| (d, v)))
+        .collect();
+    let count = values.len();
+
+    if is_mp4(path)? {
+        let mut tag = read_mp4(path)?;
+        for (def, value) in values {
+            for atom in &def.atoms {
+                tag.set_data(
+                    FreeformIdent::new_borrowed(&atom.namespace, &atom.name),
+                    Data::Utf8(value.clone()),
+                );
+            }
+            if def.writes_standard.is_some() {
+                tag.set_album_artist(value);
+            }
+        }
+        write_migrating(&mut tag, path)?;
+        return Ok(count);
+    }
 
     let mut tagged_file = Probe::open(path)?.read()?;
 
@@ -298,35 +338,15 @@ pub fn write_registry_tags(
 
     let tag = tagged_file.tag_mut(tag_type).unwrap();
 
-    let mut count = 0;
-
-    for def in defs.iter().filter(|d| d.auto_write) {
-        let Some(string_val) = def.value_from(json_source) else {
-            continue;
-        };
-
+    for (def, value) in values {
         for atom in &def.atoms {
-            if tag_type == TagType::Mp4Ilst {
-                // MP4 freeform atoms are addressed as "----:mean:name", and
-                // lofty only keeps such an item through `insert_unchecked`.
-                let key = format!("----:{}:{}", atom.namespace, atom.name);
-                tag.insert_unchecked(TagItem::new(
-                    ItemKey::Unknown(key),
-                    ItemValue::Text(string_val.clone()),
-                ));
-            } else {
-                let key = ItemKey::Unknown(format!("{}:{}", atom.namespace, atom.name));
-                tag.insert(TagItem::new(key, ItemValue::Text(string_val.clone())));
-            }
+            // Write as a custom/freeform item with the full namespace
+            let key = ItemKey::Unknown(format!("{}:{}", atom.namespace, atom.name));
+            tag.insert(TagItem::new(key, ItemValue::Text(value.clone())));
         }
-        if def.writes_standard.is_some() && !string_val.is_empty() {
-            write_common_tag_to_lofty(tag, CommonTag::AlbumArtist, &string_val);
-        }
-        count += 1;
     }
 
-    tagged_file.save_to_path(path, WriteOptions::default())?;
-    migrate_after_save(path, tagged_file.file_type());
+    save_lofty_safely(path, &tagged_file)?;
     Ok(count)
 }
 
@@ -334,32 +354,116 @@ pub fn write_registry_tags(
 // Internal helpers
 // ============================================================
 
-/// The binding tag-name rule for a file this module has just written: move
-/// any old names in it to the new ones. Only MP4 files ever carried them.
-///
-/// A failure is logged, not returned: the caller's tags are already saved and
-/// the old names are still in the file, so nothing is lost.
-fn migrate_after_save(path: &Path, file_type: FileType) {
-    if file_type != FileType::Mp4 {
-        return;
-    }
-    if let Err(e) = crate::migration::migrate_old_names_in_file(path) {
-        log::warn!("Old tag names left in {}: {e}", path.display());
-    }
+/// Whether the file's content (not its name) says it is MP4.
+fn is_mp4(path: &Path) -> Result<bool, MetadataError> {
+    Ok(Probe::open(path)?.guess_file_type()?.file_type() == Some(FileType::Mp4))
 }
 
-/// Insert a field that has no lofty `ItemKey`, under the name the tag type
-/// expects. (`Tag::insert` silently refuses such items.)
-fn insert_free_text(tag: &mut Tag, common_tag: CommonTag, value: &str) {
-    let name = match tag.tag_type() {
-        TagType::Mp4Ilst => format!("----:{ITUNES_NAMESPACE}:{}", common_tag.itunes_atom_name()),
-        TagType::Id3v2 => common_tag.id3v2_frame().trim_start_matches("TXXX:").into(),
-        _ => common_tag.vorbis_comment_name().into(),
-    };
-    tag.insert_unchecked(TagItem::new(
-        ItemKey::Unknown(name),
-        ItemValue::Text(value.into()),
-    ));
+fn read_mp4(path: &Path) -> Result<mp4ameta::Tag, MetadataError> {
+    mp4ameta::Tag::read_from_path(path)
+        .map_err(|e| MetadataError::ReadError(format!("{}: {e}", path.display())))
+}
+
+/// Save a non-MP4 file through a temporary copy.
+fn save_lofty_safely(path: &Path, file: &lofty::file::TaggedFile) -> Result<(), MetadataError> {
+    replace_file(
+        path,
+        |temp| {
+            file.save_to_path(temp, WriteOptions::default())
+                .map_err(|e| StepError::Other(e.to_string()))
+        },
+        |_, temp| {
+            Probe::open(temp)
+                .and_then(|probe| probe.guess_file_type()?.read())
+                .map(|_| ())
+                .map_err(|e| StepError::Other(e.to_string()))
+        },
+    )?;
+    Ok(())
+}
+
+/// Write a single CommonTag value to an MP4 tag, under the same atoms `lofty`
+/// used for each. An empty value, or one the atom cannot hold, is skipped.
+fn write_common_tag_to_mp4(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let number = || value.parse::<u16>().ok();
+    match common_tag {
+        CommonTag::Title => tag.set_title(value),
+        CommonTag::Artist => tag.set_artist(value),
+        CommonTag::AlbumArtist => tag.set_album_artist(value),
+        CommonTag::Album => tag.set_album(value),
+        CommonTag::Genre => tag.set_genre(value),
+        CommonTag::Composer => tag.set_composer(value),
+        CommonTag::Comment => tag.set_comment(value),
+        CommonTag::Copyright => tag.set_copyright(value),
+        CommonTag::Encoder => tag.set_encoder(value),
+        CommonTag::Lyrics => tag.set_lyrics(value),
+        CommonTag::Description => tag.set_description(value),
+        CommonTag::ReleaseDate => tag.set_year(value),
+        CommonTag::Year => {
+            if value.parse::<u32>().is_ok() {
+                // Keep the month and day of a full date.
+                let rest = tag.year().and_then(|y| y.get(4..)).unwrap_or_default();
+                let year = format!("{value}{rest}");
+                tag.set_year(year);
+            }
+        }
+        CommonTag::TrackNumber => {
+            if let Some(n) = number() {
+                tag.set_track_number(n);
+            }
+        }
+        CommonTag::TotalTracks => {
+            if let Some(n) = number() {
+                tag.set_total_tracks(n);
+            }
+        }
+        CommonTag::DiscNumber => {
+            if let Some(n) = number() {
+                tag.set_disc_number(n);
+            }
+        }
+        CommonTag::TotalDiscs => {
+            if let Some(n) = number() {
+                tag.set_total_discs(n);
+            }
+        }
+        CommonTag::Compilation => {
+            let flag = match value.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => 1,
+                "0" | "false" | "no" => 0,
+                _ => return,
+            };
+            tag.set_data(Fourcc(*b"cpil"), Data::BeSigned(vec![flag]));
+        }
+        // The rest are freeform atoms. A UPC goes in BARCODE.
+        CommonTag::Upc
+        | CommonTag::Barcode
+        | CommonTag::Isrc
+        | CommonTag::Label
+        | CommonTag::CatalogNumber
+        | CommonTag::OriginalDate
+        | CommonTag::MusicBrainzRecordingId
+        | CommonTag::MusicBrainzReleaseId
+        | CommonTag::AcoustId
+        | CommonTag::AcoustIdFingerprint
+        | CommonTag::ReplayGainTrackGain
+        | CommonTag::ReplayGainTrackPeak
+        | CommonTag::ReplayGainAlbumGain
+        | CommonTag::ReplayGainAlbumPeak
+        | CommonTag::ReplayGainReferenceLoudness => {
+            let name = match common_tag {
+                CommonTag::Upc => CommonTag::Barcode.itunes_atom_name(),
+                other => other.itunes_atom_name(),
+            };
+            tag.set_data(
+                FreeformIdent::new_static(ITUNES_NAMESPACE, name),
+                Data::Utf8(value.to_owned()),
+            );
+        }
+    }
 }
 
 /// Write a single CommonTag value to a lofty Tag, using the appropriate
@@ -472,8 +576,17 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
         }
 
         // Custom/freeform fields — use Unknown key with standard field names
-        CommonTag::AcoustId | CommonTag::AcoustIdFingerprint => {
-            insert_free_text(tag, common_tag, value);
+        CommonTag::AcoustId => {
+            tag.insert(TagItem::new(
+                ItemKey::Unknown("Acoustid Id".into()),
+                ItemValue::Text(value.into()),
+            ));
+        }
+        CommonTag::AcoustIdFingerprint => {
+            tag.insert(TagItem::new(
+                ItemKey::Unknown("Acoustid Fingerprint".into()),
+                ItemValue::Text(value.into()),
+            ));
         }
         CommonTag::ReplayGainTrackGain => {
             tag.insert(TagItem::new(
@@ -500,7 +613,10 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
             ));
         }
         CommonTag::ReplayGainReferenceLoudness => {
-            insert_free_text(tag, common_tag, value);
+            tag.insert(TagItem::new(
+                ItemKey::Unknown("REPLAYGAIN_REFERENCE_LOUDNESS".into()),
+                ItemValue::Text(value.into()),
+            ));
         }
         CommonTag::CatalogNumber => {
             tag.insert(TagItem::new(
@@ -526,6 +642,7 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lofty::tag::TagType;
 
     #[test]
     fn read_nonexistent_file_returns_error() {

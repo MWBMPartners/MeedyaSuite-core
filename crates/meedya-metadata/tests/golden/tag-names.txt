@@ -2,12 +2,12 @@ album.apple_music_album_id writes MeedyaMeta:AppleMusicAlbumId
 album.apple_music_former_album_ids writes MeedyaMeta:AppleMusicFormerAlbumIds
 album.artist_id writes com.apple.iTunes:AlbumArtistID
 album.artist_id writes MeedyaMeta:AppleMusicAlbumArtistId
-album.artist_id old com.apple.iTunes:ArtistID -> com.apple.iTunes:AlbumArtistID
+album.artist_id old com.apple.iTunes:ArtistID -> com.apple.iTunes:AlbumArtistID [proof MeedyaMeta:AppleArtistID]
 album.artist_id old MeedyaMeta:AppleArtistID -> MeedyaMeta:AppleMusicAlbumArtistId
 album.artist_name writes MeedyaMeta:AppleAlbumArtistName
-album.artist_name old com.apple.iTunes:AlbumArtistSort -> standard:aART + MeedyaMeta:AppleAlbumArtistName
-album.artist_name old com.apple.iTunes:ArtistName -> standard:aART + MeedyaMeta:AppleAlbumArtistName
-album.artist_name old MeedyaMeta:AlbumArtistName -> standard:aART + MeedyaMeta:AppleAlbumArtistName
+album.artist_name old com.apple.iTunes:AlbumArtistSort -> (recognised only)
+album.artist_name old com.apple.iTunes:ArtistName -> MeedyaMeta:AppleAlbumArtistName [proof MeedyaMeta:AlbumArtistName]
+album.artist_name old MeedyaMeta:AlbumArtistName -> MeedyaMeta:AppleAlbumArtistName
 album.artwork_square_url writes com.apple.iTunes:MotionArtURL
 album.artwork_square_url writes MeedyaMeta:MotionArtURL
 album.artwork_square_url old MeedyaMeta:MotionArtworkSquareURL -> com.apple.iTunes:MotionArtURL + MeedyaMeta:MotionArtURL
@@ -19,30 +19,30 @@ album.content_rating writes MeedyaMeta:AppleAlbumContentRating
 album.content_rating old MeedyaMeta:AlbumContentRating -> MeedyaMeta:AppleAlbumContentRating
 album.copyright writes com.apple.iTunes:COPYRIGHT
 album.copyright writes MeedyaMeta:AppleCopyright
-album.copyright old com.apple.iTunes:Copyright -> com.apple.iTunes:COPYRIGHT
+album.copyright old com.apple.iTunes:Copyright -> com.apple.iTunes:COPYRIGHT [proof MeedyaMeta:Copyright]
 album.copyright old MeedyaMeta:Copyright -> MeedyaMeta:AppleCopyright
 album.editorial_notes writes com.apple.iTunes:AlbumEditorialNote
 album.editorial_notes writes MeedyaMeta:AppleEditorialNote
-album.editorial_notes old com.apple.iTunes:EditorialNotes -> com.apple.iTunes:AlbumEditorialNote
-album.editorial_notes old MeedyaMeta:EditorialNotes -> MeedyaMeta:AppleEditorialNote
+album.editorial_notes old com.apple.iTunes:EditorialNotes -> (recognised only)
+album.editorial_notes old MeedyaMeta:EditorialNotes -> (recognised only)
 album.genre writes com.apple.iTunes:AlbumGenre
 album.genre writes MeedyaMeta:AppleAlbumGenre
 album.genre old MeedyaMeta:AlbumGenre -> MeedyaMeta:AppleAlbumGenre
 album.is_compilation writes com.apple.iTunes:COMPILATION
 album.is_compilation writes MeedyaMeta:AppleIsCompilation
-album.is_compilation old com.apple.iTunes:IsCompilation -> com.apple.iTunes:COMPILATION
+album.is_compilation old com.apple.iTunes:IsCompilation -> com.apple.iTunes:COMPILATION [proof MeedyaMeta:IsCompilation]
 album.is_compilation old MeedyaMeta:IsCompilation -> MeedyaMeta:AppleIsCompilation
 album.is_complete writes com.apple.iTunes:AlbumIsComplete
 album.is_complete writes MeedyaMeta:AppleIsComplete
-album.is_complete old com.apple.iTunes:IsComplete -> com.apple.iTunes:AlbumIsComplete
+album.is_complete old com.apple.iTunes:IsComplete -> com.apple.iTunes:AlbumIsComplete [proof MeedyaMeta:IsComplete]
 album.is_complete old MeedyaMeta:IsComplete -> MeedyaMeta:AppleIsComplete
 album.is_mastered_for_itunes writes com.apple.iTunes:AlbumMasteredForItunes
 album.is_mastered_for_itunes writes MeedyaMeta:AppleMasteredForItunes
-album.is_mastered_for_itunes old com.apple.iTunes:IsAppleDigitalMaster -> com.apple.iTunes:AlbumMasteredForItunes
+album.is_mastered_for_itunes old com.apple.iTunes:IsAppleDigitalMaster -> com.apple.iTunes:AlbumMasteredForItunes [proof MeedyaMeta:IsAppleDigitalMaster]
 album.is_mastered_for_itunes old MeedyaMeta:IsAppleDigitalMaster -> MeedyaMeta:AppleMasteredForItunes
 album.is_single writes com.apple.iTunes:AlbumIsSingle
 album.is_single writes MeedyaMeta:AppleIsSingle
-album.is_single old com.apple.iTunes:IsSingle -> com.apple.iTunes:AlbumIsSingle
+album.is_single old com.apple.iTunes:IsSingle -> com.apple.iTunes:AlbumIsSingle [proof MeedyaMeta:IsSingle]
 album.is_single old MeedyaMeta:IsSingle -> MeedyaMeta:AppleIsSingle
 album.last_modified_date writes com.apple.iTunes:AlbumLastModified
 album.last_modified_date writes MeedyaMeta:LastModified
@@ -50,7 +50,7 @@ album.last_modified_date old MeedyaMeta:AppleLastModifiedDate -> MeedyaMeta:Last
 album.last_modified_date old MeedyaMeta:AppleLastModified -> (removed, value known wrong)
 album.record_label writes com.apple.iTunes:LABEL
 album.record_label writes MeedyaMeta:AppleRecordLabel
-album.record_label old com.apple.iTunes:Label -> com.apple.iTunes:LABEL
+album.record_label old com.apple.iTunes:Label -> com.apple.iTunes:LABEL [proof MeedyaMeta:RecordLabel]
 album.record_label old MeedyaMeta:RecordLabel -> MeedyaMeta:AppleRecordLabel
 album.release_date writes com.apple.iTunes:AlbumReleaseDate
 album.release_date writes MeedyaMeta:AppleAlbumReleaseDate
@@ -58,18 +58,18 @@ album.release_date old MeedyaMeta:AlbumReleaseDate -> MeedyaMeta:AppleAlbumRelea
 album.track_count writes com.apple.iTunes:AlbumTrackCount
 album.track_count writes com.apple.iTunes:TOTALTRACKS
 album.track_count writes MeedyaMeta:AppleTrackCount
-album.track_count old com.apple.iTunes:TrackCount -> com.apple.iTunes:AlbumTrackCount + com.apple.iTunes:TOTALTRACKS
+album.track_count old com.apple.iTunes:TrackCount -> com.apple.iTunes:AlbumTrackCount + com.apple.iTunes:TOTALTRACKS [proof MeedyaMeta:TrackCount]
 album.track_count old MeedyaMeta:TrackCount -> MeedyaMeta:AppleTrackCount
 album.upc writes com.apple.iTunes:UPC
-album.upc writes com.apple.iTunes:Barcode
 album.upc writes com.apple.iTunes:BARCODE
 album.upc writes MeedyaMeta:AppleUPC
+album.upc old com.apple.iTunes:Barcode -> com.apple.iTunes:BARCODE [proof MeedyaMeta:AppleUPC]
 track.apple_music_former_song_ids writes MeedyaMeta:AppleMusicFormerSongIds
 track.apple_music_song_id writes MeedyaMeta:AppleMusicSongId
-track.apple_music_song_id old MeedyaMeta:AppleSongID -> MeedyaMeta:AppleMusicSongId
+track.apple_music_song_id old MeedyaMeta:AppleSongID -> MeedyaMeta:AppleMusicSongId [else into MeedyaMeta:AppleMusicFormerSongIds]
 track.artist_id writes com.apple.iTunes:iTunesArtistID
 track.artist_id writes MeedyaMeta:AppleMusicArtistId
-track.artist_id old com.apple.iTunes:ArtistID -> com.apple.iTunes:iTunesArtistID
+track.artist_id old com.apple.iTunes:ArtistID -> com.apple.iTunes:iTunesArtistID [proof MeedyaMeta:AppleArtistID]
 track.artist_id old MeedyaMeta:AppleArtistID -> MeedyaMeta:AppleMusicArtistId
 track.audio_traits writes MeedyaMeta:AppleAudioTraits
 track.audio_traits old MeedyaMeta:AudioTraits -> MeedyaMeta:AppleAudioTraits
@@ -90,7 +90,7 @@ track.has_lyrics writes MeedyaMeta:AppleHasLyrics
 track.has_lyrics old MeedyaMeta:HasLyrics -> MeedyaMeta:AppleHasLyrics
 track.is_apple_digital_master writes com.apple.iTunes:AppleDigitalMaster
 track.is_apple_digital_master writes MeedyaMeta:AppleDigitalMaster
-track.is_apple_digital_master old com.apple.iTunes:IsAppleDigitalMaster -> com.apple.iTunes:AppleDigitalMaster
+track.is_apple_digital_master old com.apple.iTunes:IsAppleDigitalMaster -> com.apple.iTunes:AppleDigitalMaster [proof MeedyaMeta:IsAppleDigitalMaster]
 track.is_apple_digital_master old MeedyaMeta:IsAppleDigitalMaster -> MeedyaMeta:AppleDigitalMaster
 track.isrc writes com.apple.iTunes:ISRC
 track.isrc old MeedyaMeta:ISRC -> com.apple.iTunes:ISRC
@@ -105,7 +105,7 @@ track.release_date writes MeedyaMeta:AppleReleaseDate
 track.release_date old MeedyaMeta:TrackReleaseDate -> MeedyaMeta:AppleReleaseDate
 track.song_id writes com.apple.iTunes:iTunesCatalogID
 track.song_id writes com.apple.iTunes:StoreID/AppleMusic
-track.song_id old com.apple.iTunes:CatalogID -> com.apple.iTunes:iTunesCatalogID + com.apple.iTunes:StoreID/AppleMusic
+track.song_id old com.apple.iTunes:CatalogID -> com.apple.iTunes:iTunesCatalogID + com.apple.iTunes:StoreID/AppleMusic [proof MeedyaMeta:AppleSongID]
 track.url writes com.apple.iTunes:TrackUrl
 track.url writes MeedyaMeta:AppleTrackUrl
 track.url old MeedyaMeta:AppleMusicURL -> MeedyaMeta:AppleTrackUrl
@@ -119,6 +119,7 @@ local.ai_used writes MeedyaMeta:AIUsed
 local.ai_used writes generic:AI_USED
 local.album_artist writes standard:aART
 local.bpm writes standard:tmpo
+local.catalog_number writes com.apple.iTunes:CATALOGNUMBER
 local.channel_config writes com.apple.iTunes:ChannelConfig
 local.dj_last_played writes MeedyaMeta:DjLastPlayed
 local.dj_play_count writes MeedyaMeta:DjPlayCount
@@ -146,6 +147,9 @@ local.itunes_vendor writes com.apple.iTunes:Vendor
 local.last_played writes MeedyaMeta:LastPlayed
 local.lyrics writes standard:©lyr
 local.mik_source_locations writes MeedyaMeta:MikSourceLocations
+local.musicbrainz_recording_id writes com.apple.iTunes:MusicBrainz Track Id
+local.musicbrainz_release_id writes com.apple.iTunes:MusicBrainz Album Id
+local.original_date writes com.apple.iTunes:ORIGINALDATE
 local.play_count writes MeedyaMeta:PlayCount
 local.playback_start writes MeedyaMeta:PlaybackStart
 local.playback_start_ms writes MeedyaMeta:PlaybackStartMs
@@ -153,15 +157,15 @@ local.playback_stop writes MeedyaMeta:PlaybackStop
 local.playback_stop_ms writes MeedyaMeta:PlaybackStopMs
 local.quick_tag writes MeedyaMeta:QuickTag{Category}
 local.replaygain_album_gain writes com.apple.iTunes:replaygain_album_gain
-local.replaygain_album_gain old com.apple.iTunes:REPLAYGAIN_ALBUM_GAIN -> com.apple.iTunes:replaygain_album_gain
+local.replaygain_album_gain old com.apple.iTunes:REPLAYGAIN_ALBUM_GAIN -> (recognised only)
 local.replaygain_album_peak writes com.apple.iTunes:replaygain_album_peak
-local.replaygain_album_peak old com.apple.iTunes:REPLAYGAIN_ALBUM_PEAK -> com.apple.iTunes:replaygain_album_peak
+local.replaygain_album_peak old com.apple.iTunes:REPLAYGAIN_ALBUM_PEAK -> (recognised only)
 local.replaygain_reference_loudness writes com.apple.iTunes:replaygain_reference_loudness
-local.replaygain_reference_loudness old com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS -> com.apple.iTunes:replaygain_reference_loudness
+local.replaygain_reference_loudness old com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS -> (recognised only)
 local.replaygain_track_gain writes com.apple.iTunes:replaygain_track_gain
-local.replaygain_track_gain old com.apple.iTunes:REPLAYGAIN_TRACK_GAIN -> com.apple.iTunes:replaygain_track_gain
+local.replaygain_track_gain old com.apple.iTunes:REPLAYGAIN_TRACK_GAIN -> (recognised only)
 local.replaygain_track_peak writes com.apple.iTunes:replaygain_track_peak
-local.replaygain_track_peak old com.apple.iTunes:REPLAYGAIN_TRACK_PEAK -> com.apple.iTunes:replaygain_track_peak
+local.replaygain_track_peak old com.apple.iTunes:REPLAYGAIN_TRACK_PEAK -> (recognised only)
 local.service_links writes MeedyaMeta:{Platform}Url
 local.skip_count writes MeedyaMeta:SkipCount
 local.source_store writes com.apple.iTunes:SourceStore

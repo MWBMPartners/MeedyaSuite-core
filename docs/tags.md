@@ -21,49 +21,98 @@ In the tables `it:` means the MP4 freeform namespace `com.apple.iTunes`,
 ## Moving old names (binding)
 
 When an app writes to a file anyway, each old name present in that file is
-moved to its new name. A file the app is not writing is never touched, and no
-app may open files only to rename their tags.
+moved to its new name, subject to the table below. A file the app is not
+writing is never touched, and no app may open files only to rename their tags.
 
 | Case | What happens |
 |---|---|
-| The new name is absent | It is written with the old value. The file is saved and read back, and only then is the old name removed. |
+| The new name is absent | It is written with the old value, read back, and only then is the old name removed. |
 | The new name already holds the same value | The old name is removed. |
 | The new name holds a different value | Nothing is overwritten and the old name stays. |
 | The old value is known to be wrong (`mm:AppleLastModified` holding a list of album IDs where a date belongs) | The old name is removed. The value is not carried over. Any other value under that name is left alone. |
-| One old name, several new names (for example `it:CatalogID`) | Each absent new name is written. The old name is removed only when all of them hold its value. |
-| Several old names, one new name (for example the three album artist names) | An absent new name is written only if the old values agree. Each old name is removed only if the new names hold its value. |
-| An ambiguous old name: one the older list wrote for two different things (`it:ArtistID`, `mm:AppleArtistID`, `it:` and `mm:IsAppleDigitalMaster`) | It is never copied, because its value could mean either. It is removed only when every new name it could have meant is already in the file with exactly that value. |
+| One old name, several new names | Each absent new name is written. The old name is removed only when all of them hold its value. |
+| Several old names, one new name | An absent new name is written only if the old values agree. Each old name is removed only if the new names hold its value. |
+| An ambiguous old name, written for two different things (`it:ArtistID`, `mm:AppleArtistID`, `it:` and `mm:IsAppleDigitalMaster`) | Never copied, because its value could mean either. Removed only when every new name it could have meant is already there with exactly that value. |
+| A retired song ID (`mm:AppleSongID`) differing from `mm:AppleMusicSongId` | It is added to `mm:AppleMusicFormerSongIds` (once, never the current ID), then removed. |
 | A tag holding several values | All values are carried, in order. Two lists match only if identical. |
-| A date moved to a date tag (`mm:AppleLastModifiedDate`) | It is converted to UTC `YYYY-MM-DDTHH:MM:SSZ` and compared in that form. |
-| A value that is not text, or not a readable date | Left where it is. |
+| A date moved to a date tag (`mm:AppleLastModifiedDate`) | Converted to UTC `YYYY-MM-DDTHH:MM:SSZ` and compared in that form. |
+| A value that is empty, not text, or not a readable date | Left where it is. No empty tag is ever created. |
+| Standard atoms such as the album artist | A migration never creates or changes one. |
 
-An old name that stays because of these rules is not an error. Readers still
-accept it.
+### Other programs' names
+
+`com.apple.iTunes` is shared with other programs. An old name there is acted on
+only when the file shows that a MeedyaSuite app wrote it: the `MeedyaMeta` tag
+named below already holds exactly the same value **in the file as it was before
+this save** (a value the current save is adding proves nothing). Without that
+proof the name is neither copied nor removed.
+
+| Old name | Proof needed | Why this proves it |
+|---|---|---|
+| `it:Label`, `it:Copyright` | `mm:RecordLabel`, `mm:Copyright` | The same list wrote each pair from one value. |
+| `it:IsCompilation`, `it:IsSingle`, `it:IsComplete` | the `mm:` tag of the same name | Same pair. |
+| `it:TrackCount`, `it:IsAppleDigitalMaster` | the `mm:` tag of the same name | Same pair. |
+| `it:ArtistName` | `mm:AlbumArtistName` | Same pair. |
+| `it:ArtistID` | `mm:AppleArtistID` | Same pair. |
+| `it:CatalogID` | `mm:AppleSongID` | Same pair: both held the song ID. |
+| `it:Barcode` | `mm:AppleUPC` | Every list that wrote `Barcode` wrote `AppleUPC` from the same value. |
+| `it:AlbumArtistSort` | none possible: never moved | The list that wrote it recorded the value nowhere in `MeedyaMeta`. |
+| `it:REPLAYGAIN_*` (upper case) | none possible: never moved | No MeedyaSuite release wrote them to MP4; other programs do. |
+| `it:EditorialNotes` (and `mm:EditorialNotes`) | never moved, by decision | The long write-up. The new names are for the short one. |
+
+Matching values are strong evidence, not certainty: another program could have
+written the same text.
+
+### Old names that stay
+
+These are expected, not errors, and readers still accept them:
+
+- An old name whose new name holds a **changed** value (say the service renamed
+  the record label) stays for ever: nothing may overwrite either one.
+- An ambiguous name stays whenever one of its meanings is not recorded, for
+  example `it:ArtistID` in a file whose track has no artist ID of its own.
+- The recognised-only and unproven names above.
+- An unproven `it:` name stays even if its `MeedyaMeta` partner has since moved:
+  once the partner is gone there is nothing left to prove it with.
+
+### How saving works
+
+The library never changes a file in place. `write_migrating` copies the file to
+a temporary file beside it, writes to the copy, reads it back, checks that the
+tags are exactly what was written and that the media data is unchanged, flushes
+it, and swaps it in with one rename. A failure or crash before the rename leaves
+the original intact.
+
+- Saving needs free space for a full second copy. Without it the save fails with
+  `SaveError::NotEnoughSpace` and the file is unchanged.
+- A read-only file is refused.
+- Permissions are kept and a symbolic link is followed. The modification time
+  becomes now. The new file is a new file to the system: other hard links keep
+  the old content, and ownership and extended attributes follow what the
+  operating system's file copy preserves (not checked on every system).
+- A killed process can leave a `.meedya-save-*.tmp` file behind; delete it.
+- Only tags are saved. Chapter changes made on the tag object are not.
 
 ### How to apply it
 
 | The app saves with | Do this |
 |---|---|
-| `mp4ameta` (`Tag::write_to_path`) | Save with `meedya_metadata::write_migrating(&mut tag, path)` instead. It writes your tags and the missing new names, reads the file back, then removes the old names and saves again. |
-| This library's writers (`writer::tag_single_file`, `codec_tags::apply_codec_metadata_tags`, `tag_io::write_tags` and the functions built on it, `tag_io::write_registry_tags`) | Nothing: they do it. |
-| Another writer, including `meedya-tags-extended::TagFile::save` | After saving, call `meedya_metadata::migrate_old_names_in_file(path)` for that file. |
-| A single save that must not be repeated | `meedya_metadata::migrate_old_names(&mut tag)` just before saving. It cannot confirm against the saved file, so prefer `write_migrating`. |
-| Not Rust | Follow the table above, using the old names and targets in `tags.toml`. |
+| `mp4ameta` (`Tag::write_to_path`) | Save with `meedya_metadata::write_migrating(&mut tag, path)` instead. Make your changes first. |
+| This library's writers (`writer::tag_single_file`, `codec_tags::apply_codec_metadata_tags`, `tag_io::write_tags` and the functions built on it, `tag_io::write_registry_tags`) | Nothing: they do it. MP4 files are written with `mp4ameta`. |
+| Another writer | After saving, call `meedya_metadata::migrate_old_names_in_file(path)` for that file. |
+| Not Rust | Follow the tables above, using `tags.toml`. |
 
-Write your new values first and run the hook last. The caller holds whatever
-per-file lock it uses.
+The caller holds whatever per-file lock it uses. `plan_writes`, `plan_removals`
+and `plan_migration` are pure functions, for dry runs and tests.
 
-`plan_writes`, `plan_removals` and `plan_migration` are pure functions, for
-dry runs and tests.
+## Known limits
 
-## Known limit
-
-The `lofty`-based save paths (`tag_io`, `meedya-tags-extended`) read an MP4
-file into lofty's general tag model before saving it. That model keeps only one
-value of some freeform tags and can change the capitals of a name (issue #102).
-Until that is fixed, do not use those paths on files holding several-value tags
-such as `mm:AppleMusicFormerAlbumIds`: the migration rule cannot restore a value
-the save has already dropped.
+- `meedya-tags-extended::TagFile::save` still re-saves MP4 files through `lofty`
+  (issue #121). It can drop values of several-value tags such as
+  `mm:AppleMusicFormerAlbumIds` and change the capitals of a name, and nothing
+  can restore them afterwards. Do not use it on files MeedyaSuite apps tagged.
+- Reading through `tag_io::read_tags` still uses `lofty`, which shows only part
+  of some several-value tags. Read with `mp4ameta` when that matters.
 
 <!-- generated from tags.toml: do not edit below this line -->
 
@@ -73,43 +122,43 @@ the save has already dropped.
 |---|---|---|---|---|---|
 | apple_music_album_id | `mm:AppleMusicAlbumId` | `id` | app | `plID` | - |
 | apple_music_former_album_ids | `mm:AppleMusicFormerAlbumIds` | `meta.formerIds` | app | - | - |
-| artist_id | `it:AlbumArtistID`<br>`mm:AppleMusicAlbumArtistId` | `relationships.artists.data[0].id` | library | - | `it:ArtistID` → `it:AlbumArtistID`<br>`mm:AppleArtistID` → `mm:AppleMusicAlbumArtistId` |
-| artist_name | `mm:AppleAlbumArtistName` | `attributes.artistName` | library | `aART` | `it:AlbumArtistSort` → `standard:aART` + `mm:AppleAlbumArtistName`<br>`it:ArtistName` → `standard:aART` + `mm:AppleAlbumArtistName`<br>`mm:AlbumArtistName` → `standard:aART` + `mm:AppleAlbumArtistName` |
+| artist_id | `it:AlbumArtistID`<br>`mm:AppleMusicAlbumArtistId` | `relationships.artists.data[0].id` | library | - | `it:ArtistID` → `it:AlbumArtistID`. Proof needed: `mm:AppleArtistID`<br>`mm:AppleArtistID` → `mm:AppleMusicAlbumArtistId` |
+| artist_name | `mm:AppleAlbumArtistName` | `attributes.artistName` | library | `aART` | `it:AlbumArtistSort`: recognised only, never moved or removed<br>`it:ArtistName` → `mm:AppleAlbumArtistName`. Proof needed: `mm:AlbumArtistName`<br>`mm:AlbumArtistName` → `mm:AppleAlbumArtistName` |
 | artwork_square_url | `it:MotionArtURL`<br>`mm:MotionArtURL` | `attributes.editorialVideo.motionSquareVideo1x1.video`<br>`attributes.editorialVideo.motionSquareVideo1x1.video.url`<br>`attributes.editorialVideo.motionDetailSquare.video`<br>`attributes.editorialVideo.motionDetailSquare.video.url` | library | - | `mm:MotionArtworkSquareURL` → `it:MotionArtURL` + `mm:MotionArtURL` |
 | artwork_tall_url | `it:MotionArtPortraitURL`<br>`mm:MotionArtPortraitURL` | `attributes.editorialVideo.motionTallVideo3x4.video`<br>`attributes.editorialVideo.motionTallVideo3x4.video.url`<br>`attributes.editorialVideo.motionDetailTall.video`<br>`attributes.editorialVideo.motionDetailTall.video.url` | library | - | `mm:MotionArtworkTallURL` → `it:MotionArtPortraitURL` + `mm:MotionArtPortraitURL` |
 | content_rating | `it:AlbumAdvisory`<br>`mm:AppleAlbumContentRating` | `attributes.contentRating` | library | `rtng` | `mm:AlbumContentRating` → `mm:AppleAlbumContentRating` |
-| copyright | `it:COPYRIGHT`<br>`mm:AppleCopyright` | `attributes.copyright` | library | `cprt` | `it:Copyright` → `it:COPYRIGHT`<br>`mm:Copyright` → `mm:AppleCopyright` |
-| editorial_notes | `it:AlbumEditorialNote`<br>`mm:AppleEditorialNote` | `attributes.editorialNotes.short` | library | - | `it:EditorialNotes` → `it:AlbumEditorialNote`<br>`mm:EditorialNotes` → `mm:AppleEditorialNote` |
+| copyright | `it:COPYRIGHT`<br>`mm:AppleCopyright` | `attributes.copyright` | library | `cprt` | `it:Copyright` → `it:COPYRIGHT`. Proof needed: `mm:Copyright`<br>`mm:Copyright` → `mm:AppleCopyright` |
+| editorial_notes | `it:AlbumEditorialNote`<br>`mm:AppleEditorialNote` | `attributes.editorialNotes.short` | library | - | `it:EditorialNotes`: recognised only, never moved or removed<br>`mm:EditorialNotes`: recognised only, never moved or removed |
 | genre | `it:AlbumGenre`<br>`mm:AppleAlbumGenre` | `attributes.genreNames` | library | `©gen` | `mm:AlbumGenre` → `mm:AppleAlbumGenre` |
-| is_compilation | `it:COMPILATION`<br>`mm:AppleIsCompilation` | `attributes.isCompilation` | library | `cpil` | `it:IsCompilation` → `it:COMPILATION`<br>`mm:IsCompilation` → `mm:AppleIsCompilation` |
-| is_complete | `it:AlbumIsComplete`<br>`mm:AppleIsComplete` | `attributes.isComplete` | library | - | `it:IsComplete` → `it:AlbumIsComplete`<br>`mm:IsComplete` → `mm:AppleIsComplete` |
-| is_mastered_for_itunes | `it:AlbumMasteredForItunes`<br>`mm:AppleMasteredForItunes` | `attributes.isMasteredForItunes` | library | - | `it:IsAppleDigitalMaster` → `it:AlbumMasteredForItunes`<br>`mm:IsAppleDigitalMaster` → `mm:AppleMasteredForItunes` |
-| is_single | `it:AlbumIsSingle`<br>`mm:AppleIsSingle` | `attributes.isSingle` | library | - | `it:IsSingle` → `it:AlbumIsSingle`<br>`mm:IsSingle` → `mm:AppleIsSingle` |
+| is_compilation | `it:COMPILATION`<br>`mm:AppleIsCompilation` | `attributes.isCompilation` | library | `cpil` | `it:IsCompilation` → `it:COMPILATION`. Proof needed: `mm:IsCompilation`<br>`mm:IsCompilation` → `mm:AppleIsCompilation` |
+| is_complete | `it:AlbumIsComplete`<br>`mm:AppleIsComplete` | `attributes.isComplete` | library | - | `it:IsComplete` → `it:AlbumIsComplete`. Proof needed: `mm:IsComplete`<br>`mm:IsComplete` → `mm:AppleIsComplete` |
+| is_mastered_for_itunes | `it:AlbumMasteredForItunes`<br>`mm:AppleMasteredForItunes` | `attributes.isMasteredForItunes` | library | - | `it:IsAppleDigitalMaster` → `it:AlbumMasteredForItunes`. Proof needed: `mm:IsAppleDigitalMaster`<br>`mm:IsAppleDigitalMaster` → `mm:AppleMasteredForItunes` |
+| is_single | `it:AlbumIsSingle`<br>`mm:AppleIsSingle` | `attributes.isSingle` | library | - | `it:IsSingle` → `it:AlbumIsSingle`. Proof needed: `mm:IsSingle`<br>`mm:IsSingle` → `mm:AppleIsSingle` |
 | last_modified_date | `it:AlbumLastModified`<br>`mm:LastModified` | `attributes.lastModifiedDate` | app | - | `mm:AppleLastModifiedDate` → `mm:LastModified`<br>`mm:AppleLastModified` → removed, value known wrong |
-| record_label | `it:LABEL`<br>`mm:AppleRecordLabel` | `attributes.recordLabel` | library | - | `it:Label` → `it:LABEL`<br>`mm:RecordLabel` → `mm:AppleRecordLabel` |
+| record_label | `it:LABEL`<br>`mm:AppleRecordLabel` | `attributes.recordLabel` | library | - | `it:Label` → `it:LABEL`. Proof needed: `mm:RecordLabel`<br>`mm:RecordLabel` → `mm:AppleRecordLabel` |
 | release_date | `it:AlbumReleaseDate`<br>`mm:AppleAlbumReleaseDate` | `attributes.releaseDate` | library | `©day` | `mm:AlbumReleaseDate` → `mm:AppleAlbumReleaseDate` |
-| track_count | `it:AlbumTrackCount`<br>`it:TOTALTRACKS`<br>`mm:AppleTrackCount` | `attributes.trackCount` | library | `trkn` | `it:TrackCount` → `it:AlbumTrackCount` + `it:TOTALTRACKS`<br>`mm:TrackCount` → `mm:AppleTrackCount` |
-| upc | `it:UPC`<br>`it:Barcode`<br>`it:BARCODE`<br>`mm:AppleUPC` | `attributes.upc` | library | - | - |
+| track_count | `it:AlbumTrackCount`<br>`it:TOTALTRACKS`<br>`mm:AppleTrackCount` | `attributes.trackCount` | library | `trkn` | `it:TrackCount` → `it:AlbumTrackCount` + `it:TOTALTRACKS`. Proof needed: `mm:TrackCount`<br>`mm:TrackCount` → `mm:AppleTrackCount` |
+| upc | `it:UPC`<br>`it:BARCODE`<br>`mm:AppleUPC` | `attributes.upc` | library | - | `it:Barcode` → `it:BARCODE`. Proof needed: `mm:AppleUPC` |
 
 ## Track tags
 
 | id | Written | JSON source | Written by | Standard atom | Old names → new |
 |---|---|---|---|---|---|
 | apple_music_former_song_ids | `mm:AppleMusicFormerSongIds` | `meta.formerIds` | app | - | - |
-| apple_music_song_id | `mm:AppleMusicSongId` | `id` | app | `cnID` | `mm:AppleSongID` → `mm:AppleMusicSongId` |
-| artist_id | `it:iTunesArtistID`<br>`mm:AppleMusicArtistId` | `relationships.artists.data[0].id` | library | `atID` | `it:ArtistID` → `it:iTunesArtistID`<br>`mm:AppleArtistID` → `mm:AppleMusicArtistId` |
+| apple_music_song_id | `mm:AppleMusicSongId` | `id` | app | `cnID` | `mm:AppleSongID` → `mm:AppleMusicSongId` (added to `mm:AppleMusicFormerSongIds` if a different ID is already there) |
+| artist_id | `it:iTunesArtistID`<br>`mm:AppleMusicArtistId` | `relationships.artists.data[0].id` | library | `atID` | `it:ArtistID` → `it:iTunesArtistID`. Proof needed: `mm:AppleArtistID`<br>`mm:AppleArtistID` → `mm:AppleMusicArtistId` |
 | audio_traits | `mm:AppleAudioTraits` | `attributes.audioTraits` | library | - | `mm:AudioTraits` → `mm:AppleAudioTraits` |
 | composer_name | `it:Composer`<br>`mm:AppleComposerName` | `attributes.composerName` | library | `©wrt` | `mm:Composer` → `mm:AppleComposerName` |
 | content_rating | `it:iTunesAdvisory`<br>`mm:AppleContentRating` | `attributes.contentRating` | library | `rtng` | `mm:ContentRating` → `mm:AppleContentRating` |
 | duration_in_millis | `it:DurationMs`<br>`mm:AppleDurationMs` | `attributes.durationInMillis` | library | - | `mm:DurationMs` → `mm:AppleDurationMs` |
 | genres | `it:Genre`<br>`mm:AppleGenres` | `attributes.genreNames` | library | `©gen` | `mm:Genres` → `mm:AppleGenres` |
 | has_lyrics | `it:HasLyrics`<br>`mm:AppleHasLyrics` | `attributes.hasLyrics` | library | - | `mm:HasLyrics` → `mm:AppleHasLyrics` |
-| is_apple_digital_master | `it:AppleDigitalMaster`<br>`mm:AppleDigitalMaster` | `attributes.isAppleDigitalMaster` | library | - | `it:IsAppleDigitalMaster` → `it:AppleDigitalMaster`<br>`mm:IsAppleDigitalMaster` → `mm:AppleDigitalMaster` |
+| is_apple_digital_master | `it:AppleDigitalMaster`<br>`mm:AppleDigitalMaster` | `attributes.isAppleDigitalMaster` | library | - | `it:IsAppleDigitalMaster` → `it:AppleDigitalMaster`. Proof needed: `mm:IsAppleDigitalMaster`<br>`mm:IsAppleDigitalMaster` → `mm:AppleDigitalMaster` |
 | isrc | `it:ISRC` | `attributes.isrc` | library | - | `mm:ISRC` → `it:ISRC` |
 | play_params_id | `it:PlayParamsId`<br>`mm:ApplePlayParamsId` | `attributes.playParams.id` | library | - | `mm:PlayParamsID` → `mm:ApplePlayParamsId` |
 | preview_url | `it:PreviewUrl`<br>`mm:ApplePreviewUrl` | `attributes.previews[0].url` | library | - | `mm:PreviewURL` → `mm:ApplePreviewUrl` |
 | release_date | `it:ReleaseDate`<br>`mm:AppleReleaseDate` | `attributes.releaseDate` | library | `©day` | `mm:TrackReleaseDate` → `mm:AppleReleaseDate` |
-| song_id | `it:iTunesCatalogID`<br>`it:StoreID/AppleMusic` | `id` | library | `cnID` | `it:CatalogID` → `it:iTunesCatalogID` + `it:StoreID/AppleMusic` |
+| song_id | `it:iTunesCatalogID`<br>`it:StoreID/AppleMusic` | `id` | library | `cnID` | `it:CatalogID` → `it:iTunesCatalogID` + `it:StoreID/AppleMusic`. Proof needed: `mm:AppleSongID` |
 | url | `it:TrackUrl`<br>`mm:AppleTrackUrl` | `attributes.url` | library | - | `mm:AppleMusicURL` → `mm:AppleTrackUrl` |
 
 ## Tags not read from the API JSON
@@ -123,6 +172,7 @@ the save has already dropped.
 | ai_used | `mm:AIUsed`<br>`generic:AI_USED` | flag or text | AI content | - | - |
 | album_artist | `standard:aART` | full album artist | Apple Music: attributes.artistName | - | - |
 | bpm | `standard:tmpo` | beats per minute | audio analysis | - | Listed for completeness; MeedyaDL does not write it yet. |
+| catalog_number | `it:CATALOGNUMBER` | text | app | - | - |
 | channel_config | `it:ChannelConfig` | 2.0, 5.1 or 7.1 | ffprobe | - | - |
 | dj_last_played | `mm:DjLastPlayed` | number or date | play history | - | - |
 | dj_play_count | `mm:DjPlayCount` | number or date | play history | - | - |
@@ -147,17 +197,20 @@ the save has already dropped.
 | last_played | `mm:LastPlayed` | number or date | play history | - | - |
 | lyrics | `standard:©lyr` | lyrics, Enhanced LRC when word timed | lyrics file | - | - |
 | mik_source_locations | `mm:MikSourceLocations` | where values were found | Mixed In Key | - | - |
+| musicbrainz_recording_id | `it:MusicBrainz Track Id` | text | app | - | - |
+| musicbrainz_release_id | `it:MusicBrainz Album Id` | text | app | - | - |
+| original_date | `it:ORIGINALDATE` | text | app | - | - |
 | play_count | `mm:PlayCount` | number or date | play history | - | - |
 | playback_start | `mm:PlaybackStart` | HH:MM:SS.mmm | user | - | - |
 | playback_start_ms | `mm:PlaybackStartMs` | milliseconds | user | - | - |
 | playback_stop | `mm:PlaybackStop` | HH:MM:SS.mmm | user | - | - |
 | playback_stop_ms | `mm:PlaybackStopMs` | milliseconds | user | - | - |
 | quick_tag | `mm:QuickTag{Category}` | comma-separated values | Quick Tag schema | - | One tag per category of the Quick Tag schema. |
-| replaygain_album_gain | `it:replaygain_album_gain` | gain in dB | loudness analysis | `it:REPLAYGAIN_ALBUM_GAIN` → `it:replaygain_album_gain` | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN. |
-| replaygain_album_peak | `it:replaygain_album_peak` | peak | loudness analysis | `it:REPLAYGAIN_ALBUM_PEAK` → `it:replaygain_album_peak` | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK. |
-| replaygain_reference_loudness | `it:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `it:REPLAYGAIN_REFERENCE_LOUDNESS` → `it:replaygain_reference_loudness` | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
-| replaygain_track_gain | `it:replaygain_track_gain` | gain in dB | loudness analysis | `it:REPLAYGAIN_TRACK_GAIN` → `it:replaygain_track_gain` | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN. |
-| replaygain_track_peak | `it:replaygain_track_peak` | peak | loudness analysis | `it:REPLAYGAIN_TRACK_PEAK` → `it:replaygain_track_peak` | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK. |
+| replaygain_album_gain | `it:replaygain_album_gain` | gain in dB | loudness analysis | `it:REPLAYGAIN_ALBUM_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN. |
+| replaygain_album_peak | `it:replaygain_album_peak` | peak | loudness analysis | `it:REPLAYGAIN_ALBUM_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK. |
+| replaygain_reference_loudness | `it:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `it:REPLAYGAIN_REFERENCE_LOUDNESS`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
+| replaygain_track_gain | `it:replaygain_track_gain` | gain in dB | loudness analysis | `it:REPLAYGAIN_TRACK_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN. |
+| replaygain_track_peak | `it:replaygain_track_peak` | peak | loudness analysis | `it:REPLAYGAIN_TRACK_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK. |
 | service_links | `mm:{Platform}Url` | web address of the release on another service | song.link (Odesli) | - | Platform is the service key with a capital first letter, for example SpotifyUrl, YoutubeMusicUrl, AppleMusicUrl. |
 | skip_count | `mm:SkipCount` | number or date | play history | - | - |
 | source_store | `it:SourceStore`<br>`mm:SourceStore` | Apple Music | app | - | - |

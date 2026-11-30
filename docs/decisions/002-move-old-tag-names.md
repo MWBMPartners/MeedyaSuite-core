@@ -7,3 +7,4 @@
 - **Implemented in:** `crates/meedya-metadata/src/migration.rs`; the rule in `docs/tags.md`.
 - **Issue:** #115; MWBMPartners/MeedyaDL#1444
 - **Supersedes:** nothing.
+- **Superseded in part by:** D-004, D-007

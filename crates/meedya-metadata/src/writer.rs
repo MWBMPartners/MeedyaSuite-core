@@ -62,7 +62,7 @@ fn write_definitions(tag: &mut Tag, defs: &[TagDefinition], json: &serde_json::V
                 Data::Utf8(value.clone()),
             );
         }
-        if def.writes_standard.as_deref() == Some(ALBUM_ARTIST_ATOM) && !value.is_empty() {
+        if def.writes_standard.as_deref() == Some(ALBUM_ARTIST_ATOM) {
             tag.set_album_artist(value);
         }
     }
@@ -202,15 +202,16 @@ pub fn extract_isrc_from_vendor(tag: &mut Tag) {
 /// Tag a single M4A file by opening it, applying the writer function,
 /// and saving the modified metadata back to disk.
 ///
-/// The save goes through [`write_migrating`], so any old tag name in this
-/// file is moved to its new name at the same time.
+/// The save goes through [`write_migrating`]: it is made to a temporary copy
+/// that replaces the file only once confirmed, and old tag names in the file
+/// are handled at the same time.
 pub fn tag_single_file(path: &Path, tag_writer: &dyn Fn(&mut Tag)) -> Result<(), String> {
     let mut tag = Tag::read_from_path(path)
         .map_err(|e| format!("Failed to read M4A metadata from {}: {}", path.display(), e))?;
 
     tag_writer(&mut tag);
 
-    let report = write_migrating(&mut tag, path)?;
+    let report = write_migrating(&mut tag, path).map_err(|e| e.to_string())?;
     if !report.removed.is_empty() {
         log::debug!(
             "Moved {} old tag name(s) in {}",

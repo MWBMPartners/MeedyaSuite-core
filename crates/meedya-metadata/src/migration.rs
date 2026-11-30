@@ -21,8 +21,16 @@
 //      could mean either) is never copied. It is removed only when every new
 //      name it could have meant already holds exactly its value.
 //   8. All values of a list are carried; two lists match only if identical.
-//   9. A value that cannot be read as text (or as a date, for a date tag) is
-//      left where it is.
+//   9. A value that is empty, not text, or (for a date tag) not a date is
+//      left where it is. No empty tag is ever created.
+//  10. `com.apple.iTunes` is shared with other programs. An old name there is
+//      acted on only when the file, as it was before this save, shows a
+//      MeedyaSuite app wrote it: a named `MeedyaMeta` tag holding the same
+//      value. Without that proof it is left alone.
+//  11. Some old names are only recognised: never moved, never removed.
+//  12. A retired song ID that differs from the current one is added to the
+//      former song IDs, then removed.
+//  13. A migration never creates a standard atom.
 //
 // [`plan_writes`] and [`plan_removals`] are pure. [`write_migrating`] is the
 // writer hook: save with it instead of `Tag::write_to_path`.
@@ -31,51 +39,35 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use mp4ameta::{Data, Fourcc, FreeformIdent, Tag};
+use mp4ameta::{Data, DataIdent, FreeformIdent, Tag, WriteConfig};
 
 use crate::json_path::normalise_utc_datetime;
-use crate::names::{ALBUM_ARTIST_ATOM, STANDARD_NAMESPACE};
+use crate::safe_save::{replace_file, same_media_data, SaveError, StepError};
 use crate::tag_registry::{AtomTarget, KnownWrong, ReadAlias, TagRegistry, TagValueType};
-
-const ALBUM_ARTIST_FOURCC: Fourcc = Fourcc(*b"aART");
 
 // ============================================================
 // Types
 // ============================================================
 
-/// A tag in an MP4 file.
+/// A freeform atom in an MP4 file. Case matters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TagKey {
-    /// A freeform atom. Case matters.
-    Freeform { namespace: String, name: String },
-    /// The standard album artist atom, `aART`.
-    AlbumArtist,
+pub struct TagKey {
+    pub namespace: String,
+    pub name: String,
 }
 
 impl TagKey {
-    /// A freeform atom key.
-    pub fn freeform(namespace: impl Into<String>, name: impl Into<String>) -> Self {
-        Self::Freeform {
+    pub fn new(namespace: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
             namespace: namespace.into(),
             name: name.into(),
-        }
-    }
-
-    fn from_names(namespace: &str, name: &str) -> Self {
-        if namespace == STANDARD_NAMESPACE && name == ALBUM_ARTIST_ATOM {
-            Self::AlbumArtist
-        } else {
-            Self::freeform(namespace, name)
         }
     }
 }
 
 impl std::fmt::Display for TagKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Freeform { namespace, name } => write!(f, "{namespace}:{name}"),
-            Self::AlbumArtist => f.write_str(ALBUM_ARTIST_ATOM),
-        }
+        write!(f, "{}:{}", self.namespace, self.name)
     }
 }
 
@@ -103,15 +95,31 @@ pub enum KeptReason {
     Ambiguous,
     /// The old value cannot be read (not text, or not a date).
     Unreadable,
+    /// The old value is empty.
+    Empty,
     /// Listed as known to be wrong, but this value is not of that shape.
     NotRecognisedAsWrong,
+    /// Nothing shows that a MeedyaSuite app wrote this name.
+    NoProof,
+    /// This name is only recognised; it is never moved or removed.
+    NeverMoved,
+}
+
+/// One new name to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedWrite {
+    pub key: TagKey,
+    pub values: Vec<String>,
+    /// `true`: add the values after those already there. `false`: the name is
+    /// absent and is created.
+    pub append: bool,
 }
 
 /// What a migration did, or would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MigrationReport {
-    /// New names written, with the values.
-    pub written: Vec<(TagKey, Vec<String>)>,
+    /// What was written under new names.
+    pub written: Vec<PlannedWrite>,
     /// Old names removed.
     pub removed: Vec<TagKey>,
     /// Old names left in place, and why.
@@ -135,16 +143,29 @@ impl Transform {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Rule {
+enum Action {
     /// Move to every one of `targets`.
     Move {
         targets: Vec<TagKey>,
         transform: Transform,
     },
+    /// A retired ID: becomes `current` if that is absent, otherwise joins
+    /// `former` unless it equals the current one.
+    RetireId { current: TagKey, former: TagKey },
     /// Never copied; removed once every candidate holds the value.
     Ambiguous { candidates: Vec<TagKey> },
     /// Removed when the value has the known wrong shape.
     DropKnownWrong(KnownWrong),
+    /// Recognised only.
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    action: Action,
+    /// If not empty, one of these must hold the old value in the file as it
+    /// was before the save.
+    proof: Vec<TagKey>,
 }
 
 /// The migration rules, one per old name.
@@ -155,6 +176,10 @@ pub struct MigrationRules {
 
 static BUNDLED_RULES: LazyLock<MigrationRules> =
     LazyLock::new(|| MigrationRules::from_registry(TagRegistry::bundled()));
+
+fn key_of(atom: &AtomTarget) -> TagKey {
+    TagKey::new(&atom.namespace, &atom.name)
+}
 
 impl MigrationRules {
     /// The rules of the master tag list.
@@ -186,49 +211,66 @@ impl MigrationRules {
         for (transform, aliases) in json.chain(local) {
             for alias in aliases {
                 grouped
-                    .entry(TagKey::from_names(&alias.namespace, &alias.name))
+                    .entry(TagKey::new(&alias.namespace, &alias.name))
                     .or_default()
                     .push((transform, alias));
             }
         }
 
-        let key = |t: &AtomTarget| TagKey::from_names(&t.namespace, &t.name);
         let rules = grouped
             .into_iter()
             .map(|(old, uses)| {
-                let rule = match uses.as_slice() {
-                    [(transform, alias)] => match alias.known_wrong {
-                        Some(wrong) => Rule::DropKnownWrong(wrong),
-                        None => Rule::Move {
-                            targets: alias.to.iter().map(key).collect(),
-                            transform: *transform,
+                let mut proof: Vec<TagKey> = uses
+                    .iter()
+                    .flat_map(|(_, a)| a.proof.iter().map(key_of))
+                    .collect();
+                proof.sort();
+                proof.dedup();
+                let action = if uses.iter().any(|(_, a)| a.never_move) {
+                    Action::Never
+                } else {
+                    match uses.as_slice() {
+                        [(transform, alias)] => match (alias.known_wrong, &alias.former_ids) {
+                            (Some(wrong), _) => Action::DropKnownWrong(wrong),
+                            (None, Some(former)) => Action::RetireId {
+                                current: key_of(&alias.to[0]),
+                                former: key_of(former),
+                            },
+                            (None, None) => Action::Move {
+                                targets: alias.to.iter().map(key_of).collect(),
+                                transform: *transform,
+                            },
                         },
-                    },
-                    _ => {
-                        let mut candidates: Vec<TagKey> = uses
-                            .iter()
-                            .flat_map(|(_, a)| a.to.iter().map(key))
-                            .collect();
-                        candidates.sort();
-                        candidates.dedup();
-                        Rule::Ambiguous { candidates }
+                        _ => {
+                            let mut candidates: Vec<TagKey> = uses
+                                .iter()
+                                .flat_map(|(_, a)| a.to.iter().map(key_of))
+                                .collect();
+                            candidates.sort();
+                            candidates.dedup();
+                            Action::Ambiguous { candidates }
+                        }
                     }
                 };
-                (old, rule)
+                (old, Rule { action, proof })
             })
             .collect();
         Self { rules }
     }
 
-    /// Every tag the rules read: old names and the names they move to.
+    /// Every tag the rules read: old names, new names and proof names.
     pub fn keys(&self) -> Vec<TagKey> {
         let mut keys: Vec<TagKey> = Vec::new();
         for (old, rule) in &self.rules {
             keys.push(old.clone());
-            match rule {
-                Rule::Move { targets, .. } => keys.extend(targets.iter().cloned()),
-                Rule::Ambiguous { candidates } => keys.extend(candidates.iter().cloned()),
-                Rule::DropKnownWrong(_) => {}
+            keys.extend(rule.proof.iter().cloned());
+            match &rule.action {
+                Action::Move { targets, .. } => keys.extend(targets.iter().cloned()),
+                Action::RetireId { current, former } => {
+                    keys.extend([current.clone(), former.clone()]);
+                }
+                Action::Ambiguous { candidates } => keys.extend(candidates.iter().cloned()),
+                Action::DropKnownWrong(_) | Action::Never => {}
             }
         }
         keys.sort();
@@ -241,27 +283,68 @@ impl MigrationRules {
 // Pure planning
 // ============================================================
 
-/// The new names to write: each one that is absent and for which every old
-/// name present agrees on the value. Never overwrites.
-pub fn plan_writes(rules: &MigrationRules, snapshot: &TagSnapshot) -> Vec<(TagKey, Vec<String>)> {
+/// Whether the file as found shows a MeedyaSuite app wrote this old name.
+fn proven(rule: &Rule, before: &TagSnapshot, values: &[String]) -> bool {
+    rule.proof.is_empty()
+        || rule
+            .proof
+            .iter()
+            .any(|witness| matches!(before.get(witness), Some(TagValues::Text(v)) if v == values))
+}
+
+fn any_empty(values: &[String]) -> bool {
+    values.is_empty() || values.iter().any(String::is_empty)
+}
+
+/// What to write under new names.
+///
+/// `before` is the file as found, used only for proof. `current` is what is
+/// about to be saved (`before` plus the app's own changes; pass the same twice
+/// if there are none). A new name is created only when absent and every old
+/// name proposing it agrees. Nothing is overwritten; the one list that grows
+/// is the former song IDs.
+pub fn plan_writes(
+    rules: &MigrationRules,
+    before: &TagSnapshot,
+    current: &TagSnapshot,
+) -> Vec<PlannedWrite> {
     // target -> Some(agreed value), or None once two old names disagree.
     let mut proposals: BTreeMap<&TagKey, Option<Vec<String>>> = BTreeMap::new();
+    let mut appends = Vec::new();
 
     for (old, rule) in &rules.rules {
-        let Rule::Move { targets, transform } = rule else {
+        let Some(TagValues::Text(values)) = current.get(old) else {
             continue;
         };
-        let Some(TagValues::Text(values)) = snapshot.get(old) else {
-            continue;
-        };
-        let Some(carried) = transform.apply(values) else {
-            continue;
-        };
-        if carried.is_empty() {
+        if !proven(rule, before, values) {
             continue;
         }
+        let (targets, carried): (Vec<&TagKey>, _) = match &rule.action {
+            Action::Move { targets, transform } => {
+                (targets.iter().collect(), transform.apply(values))
+            }
+            Action::RetireId {
+                current: id,
+                former,
+            } => {
+                if !current.contains_key(id) {
+                    // Which of several would be the current one is unknown.
+                    if values.len() != 1 {
+                        continue;
+                    }
+                    (vec![id], Some(values.clone()))
+                } else {
+                    appends.extend(former_ids_to_add(current, id, former, values));
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let Some(carried) = carried.filter(|c| !any_empty(c)) else {
+            continue;
+        };
         for target in targets {
-            if snapshot.contains_key(target) {
+            if current.contains_key(target) {
                 continue;
             }
             proposals
@@ -277,44 +360,97 @@ pub fn plan_writes(rules: &MigrationRules, snapshot: &TagSnapshot) -> Vec<(TagKe
 
     proposals
         .into_iter()
-        .filter_map(|(key, value)| value.map(|v| (key.clone(), v)))
+        .filter_map(|(key, value)| {
+            value.map(|values| PlannedWrite {
+                key: key.clone(),
+                values,
+                append: false,
+            })
+        })
+        .chain(appends)
         .collect()
 }
 
-/// The old names that may be removed from a file holding `snapshot`, and the
-/// ones that must stay. Run it on what is really there after writing: that is
-/// the confirmation step.
+/// The retired IDs that are neither the current ID nor already listed.
+fn former_ids_to_add(
+    snapshot: &TagSnapshot,
+    current: &TagKey,
+    former: &TagKey,
+    retired: &[String],
+) -> Option<PlannedWrite> {
+    let Some(TagValues::Text(now)) = snapshot.get(current) else {
+        return None;
+    };
+    let listed: &[String] = match snapshot.get(former) {
+        None => &[],
+        Some(TagValues::Text(listed)) => listed,
+        Some(TagValues::Other) => return None,
+    };
+    if any_empty(now) || any_empty(retired) {
+        return None;
+    }
+    let mut values: Vec<String> = Vec::new();
+    for id in retired {
+        if !now.contains(id) && !listed.contains(id) && !values.contains(id) {
+            values.push(id.clone());
+        }
+    }
+    (!values.is_empty()).then(|| PlannedWrite {
+        key: former.clone(),
+        values,
+        append: true,
+    })
+}
+
+/// The old names that may be removed from a file about to hold `current`, and
+/// the ones that must stay. `before` is as for [`plan_writes`]. Run it on what
+/// was really read back after writing: that is the confirmation step.
 pub fn plan_removals(
     rules: &MigrationRules,
-    snapshot: &TagSnapshot,
+    before: &TagSnapshot,
+    current: &TagSnapshot,
 ) -> (Vec<TagKey>, Vec<(TagKey, KeptReason)>) {
     let mut remove = Vec::new();
     let mut keep = Vec::new();
 
     for (old, rule) in &rules.rules {
-        let values = match snapshot.get(old) {
+        let values = match current.get(old) {
             None => continue,
+            Some(_) if rule.action == Action::Never => {
+                keep.push((old.clone(), KeptReason::NeverMoved));
+                continue;
+            }
             Some(TagValues::Other) => {
                 keep.push((old.clone(), KeptReason::Unreadable));
                 continue;
             }
             Some(TagValues::Text(values)) => values,
         };
-        let verdict = match rule {
-            Rule::DropKnownWrong(KnownWrong::JsonList) => {
-                if !values.is_empty() && values.iter().all(|v| is_json_list(v)) {
-                    Ok(())
-                } else {
-                    Err(KeptReason::NotRecognisedAsWrong)
+        let verdict = if !proven(rule, before, values) {
+            Err(KeptReason::NoProof)
+        } else {
+            match &rule.action {
+                Action::Never => Err(KeptReason::NeverMoved),
+                Action::DropKnownWrong(KnownWrong::JsonList) => {
+                    if !values.is_empty() && values.iter().all(|v| is_json_list(v)) {
+                        Ok(())
+                    } else {
+                        Err(KeptReason::NotRecognisedAsWrong)
+                    }
                 }
-            }
-            Rule::Move { targets, transform } => match transform.apply(values) {
-                None => Err(KeptReason::Unreadable),
-                Some(carried) => all_hold(snapshot, targets, *transform, &carried),
-            },
-            Rule::Ambiguous { candidates } => {
-                all_hold(snapshot, candidates, Transform::None, values)
-                    .map_err(|_| KeptReason::Ambiguous)
+                _ if any_empty(values) => Err(KeptReason::Empty),
+                Action::Move { targets, transform } => match transform.apply(values) {
+                    None => Err(KeptReason::Unreadable),
+                    Some(carried) => all_hold(current, targets, *transform, &carried),
+                },
+                Action::RetireId {
+                    current: id,
+                    former,
+                } => retired(current, id, former, values),
+                Action::Ambiguous { candidates } => {
+                    all_hold(current, candidates, Transform::None, values)
+                        .map_err(|_| KeptReason::Ambiguous)
+                }
             }
         };
         match verdict {
@@ -326,14 +462,25 @@ pub fn plan_removals(
     (remove, keep)
 }
 
-/// A dry run: what migrating a file holding `snapshot` would do.
-pub fn plan_migration(rules: &MigrationRules, snapshot: &TagSnapshot) -> MigrationReport {
-    let written = plan_writes(rules, snapshot);
-    let mut after = snapshot.clone();
-    for (key, values) in &written {
-        after.insert(key.clone(), TagValues::Text(values.clone()));
+/// A dry run: what saving `current` over a file holding `before` would do.
+pub fn plan_migration(
+    rules: &MigrationRules,
+    before: &TagSnapshot,
+    current: &TagSnapshot,
+) -> MigrationReport {
+    let written = plan_writes(rules, before, current);
+    let mut after = current.clone();
+    for write in &written {
+        match after.get_mut(&write.key) {
+            Some(TagValues::Text(values)) if write.append => {
+                values.extend(write.values.iter().cloned());
+            }
+            _ => {
+                after.insert(write.key.clone(), TagValues::Text(write.values.clone()));
+            }
+        }
     }
-    let (removed, kept) = plan_removals(rules, &after);
+    let (removed, kept) = plan_removals(rules, before, &after);
     MigrationReport {
         written,
         removed,
@@ -364,6 +511,27 @@ fn all_hold(
     }
 }
 
+/// Every retired ID is recorded, as the current one or a former one.
+fn retired(
+    snapshot: &TagSnapshot,
+    current: &TagKey,
+    former: &TagKey,
+    values: &[String],
+) -> Result<(), KeptReason> {
+    let Some(TagValues::Text(now)) = snapshot.get(current) else {
+        return Err(KeptReason::NewNameMissing);
+    };
+    let listed: &[String] = match snapshot.get(former) {
+        Some(TagValues::Text(listed)) => listed,
+        _ => &[],
+    };
+    if values.iter().all(|v| now.contains(v) || listed.contains(v)) {
+        Ok(())
+    } else {
+        Err(KeptReason::NewHoldsDifferentValue)
+    }
+}
+
 fn is_json_list(value: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v.is_array())
 }
@@ -372,27 +540,22 @@ fn is_json_list(value: &str) -> bool {
 // The writer hook (mp4ameta)
 // ============================================================
 
+/// Tags only: chapters already in the file are not rewritten.
+const TAGS_ONLY: WriteConfig = {
+    let mut config = WriteConfig::NONE;
+    config.write_meta_items = true;
+    config
+};
+
 /// Read the tags the rules care about.
 fn snapshot_of(rules: &MigrationRules, tag: &Tag) -> TagSnapshot {
     rules
         .keys()
         .into_iter()
         .filter_map(|key| {
-            let (total, text): (usize, Vec<String>) = match &key {
-                TagKey::Freeform { namespace, name } => {
-                    let ident = FreeformIdent::new_borrowed(namespace, name);
-                    (
-                        tag.data_of(&ident).count(),
-                        tag.strings_of(&ident).map(str::to_owned).collect(),
-                    )
-                }
-                TagKey::AlbumArtist => (
-                    tag.data_of(&ALBUM_ARTIST_FOURCC).count(),
-                    tag.strings_of(&ALBUM_ARTIST_FOURCC)
-                        .map(str::to_owned)
-                        .collect(),
-                ),
-            };
+            let ident = FreeformIdent::new_borrowed(&key.namespace, &key.name);
+            let total = tag.data_of(&ident).count();
+            let text: Vec<String> = tag.strings_of(&ident).map(str::to_owned).collect();
             if total == 0 {
                 None
             } else if total == text.len() {
@@ -404,84 +567,84 @@ fn snapshot_of(rules: &MigrationRules, tag: &Tag) -> TagSnapshot {
         .collect()
 }
 
-fn apply_writes(tag: &mut Tag, writes: &[(TagKey, Vec<String>)]) {
-    for (key, values) in writes {
-        let data = values.iter().cloned().map(Data::Utf8);
-        match key {
-            TagKey::Freeform { namespace, name } => {
-                tag.set_all_data(FreeformIdent::new_borrowed(namespace, name), data)
-            }
-            TagKey::AlbumArtist => tag.set_all_data(ALBUM_ARTIST_FOURCC, data),
+fn apply_writes(tag: &mut Tag, writes: &[PlannedWrite]) {
+    for write in writes {
+        let ident = FreeformIdent::new_borrowed(&write.key.namespace, &write.key.name);
+        let data = write.values.iter().cloned().map(Data::Utf8);
+        if write.append {
+            // Leaves the values already there exactly as they are.
+            tag.add_all_data(ident, data);
+        } else {
+            tag.set_all_data(ident, data);
         }
     }
 }
 
 fn apply_removals(tag: &mut Tag, removals: &[TagKey]) {
     for key in removals {
-        match key {
-            TagKey::Freeform { namespace, name } => {
-                tag.remove_data_of(&FreeformIdent::new_borrowed(namespace, name));
-            }
-            TagKey::AlbumArtist => tag.remove_data_of(&ALBUM_ARTIST_FOURCC),
-        }
+        tag.remove_data_of(&FreeformIdent::new_borrowed(&key.namespace, &key.name));
     }
 }
 
-/// Move old names to new ones in an open tag, without saving.
-///
-/// Prefer [`write_migrating`], which confirms against the saved file before
-/// removing anything. Use this only when the caller must do the single save
-/// itself; call it after writing the new tags and just before saving.
-pub fn migrate_old_names(tag: &mut Tag) -> MigrationReport {
-    let rules = MigrationRules::bundled();
-    let written = plan_writes(rules, &snapshot_of(rules, tag));
-    apply_writes(tag, &written);
-    let (removed, kept) = plan_removals(rules, &snapshot_of(rules, tag));
-    apply_removals(tag, &removed);
-    MigrationReport {
-        written,
-        removed,
-        kept,
-    }
+fn contents(tag: &Tag) -> Vec<(&DataIdent, &Data)> {
+    tag.data().collect()
 }
 
-/// The writer hook: save `tag` to `path`, moving old names as it goes.
-///
-/// 1. Writes the new names that are missing and saves (with the caller's own
-///    changes).
-/// 2. Reads the file again and works out, from what is really there, which
-///    old names are now safe to remove.
-/// 3. Removes those and saves again. A file with nothing to remove is saved
-///    only once.
-///
-/// If step 2 or 3 fails the error says so; the file then still has its old
-/// names, so nothing is lost. The caller must hold any per-file write lock.
-pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, String> {
-    let rules = MigrationRules::bundled();
-    let written = plan_writes(rules, &snapshot_of(rules, tag));
-    apply_writes(tag, &written);
-    tag.write_to_path(path)
-        .map_err(|e| format!("Failed to write M4A metadata to {}: {e}", path.display()))?;
+/// Write `tag` into the temporary copy and check it reads back exactly.
+fn write_and_read_back(tag: &Tag, temp: &Path) -> Result<Tag, StepError> {
+    tag.write_with_path(temp, &TAGS_ONLY)?;
+    let saved = Tag::read_from_path(temp)?;
+    if contents(&saved) != contents(tag) {
+        return Err(StepError::Other(
+            "the tags differ from what was written".into(),
+        ));
+    }
+    Ok(saved)
+}
 
-    let mut saved = Tag::read_from_path(path).map_err(|e| {
-        format!(
-            "Tags saved, but {} could not be read back, so old tag names were kept: {e}",
-            path.display()
-        )
+/// The writer hook: save `tag` to `path`, handling old names as it goes.
+///
+/// The file is never changed in place. A temporary copy beside it receives the
+/// caller's tags and the missing new names and is read back; the old names
+/// that are then provably safe to remove are removed from the copy, which is
+/// read back again; the media data is compared; only then does one rename swap
+/// the copy in. Any error, including too little disk space, means the file is
+/// unchanged (see [`SaveError`]). Permissions are kept; the modification time
+/// becomes now.
+///
+/// Only tags are saved, not chapter changes. The caller must hold any per-file
+/// write lock. On success `tag` is updated to match the file.
+pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, SaveError> {
+    let rules = MigrationRules::bundled();
+    // The file as found: what proves who wrote an old name.
+    let found = Tag::read_from_path(path).map_err(|e| SaveError::Write {
+        path: path.into(),
+        reason: e.to_string(),
     })?;
-    let (removed, kept) = plan_removals(rules, &snapshot_of(rules, &saved));
-    if !removed.is_empty() {
-        apply_removals(&mut saved, &removed);
-        saved.write_to_path(path).map_err(|e| {
-            format!(
-                "Tags saved, but old tag names could not be removed from {}: {e}",
-                path.display()
-            )
-        })?;
-        // Keep the caller's copy in step with the file.
-        apply_removals(tag, &removed);
-    }
+    let before = snapshot_of(rules, &found);
 
+    let mut next = tag.clone();
+    let written = plan_writes(rules, &before, &snapshot_of(rules, &next));
+    apply_writes(&mut next, &written);
+
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    replace_file(
+        path,
+        |temp| {
+            let saved = write_and_read_back(&next, temp)?;
+            // Decided from what was read back, not from what we meant to write.
+            (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &saved));
+            if !removed.is_empty() {
+                apply_removals(&mut next, &removed);
+                write_and_read_back(&next, temp)?;
+            }
+            Ok(())
+        },
+        same_media_data,
+    )?;
+
+    *tag = next;
     Ok(MigrationReport {
         written,
         removed,
@@ -489,14 +652,17 @@ pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, St
     })
 }
 
-/// Apply the rule to a file the app has **just written** by another route
-/// (for example a `lofty`-based save). Do not call it on files the app is not
-/// otherwise writing. A file with nothing to move is not rewritten.
-pub fn migrate_old_names_in_file(path: &Path) -> Result<MigrationReport, String> {
+/// Apply the rule to a file the app has **just written** by another route. Do
+/// not call it on files the app is not otherwise writing. A file with nothing
+/// to move is not rewritten.
+pub fn migrate_old_names_in_file(path: &Path) -> Result<MigrationReport, SaveError> {
     let rules = MigrationRules::bundled();
-    let mut tag = Tag::read_from_path(path)
-        .map_err(|e| format!("Failed to read M4A metadata from {}: {e}", path.display()))?;
-    let plan = plan_migration(rules, &snapshot_of(rules, &tag));
+    let mut tag = Tag::read_from_path(path).map_err(|e| SaveError::Write {
+        path: path.into(),
+        reason: e.to_string(),
+    })?;
+    let found = snapshot_of(rules, &tag);
+    let plan = plan_migration(rules, &found, &found);
     if plan.written.is_empty() && plan.removed.is_empty() {
         return Ok(plan);
     }

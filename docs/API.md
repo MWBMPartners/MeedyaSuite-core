@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 141 | Stable (two co-existing surfaces) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 170 | Stable (two co-existing surfaces) |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 652 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
+**Total: 681 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -328,9 +328,10 @@ Tag schemas, metadata read/write, and a config-driven TOML tag registry. Two par
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
-pub use migration::{migrate_old_names, migrate_old_names_in_file, plan_migration,
-                    plan_removals, plan_writes, write_migrating, KeptReason,
-                    MigrationReport, MigrationRules, TagKey, TagSnapshot, TagValues};
+pub use migration::{migrate_old_names_in_file, plan_migration, plan_removals,
+                    plan_writes, write_migrating, KeptReason, MigrationReport,
+                    MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
+pub use safe_save::SaveError;
 pub use tag_io::{read_tags, write_acoustid_tags, write_registry_tags,
                  write_replaygain_tags, write_tags, TagMap};
 pub use tag_registry::{AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias,
@@ -347,7 +348,8 @@ old name in it to its new name (`write_migrating`, or
 [`tags.md`](tags.md#moving-old-names-binding).
 
 - **`names`** — constants for the namespaces and tag names. Use them.
-- **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration` over a `TagSnapshot`) and the `mp4ameta` writer hook (`write_migrating`, `migrate_old_names`, `migrate_old_names_in_file`).
+- **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook (`write_migrating`, `migrate_old_names_in_file`).
+- **Safe saving** — the hook writes a temporary copy beside the file, reads it back and swaps it in; `SaveError` (including `NotEnoughSpace` and `ReadOnly`) always means the file is unchanged. `tag_io` writes MP4 with `mp4ameta` and saves every format the same safe way.
 
 #### Surface 1: `lofty`-backed (multi-format)
 
@@ -356,7 +358,7 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 - **`common_tags`** — `CommonTag` enum (`Title`, `Artist`, `Album`, `Lyrics`, `Bpm`, `InitialKey`, etc.) with `STANDARD_NAMESPACES` mapping each to its ID3v2 / Vorbis / MP4 ilst frame name.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
-  - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>`
+  - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>` (MP4: `mp4ameta`; empty values skipped)
   - `write_registry_tags(path, json: &Value, registry: &TagRegistry) -> Result<()>`
   - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>`
   - `write_replaygain_tags(path, result: &ReplayGainResult) -> Result<()>`
@@ -401,7 +403,8 @@ atoms      = [
 ```
 
 Names must not clash with another entry, ignoring case. To rename a tag, list
-the old name under `read_aliases` with its new name in `to`; never just delete
+the old name under `read_aliases` with its new name in `to` (and, in
+`com.apple.iTunes`, the `proof` it needs, or `never_move`); never just delete
 it. A tag the apps write that does not come from the JSON goes in a
 `[local.<id>]` entry, with a constant in `names.rs` if code uses it.
 

@@ -7,17 +7,17 @@ mod common;
 
 use common::{values, TestFile, IT, MM};
 use meedya_metadata::migration::{
-    migrate_old_names, migrate_old_names_in_file, plan_migration, plan_removals, plan_writes,
-    write_migrating, KeptReason, MigrationReport, MigrationRules, TagKey, TagSnapshot, TagValues,
+    migrate_old_names_in_file, plan_migration, plan_removals, plan_writes, write_migrating,
+    KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues,
 };
 use meedya_metadata::{codec_tags, writer, TagRegistry};
-use mp4ameta::{Data, Fourcc, FreeformIdent};
+use mp4ameta::{Data, FreeformIdent};
 
 fn it(name: &str) -> TagKey {
-    TagKey::freeform(IT, name)
+    TagKey::new(IT, name)
 }
 fn mm(name: &str) -> TagKey {
-    TagKey::freeform(MM, name)
+    TagKey::new(MM, name)
 }
 fn text(values: &[&str]) -> TagValues {
     TagValues::Text(values.iter().map(|s| s.to_string()).collect())
@@ -25,11 +25,17 @@ fn text(values: &[&str]) -> TagValues {
 fn snap(entries: &[(TagKey, &[&str])]) -> TagSnapshot {
     entries.iter().map(|(k, v)| (k.clone(), text(v))).collect()
 }
+/// A dry run on a file saved with no changes of the app's own.
 fn plan(entries: &[(TagKey, &[&str])]) -> MigrationReport {
-    plan_migration(MigrationRules::bundled(), &snap(entries))
+    let s = snap(entries);
+    plan_migration(MigrationRules::bundled(), &s, &s)
 }
-fn strings(values: &[&str]) -> Vec<String> {
-    values.iter().map(|s| s.to_string()).collect()
+fn created(key: TagKey, values: &[&str]) -> PlannedWrite {
+    PlannedWrite {
+        key,
+        values: values.iter().map(|s| s.to_string()).collect(),
+        append: false,
+    }
 }
 
 // ------------------------------------------------------------
@@ -39,7 +45,7 @@ fn strings(values: &[&str]) -> Vec<String> {
 #[test]
 fn absent_new_name_is_written_then_old_removed() {
     let r = plan(&[(mm("RecordLabel"), &["Warp"])]);
-    assert_eq!(r.written, [(mm("AppleRecordLabel"), strings(&["Warp"]))]);
+    assert_eq!(r.written, [created(mm("AppleRecordLabel"), &["Warp"])]);
     assert_eq!(r.removed, [mm("RecordLabel")]);
     assert!(r.kept.is_empty());
 }
@@ -48,24 +54,75 @@ fn absent_new_name_is_written_then_old_removed() {
 fn removal_waits_for_the_new_value_to_be_really_there() {
     // Confirmation: before the write, nothing may be removed.
     let before = snap(&[(mm("RecordLabel"), &["Warp"])]);
-    let (removed, kept) = plan_removals(MigrationRules::bundled(), &before);
+    let (removed, kept) = plan_removals(MigrationRules::bundled(), &before, &before);
     assert!(removed.is_empty());
     assert_eq!(kept, [(mm("RecordLabel"), KeptReason::NewNameMissing)]);
 }
 
 #[test]
 fn same_value_already_there_just_removes_the_old() {
-    let r = plan(&[(it("Label"), &["Warp"]), (it("LABEL"), &["Warp"])]);
+    let r = plan(&[
+        (it("Label"), &["Warp"]),
+        (it("LABEL"), &["Warp"]),
+        (mm("RecordLabel"), &["Warp"]),
+        (mm("AppleRecordLabel"), &["Warp"]),
+    ]);
     assert!(r.written.is_empty());
-    assert_eq!(r.removed, [it("Label")]);
+    assert_eq!(r.removed, [mm("RecordLabel"), it("Label")]);
 }
 
 #[test]
 fn a_different_new_value_keeps_the_old_name() {
-    let r = plan(&[(it("Label"), &["Warp"]), (it("LABEL"), &["Ninja Tune"])]);
-    assert!(r.written.is_empty(), "never overwrites");
-    assert!(r.removed.is_empty());
+    let r = plan(&[
+        (it("Label"), &["Warp"]),
+        (mm("RecordLabel"), &["Warp"]),
+        (it("LABEL"), &["Ninja Tune"]),
+    ]);
+    assert_eq!(r.written, [created(mm("AppleRecordLabel"), &["Warp"])]);
+    assert_eq!(r.removed, [mm("RecordLabel")]);
     assert_eq!(r.kept, [(it("Label"), KeptReason::NewHoldsDifferentValue)]);
+}
+
+#[test]
+fn an_itunes_name_needs_the_same_value_in_our_namespace() {
+    for witness in [None, Some("Other"), Some("warp")] {
+        let mut entries: Vec<(TagKey, Vec<&str>)> = vec![(it("Label"), vec!["Warp"])];
+        entries.extend(witness.map(|w| (mm("RecordLabel"), vec![w])));
+        let entries: Vec<(TagKey, &[&str])> = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_slice()))
+            .collect();
+        let r = plan(&entries);
+        assert!(!r.removed.contains(&it("Label")), "{witness:?}");
+        assert!(!r.written.iter().any(|w| w.key == it("LABEL")));
+        assert!(r.kept.contains(&(it("Label"), KeptReason::NoProof)));
+    }
+}
+
+#[test]
+fn proof_comes_from_the_file_as_found_not_from_this_save() {
+    let rules = MigrationRules::bundled();
+    let found = snap(&[(it("Barcode"), &["1"])]);
+    let saving = snap(&[(it("Barcode"), &["1"]), (mm("AppleUPC"), &["1"])]);
+    let r = plan_migration(rules, &found, &saving);
+    assert!(r.written.is_empty() && r.removed.is_empty());
+}
+
+#[test]
+fn recognised_only_names_never_move() {
+    let names = [
+        it("AlbumArtistSort"),
+        it("EditorialNotes"),
+        mm("EditorialNotes"),
+        it("REPLAYGAIN_TRACK_GAIN"),
+        it("REPLAYGAIN_REFERENCE_LOUDNESS"),
+    ];
+    for old in names {
+        let r = plan(&[(old.clone(), &["x"]), (mm("AlbumArtistName"), &["x"])]);
+        assert!(!r.removed.contains(&old));
+        assert!(r.kept.contains(&(old, KeptReason::NeverMoved)));
+        assert!(!r.written.iter().any(|w| w.key.name.contains("Editorial")));
+    }
 }
 
 #[test]
@@ -79,20 +136,24 @@ fn comparison_is_exact_including_case() {
 
 #[test]
 fn one_old_name_to_two_new_names() {
-    let r = plan(&[(it("CatalogID"), &["42"])]);
+    let r = plan(&[(mm("MotionArtworkSquareURL"), &["u"])]);
     assert_eq!(
         r.written,
         [
-            (it("StoreID/AppleMusic"), strings(&["42"])),
-            (it("iTunesCatalogID"), strings(&["42"])),
+            created(mm("MotionArtURL"), &["u"]),
+            created(it("MotionArtURL"), &["u"]),
         ]
     );
-    assert_eq!(r.removed, [it("CatalogID")]);
+    assert_eq!(r.removed, [mm("MotionArtworkSquareURL")]);
 
     // One of the two disagrees: the other is filled, the old name stays.
-    let r = plan(&[(it("TrackCount"), &["12"]), (it("TOTALTRACKS"), &["13"])]);
-    assert_eq!(r.written, [(it("AlbumTrackCount"), strings(&["12"]))]);
-    assert!(r.removed.is_empty());
+    let r = plan(&[
+        (it("TrackCount"), &["12"]),
+        (mm("TrackCount"), &["12"]),
+        (it("TOTALTRACKS"), &["13"]),
+    ]);
+    assert!(r.written.contains(&created(it("AlbumTrackCount"), &["12"])));
+    assert_eq!(r.removed, [mm("TrackCount")]);
     assert_eq!(
         r.kept,
         [(it("TrackCount"), KeptReason::NewHoldsDifferentValue)]
@@ -104,63 +165,107 @@ fn several_old_names_to_one_new_name_when_they_agree() {
     let r = plan(&[
         (it("ArtistName"), &["A & B"]),
         (mm("AlbumArtistName"), &["A & B"]),
-        (it("AlbumArtistSort"), &["A & B"]),
     ]);
-    assert_eq!(
-        r.written,
-        [
-            (mm("AppleAlbumArtistName"), strings(&["A & B"])),
-            (TagKey::AlbumArtist, strings(&["A & B"])),
-        ]
-    );
-    assert_eq!(r.removed.len(), 3);
+    assert_eq!(r.written, [created(mm("AppleAlbumArtistName"), &["A & B"])]);
+    assert_eq!(r.removed, [mm("AlbumArtistName"), it("ArtistName")]);
 }
 
 #[test]
 fn several_old_names_that_disagree_write_nothing() {
-    let r = plan(&[(it("ArtistName"), &["A"]), (mm("AlbumArtistName"), &["B"])]);
-    assert!(r.written.is_empty());
-    assert!(r.removed.is_empty());
+    let r = plan(&[
+        (mm("AppleSongID"), &["1"]),
+        (mm("RecordLabel"), &["A"]),
+        (it("Label"), &["A"]),
+        (it("ArtistName"), &["B"]),
+        (mm("AlbumArtistName"), &["C"]),
+    ]);
+    // The unproven ArtistName proposes nothing, so AlbumArtistName moves.
+    assert!(r
+        .written
+        .contains(&created(mm("AppleAlbumArtistName"), &["C"])));
+    assert!(r.kept.contains(&(it("ArtistName"), KeptReason::NoProof)));
+
+    let rules = TagRegistry::from_toml(
+        r#"
+[track.x]
+json_path = "x"
+value_type = "string"
+atoms = [{ namespace = "meedya", name = "New" }]
+read_aliases = [
+    { namespace = "meedya", name = "A", to = [{ namespace = "meedya", name = "New" }] },
+    { namespace = "meedya", name = "B", to = [{ namespace = "meedya", name = "New" }] },
+]
+"#,
+    )
+    .unwrap();
+    let s = snap(&[(mm("A"), &["1"]), (mm("B"), &["2"])]);
+    let r = plan_migration(&MigrationRules::from_registry(&rules), &s, &s);
+    assert!(r.written.is_empty() && r.removed.is_empty());
     assert_eq!(r.kept.len(), 2);
 }
 
 #[test]
 fn several_old_names_with_the_new_one_present_remove_only_the_matches() {
     let r = plan(&[
-        (it("ArtistName"), &["A & B"]),
+        (it("ArtistName"), &["A"]),
         (mm("AlbumArtistName"), &["A"]),
         (mm("AppleAlbumArtistName"), &["A & B"]),
-        (TagKey::AlbumArtist, &["A & B"]),
     ]);
-    assert_eq!(r.removed, [it("ArtistName")]);
-    assert_eq!(
-        r.kept,
-        [(mm("AlbumArtistName"), KeptReason::NewHoldsDifferentValue)]
-    );
+    assert!(r.written.is_empty() && r.removed.is_empty());
+    assert_eq!(r.kept.len(), 2);
 }
 
 #[test]
-fn a_shorter_standard_album_artist_is_not_replaced() {
-    // The download engine writes only the first artist to aART.
+fn a_retired_song_id_is_kept_as_a_former_id_when_it_differs() {
+    let r = plan(&[(mm("AppleSongID"), &["1"])]);
+    assert_eq!(r.written, [created(mm("AppleMusicSongId"), &["1"])]);
+    assert_eq!(r.removed, [mm("AppleSongID")]);
+
     let r = plan(&[
-        (it("AlbumArtistSort"), &["A & B"]),
-        (TagKey::AlbumArtist, &["A"]),
+        (mm("AppleSongID"), &["1"]),
+        (mm("AppleMusicSongId"), &["2"]),
     ]);
     assert_eq!(
         r.written,
-        [(mm("AppleAlbumArtistName"), strings(&["A & B"]))]
+        [PlannedWrite {
+            append: true,
+            ..created(mm("AppleMusicFormerSongIds"), &["1"])
+        }]
     );
-    assert!(r.removed.is_empty());
+    assert_eq!(r.removed, [mm("AppleSongID")]);
+
+    // Several retired IDs and no current one: which is current is unknown.
+    let r = plan(&[(mm("AppleSongID"), &["1", "2"])]);
+    assert!(r.written.is_empty() && r.removed.is_empty());
+
+    // A former list that cannot be read: nothing is touched.
+    let mut s = snap(&[
+        (mm("AppleSongID"), &["1"]),
+        (mm("AppleMusicSongId"), &["2"]),
+    ]);
+    s.insert(mm("AppleMusicFormerSongIds"), TagValues::Other);
+    let r = plan_migration(MigrationRules::bundled(), &s, &s);
+    assert!(r.written.is_empty() && r.removed.is_empty());
+}
+
+#[test]
+fn empty_values_are_never_written_or_removed() {
+    for entries in [
+        &[(mm("RecordLabel"), &[""][..])][..],
+        &[(mm("AudioTraits"), &["a", ""][..])][..],
+        &[
+            (mm("AppleSongID"), &[""][..]),
+            (mm("AppleMusicSongId"), &["2"][..]),
+        ][..],
+    ] {
+        let r = plan(entries);
+        assert!(r.written.is_empty() && r.removed.is_empty(), "{r:?}");
+    }
 }
 
 #[test]
 fn ambiguous_old_names_are_never_copied() {
-    for old in [
-        it("ArtistID"),
-        mm("AppleArtistID"),
-        it("IsAppleDigitalMaster"),
-        mm("IsAppleDigitalMaster"),
-    ] {
+    for old in [mm("AppleArtistID"), mm("IsAppleDigitalMaster")] {
         let r = plan(&[(old.clone(), &["true"])]);
         assert!(r.written.is_empty(), "{old}");
         assert!(r.removed.is_empty(), "{old}");
@@ -171,22 +276,32 @@ fn ambiguous_old_names_are_never_copied() {
 #[test]
 fn ambiguous_old_name_goes_only_when_every_candidate_holds_it() {
     let old = it("ArtistID");
-    let one = plan(&[(old.clone(), &["7"]), (it("AlbumArtistID"), &["7"])]);
+    let ours = mm("AppleArtistID");
+    let one = plan(&[
+        (old.clone(), &["7"]),
+        (ours.clone(), &["7"]),
+        (it("AlbumArtistID"), &["7"]),
+    ]);
     assert!(one.removed.is_empty(), "the other meaning is not recorded");
 
     let differ = plan(&[
         (old.clone(), &["7"]),
+        (ours.clone(), &["7"]),
         (it("AlbumArtistID"), &["7"]),
         (it("iTunesArtistID"), &["8"]),
     ]);
     assert!(differ.removed.is_empty());
 
-    let both = plan(&[
-        (old.clone(), &["7"]),
-        (it("AlbumArtistID"), &["7"]),
-        (it("iTunesArtistID"), &["7"]),
-    ]);
-    assert_eq!(both.removed, [old]);
+    let both = [
+        (old.clone(), &["7"][..]),
+        (it("AlbumArtistID"), &["7"][..]),
+        (it("iTunesArtistID"), &["7"][..]),
+    ];
+    let unproven = plan(&both);
+    assert!(unproven.removed.is_empty());
+    let mut proven = both.to_vec();
+    proven.push((ours, &["7"]));
+    assert_eq!(plan(&proven).removed, [old]);
 }
 
 #[test]
@@ -209,7 +324,7 @@ fn old_dates_move_in_utc() {
     let r = plan(&[(mm("AppleLastModifiedDate"), &["2024-03-01T10:00:00+01:00"])]);
     assert_eq!(
         r.written,
-        [(mm("LastModified"), strings(&["2024-03-01T09:00:00Z"]))]
+        [created(mm("LastModified"), &["2024-03-01T09:00:00Z"])]
     );
     assert_eq!(r.removed, [mm("AppleLastModifiedDate")]);
 
@@ -237,7 +352,7 @@ fn lists_keep_all_values_and_must_match_exactly() {
     let r = plan(&[(mm("RecordLabel"), &["A", "B", "A"])]);
     assert_eq!(
         r.written,
-        [(mm("AppleRecordLabel"), strings(&["A", "B", "A"]))]
+        [created(mm("AppleRecordLabel"), &["A", "B", "A"])]
     );
 
     for partial in [&["A"][..], &["B", "A"][..], &["A", "B", "C"][..]] {
@@ -255,19 +370,9 @@ fn non_text_data_is_left_alone() {
     s.insert(mm("RecordLabel"), TagValues::Other);
     s.insert(mm("Composer"), text(&["x"]));
     s.insert(mm("AppleComposerName"), TagValues::Other);
-    let r = plan_migration(MigrationRules::bundled(), &s);
+    let r = plan_migration(MigrationRules::bundled(), &s, &s);
     assert!(r.written.is_empty() && r.removed.is_empty());
     assert_eq!(r.kept.len(), 2);
-}
-
-#[test]
-fn upper_case_replaygain_moves_to_lower_case() {
-    let r = plan(&[(it("REPLAYGAIN_TRACK_GAIN"), &["-4.00 dB"])]);
-    assert_eq!(
-        r.written,
-        [(it("replaygain_track_gain"), strings(&["-4.00 dB"]))]
-    );
-    assert_eq!(r.removed, [it("REPLAYGAIN_TRACK_GAIN")]);
 }
 
 #[test]
@@ -275,12 +380,12 @@ fn live_and_unknown_names_are_never_removed() {
     let s = snap(&[
         (it("Genre"), &["Pop"]),
         (it("ReleaseDate"), &["2024-01-01"]),
-        (it("Barcode"), &["1"]),
+        (it("BARCODE"), &["1"]),
         (it("SomeoneElses"), &["x"]),
         (mm("AppleMusicUrl"), &["https://x"]),
     ]);
     assert_eq!(
-        plan_migration(MigrationRules::bundled(), &s),
+        plan_migration(MigrationRules::bundled(), &s, &s),
         MigrationReport::default()
     );
 }
@@ -289,17 +394,19 @@ fn live_and_unknown_names_are_never_removed() {
 fn planning_twice_changes_nothing_more() {
     let mut s = snap(&[
         (mm("RecordLabel"), &["Warp"]),
-        (it("CatalogID"), &["42"]),
+        (mm("AppleSongID"), &["42"]),
+        (mm("AppleMusicSongId"), &["43"]),
         (mm("AppleLastModified"), &["[]"]),
     ]);
     let rules = MigrationRules::bundled();
-    for (k, v) in plan_writes(rules, &s) {
-        s.insert(k, TagValues::Text(v));
+    let found = s.clone();
+    for w in plan_writes(rules, &found, &s) {
+        s.insert(w.key, TagValues::Text(w.values));
     }
-    for k in plan_removals(rules, &s).0 {
+    for k in plan_removals(rules, &found, &s).0 {
         s.remove(&k);
     }
-    assert_eq!(plan_migration(rules, &s), MigrationReport::default());
+    assert_eq!(plan_migration(rules, &s, &s), MigrationReport::default());
 }
 
 #[test]
@@ -318,6 +425,10 @@ fn an_alias_needs_a_target_or_a_reason_to_drop() {
         r#"read_aliases = [{ namespace = "meedya", name = "Old" }]"#,
         r#"read_aliases = [{ namespace = "meedya", name = "Old", known_wrong = "other" }]"#,
         r#"read_aliases = [{ namespace = "meedya", name = "Old", known_wrong = "json_list", to = [{ namespace = "meedya", name = "N" }] }]"#,
+        r#"read_aliases = [{ namespace = "meedya", name = "Old", never_move = true, to = [{ namespace = "meedya", name = "N" }] }]"#,
+        r#"read_aliases = [{ namespace = "itunes", name = "Old", to = [{ namespace = "itunes", name = "N" }] }]"#,
+        r#"read_aliases = [{ namespace = "meedya", name = "Old", to = [{ namespace = "standard", name = "aART" }] }]"#,
+        r#"read_aliases = [{ namespace = "itunes", name = "Old", to = [{ namespace = "itunes", name = "N" }], proof = [{ namespace = "itunes", name = "P" }] }]"#,
     ] {
         assert!(TagRegistry::from_toml(&format!("{base}{alias}\n")).is_err());
     }
@@ -362,8 +473,9 @@ fn file_old_names_move_and_other_tags_survive() {
 fn file_with_nothing_to_move_is_not_rewritten() {
     for tags in [
         &[(IT, "LABEL", "Warp")][..],
-        // an old name that must be kept
+        // old names that must be kept
         &[(IT, "Label", "A"), (IT, "LABEL", "B")][..],
+        &[(MM, "RecordLabel", "A"), (MM, "AppleRecordLabel", "B")][..],
     ] {
         let f = TestFile::new(tags);
         let before = f.bytes();
@@ -400,25 +512,21 @@ fn writer_hook_saves_the_apps_tags_and_migrates() {
 }
 
 #[test]
-fn in_memory_hook_does_not_save() {
-    let f = TestFile::new(&[(MM, "RecordLabel", "Warp")]);
-    let before = f.bytes();
-    let mut tag = f.tag();
-    let r = migrate_old_names(&mut tag);
-    assert_eq!(r.removed, [mm("RecordLabel")]);
-    assert_eq!(values(&tag, MM, "AppleRecordLabel"), ["Warp"]);
-    assert_eq!(f.bytes(), before);
-}
-
-#[test]
-fn album_artist_old_name_fills_the_standard_atom() {
-    let f = TestFile::new(&[(IT, "AlbumArtistSort", "A & B")]);
-    migrate_old_names_in_file(&f.path).unwrap();
-    let tag = f.tag();
-    assert_eq!(tag.album_artist(), Some("A & B"));
-    assert_eq!(tag.strings_of(&Fourcc(*b"aART")).count(), 1);
-    assert_eq!(f.values(MM, "AppleAlbumArtistName"), ["A & B"]);
-    assert!(f.values(IT, "AlbumArtistSort").is_empty());
+fn a_failed_save_changes_nothing_and_leaves_no_copy() {
+    // Not an MP4 file at all.
+    let f = TestFile::new(&[]);
+    std::fs::write(&f.path, b"not audio").unwrap();
+    let mut tag = TestFile::new(&[(MM, "RecordLabel", "Warp")]).tag();
+    let error = write_migrating(&mut tag, &f.path).unwrap_err();
+    assert!(error.to_string().contains("left unchanged"));
+    assert_eq!(f.bytes(), b"not audio");
+    let folder = f.path.parent().unwrap();
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!(
+        values(&tag, MM, "RecordLabel"),
+        ["Warp"],
+        "caller's tag unchanged"
+    );
 }
 
 #[test]
@@ -475,6 +583,7 @@ fn a_released_meedyadl_file_ends_up_on_the_new_names() {
         (IT, "ArtistID", "7"),
         (MM, "AppleArtistID", "7"),
         (IT, "ArtistName", "A"),
+        (MM, "AlbumArtistName", "A"),
         (IT, "Genre", "Pop, Music"),
         (MM, "AlbumGenre", "Pop"),
         (IT, "CatalogID", "42"),
@@ -510,6 +619,7 @@ fn a_released_meedyadl_file_ends_up_on_the_new_names() {
         (IT, "ArtistID"),
         (MM, "AppleArtistID"),
         (IT, "ArtistName"),
+        (MM, "AlbumArtistName"),
         (MM, "AlbumGenre"),
         (IT, "CatalogID"),
         (MM, "AppleSongID"),

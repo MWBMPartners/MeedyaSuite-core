@@ -35,6 +35,7 @@ pub mod migration;
 pub mod names;
 pub mod playback_bounds;
 pub mod registry;
+mod safe_save;
 pub mod tag_io;
 pub mod tag_registry;
 pub mod template;
@@ -44,9 +45,10 @@ pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
 pub use migration::{
-    migrate_old_names, migrate_old_names_in_file, plan_migration, plan_removals, plan_writes,
-    write_migrating, KeptReason, MigrationReport, MigrationRules, TagKey, TagSnapshot, TagValues,
+    migrate_old_names_in_file, plan_migration, plan_removals, plan_writes, write_migrating,
+    KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues,
 };
+pub use safe_save::SaveError;
 pub use tag_io::{
     read_tags, write_acoustid_tags, write_registry_tags, write_replaygain_tags, write_tags, TagMap,
 };

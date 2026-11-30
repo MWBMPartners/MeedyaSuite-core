@@ -68,13 +68,13 @@ pub struct TagDefinition {
 
 impl TagDefinition {
     /// The string this entry takes from `json`: `json_path` first, then each
-    /// of `fallback_paths`. An entry with fallbacks also skips empty strings.
+    /// of `fallback_paths`. An empty string counts as no value.
     pub fn value_from(&self, json: &serde_json::Value) -> Option<String> {
         std::iter::once(&self.json_path)
             .chain(&self.fallback_paths)
             .filter_map(|path| extract_json_value(json, path))
             .filter_map(|value| value_to_string(&value, &self.value_type))
-            .find(|s| self.fallback_paths.is_empty() || !s.is_empty())
+            .find(|s| !s.is_empty())
     }
 }
 
@@ -190,14 +190,14 @@ mod tests {
     }
 
     #[test]
-    fn album_upc_has_four_atoms() {
+    fn album_upc_has_three_atoms() {
         let registry = load_tag_registry();
         let upc = registry
             .album_tags
             .iter()
             .find(|t| t.id == "upc")
             .expect("upc tag should exist");
-        assert_eq!(upc.atoms.len(), 4);
+        assert_eq!(upc.atoms.len(), 3);
         assert!(upc.atoms.iter().any(|a| a.name == "BARCODE"));
         assert_eq!(upc.value_type, TagValueType::String);
     }

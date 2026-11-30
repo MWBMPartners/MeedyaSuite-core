@@ -83,27 +83,39 @@ pub struct TagDefinition {
 
 impl TagDefinition {
     /// The string this entry takes from `json`: `json_path` first, then each
-    /// of `fallback_paths`. An entry with fallbacks also skips empty strings.
+    /// of `fallback_paths`. An empty string counts as no value.
     pub fn value_from(&self, json: &serde_json::Value) -> Option<String> {
         std::iter::once(&self.json_path)
             .chain(&self.fallback_paths)
             .filter_map(|path| crate::json_path::extract_json_value(json, path))
             .filter_map(|value| crate::json_path::value_to_string(&value, &self.value_type))
-            .find(|s| self.fallback_paths.is_empty() || !s.is_empty())
+            .find(|s| !s.is_empty())
     }
 }
 
 /// An old tag name and what replaced it. See [`crate::migration`].
+///
+/// Exactly one of `to`, `known_wrong` and `never_move` is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadAlias {
     /// Full namespace of the old name.
     pub namespace: String,
     /// The old name (case matters).
     pub name: String,
-    /// The name(s) that replaced it. Empty only when `known_wrong` is set.
+    /// The name(s) that replaced it.
     pub to: Vec<AtomTarget>,
     /// Set when the old value is known to be wrong and is not carried over.
     pub known_wrong: Option<KnownWrong>,
+    /// Recognised when reading, but never moved or removed.
+    pub never_move: bool,
+    /// `MeedyaMeta` names, one of which must already hold the same value to
+    /// show that a MeedyaSuite app wrote this name. Required for every
+    /// `com.apple.iTunes` old name that moves: other programs use that
+    /// namespace too.
+    pub proof: Vec<AtomTarget>,
+    /// A list name: when the new name already holds a different ID, the old
+    /// ID is added to this list instead.
+    pub former_ids: Option<AtomTarget>,
     /// Documentation only.
     pub note: Option<String>,
 }
@@ -241,6 +253,11 @@ struct RawAlias {
     #[serde(default)]
     to: Vec<RawAtom>,
     known_wrong: Option<String>,
+    #[serde(default)]
+    never_move: bool,
+    #[serde(default)]
+    proof: Vec<RawAtom>,
+    former_ids: Option<RawAtom>,
     note: Option<String>,
 }
 
@@ -501,31 +518,43 @@ fn convert_aliases(
                 Some(other) => return Err(invalid(id, format!("unknown known_wrong '{other}'"))),
             };
             let to = convert_atoms(alias.to, namespaces);
-            // Exactly one of the two: a name to move to, or a reason to drop.
-            if to.is_empty() == known_wrong.is_none() {
-                return Err(invalid(
-                    id,
-                    format!("alias '{}' needs either `to` or `known_wrong`", alias.name),
-                ));
-            }
-            if let Some(bad) = to
-                .iter()
-                .find(|t| t.namespace == STANDARD_NAMESPACE && t.name != ALBUM_ARTIST_ATOM)
-            {
-                return Err(invalid(
-                    id,
-                    format!("an alias cannot move to standard atom '{}'", bad.name),
-                ));
-            }
+            let proof = convert_atoms(alias.proof, namespaces);
+            let former_ids = alias.former_ids.map(|a| convert_atom(a, namespaces));
             let namespace = namespaces
                 .get(&alias.namespace)
                 .cloned()
                 .unwrap_or(alias.namespace);
+            let bad = |reason: &str| Err(invalid(id, format!("alias '{}' {reason}", alias.name)));
+
+            let actions = [!to.is_empty(), known_wrong.is_some(), alias.never_move];
+            if actions.iter().filter(|set| **set).count() != 1 {
+                return bad("needs exactly one of `to`, `known_wrong` and `never_move`");
+            }
+            if to
+                .iter()
+                .chain(&former_ids)
+                .any(|t| t.namespace == STANDARD_NAMESPACE)
+            {
+                // A migration never creates a standard atom.
+                return bad("cannot move to a standard atom");
+            }
+            if proof.iter().any(|p| p.namespace != MEEDYA_NAMESPACE) {
+                return bad("can only take proof from MeedyaMeta");
+            }
+            if namespace == ITUNES_NAMESPACE && !alias.never_move && proof.is_empty() {
+                return bad("is in com.apple.iTunes, so it needs `proof` or `never_move`");
+            }
+            if former_ids.is_some() && to.len() != 1 {
+                return bad("with `former_ids` needs exactly one name in `to`");
+            }
             Ok(ReadAlias {
                 namespace,
                 name: alias.name,
                 to,
                 known_wrong,
+                never_move: alias.never_move,
+                proof,
+                former_ids,
                 note: alias.note,
             })
         })

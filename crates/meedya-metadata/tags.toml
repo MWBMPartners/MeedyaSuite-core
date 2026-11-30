@@ -59,11 +59,19 @@
 #                     writes it itself. Default `true`.
 #   writes_standard — Also set this standard atom (only "aART" is supported).
 #   read_aliases    — Old names. Readers accept them. Nothing writes them.
-#                     When an app writes a file anyway they are moved to the
-#                     new names (see src/migration.rs and docs/tags.md).
+#                     When an app writes a file anyway they are handled as
+#                     docs/tags.md says (src/migration.rs). Each has exactly
+#                     one of:
 #                       to          — the new name(s)
 #                       known_wrong — "json_list": the old value is known to be
 #                                     wrong; it is removed, not carried over
+#                       never_move  — true: recognised, never moved or removed
+#                     and may have:
+#                       proof       — MeedyaMeta names, one of which must hold
+#                                     the same value. Required for every
+#                                     com.apple.iTunes name that moves.
+#                       former_ids  — list that takes an old ID which differs
+#                                     from the current one
 #                     An old name listed by more than one entry is ambiguous:
 #                     it is never copied, only removed once every name it
 #                     could have meant holds its value.
@@ -111,7 +119,7 @@ atoms = [
     { namespace = "meedya", name = "AppleMusicAlbumArtistId" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "AlbumArtistID" }], note = "written from both the album and the track entry" },
+    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "AlbumArtistID" }], note = "written from both the album and the track entry", proof = [{ namespace = "meedya", name = "AppleArtistID" }] },
     { namespace = "meedya", name = "AppleArtistID", to = [{ namespace = "meedya", name = "AppleMusicAlbumArtistId" }], note = "written from both the album and the track entry" },
 ]
 
@@ -124,9 +132,9 @@ atoms = [
 writes_standard = "aART"
 standard = ["aART"]
 read_aliases = [
-    { namespace = "itunes", name = "AlbumArtistSort", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }], note = "held the display name, not a sort name" },
-    { namespace = "itunes", name = "ArtistName", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }] },
-    { namespace = "meedya", name = "AlbumArtistName", to = [{ namespace = "standard", name = "aART" }, { namespace = "meedya", name = "AppleAlbumArtistName" }] },
+    { namespace = "itunes", name = "AlbumArtistSort", never_move = true, note = "held the display name, not a sort name; nothing in MeedyaMeta from that time records it, so nothing proves who wrote it" },
+    { namespace = "itunes", name = "ArtistName", to = [{ namespace = "meedya", name = "AppleAlbumArtistName" }], proof = [{ namespace = "meedya", name = "AlbumArtistName" }] },
+    { namespace = "meedya", name = "AlbumArtistName", to = [{ namespace = "meedya", name = "AppleAlbumArtistName" }] },
 ]
 
 [album.genre]
@@ -146,11 +154,13 @@ json_path = "attributes.upc"
 value_type = "string"
 atoms = [
     { namespace = "itunes", name = "UPC" },
-    { namespace = "itunes", name = "Barcode" },
     { namespace = "itunes", name = "BARCODE" },
     { namespace = "meedya", name = "AppleUPC" },
 ]
 description = "BARCODE is the spelling MusicBrainz Picard and beets read."
+read_aliases = [
+    { namespace = "itunes", name = "Barcode", to = [{ namespace = "itunes", name = "BARCODE" }], proof = [{ namespace = "meedya", name = "AppleUPC" }] },
+]
 
 # Industry standard: "LABEL" (recognised by MusicBrainz Picard, Mp3tag, foobar2000, beets)
 [album.record_label]
@@ -161,7 +171,7 @@ atoms = [
     { namespace = "meedya", name = "AppleRecordLabel" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "Label", to = [{ namespace = "itunes", name = "LABEL" }] },
+    { namespace = "itunes", name = "Label", to = [{ namespace = "itunes", name = "LABEL" }], proof = [{ namespace = "meedya", name = "RecordLabel" }] },
     { namespace = "meedya", name = "RecordLabel", to = [{ namespace = "meedya", name = "AppleRecordLabel" }] },
 ]
 
@@ -175,7 +185,7 @@ atoms = [
 ]
 standard = ["cprt"]
 read_aliases = [
-    { namespace = "itunes", name = "Copyright", to = [{ namespace = "itunes", name = "COPYRIGHT" }] },
+    { namespace = "itunes", name = "Copyright", to = [{ namespace = "itunes", name = "COPYRIGHT" }], proof = [{ namespace = "meedya", name = "Copyright" }] },
     { namespace = "meedya", name = "Copyright", to = [{ namespace = "meedya", name = "AppleCopyright" }] },
 ]
 
@@ -202,7 +212,7 @@ atoms = [
 ]
 standard = ["cpil"]
 read_aliases = [
-    { namespace = "itunes", name = "IsCompilation", to = [{ namespace = "itunes", name = "COMPILATION" }] },
+    { namespace = "itunes", name = "IsCompilation", to = [{ namespace = "itunes", name = "COMPILATION" }], proof = [{ namespace = "meedya", name = "IsCompilation" }] },
     { namespace = "meedya", name = "IsCompilation", to = [{ namespace = "meedya", name = "AppleIsCompilation" }] },
 ]
 
@@ -214,7 +224,7 @@ atoms = [
     { namespace = "meedya", name = "AppleIsSingle" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "IsSingle", to = [{ namespace = "itunes", name = "AlbumIsSingle" }] },
+    { namespace = "itunes", name = "IsSingle", to = [{ namespace = "itunes", name = "AlbumIsSingle" }], proof = [{ namespace = "meedya", name = "IsSingle" }] },
     { namespace = "meedya", name = "IsSingle", to = [{ namespace = "meedya", name = "AppleIsSingle" }] },
 ]
 
@@ -228,7 +238,7 @@ atoms = [
     { namespace = "meedya", name = "AppleIsComplete" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "IsComplete", to = [{ namespace = "itunes", name = "AlbumIsComplete" }] },
+    { namespace = "itunes", name = "IsComplete", to = [{ namespace = "itunes", name = "AlbumIsComplete" }], proof = [{ namespace = "meedya", name = "IsComplete" }] },
     { namespace = "meedya", name = "IsComplete", to = [{ namespace = "meedya", name = "AppleIsComplete" }] },
 ]
 
@@ -240,7 +250,7 @@ atoms = [
     { namespace = "meedya", name = "AppleMasteredForItunes" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AlbumMasteredForItunes" }], note = "written from both the album and the track entry" },
+    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AlbumMasteredForItunes" }], note = "written from both the album and the track entry", proof = [{ namespace = "meedya", name = "IsAppleDigitalMaster" }] },
     { namespace = "meedya", name = "IsAppleDigitalMaster", to = [{ namespace = "meedya", name = "AppleMasteredForItunes" }], note = "written from both the album and the track entry" },
 ]
 
@@ -256,7 +266,7 @@ atoms = [
 ]
 standard = ["trkn"]
 read_aliases = [
-    { namespace = "itunes", name = "TrackCount", to = [{ namespace = "itunes", name = "AlbumTrackCount" }, { namespace = "itunes", name = "TOTALTRACKS" }] },
+    { namespace = "itunes", name = "TrackCount", to = [{ namespace = "itunes", name = "AlbumTrackCount" }, { namespace = "itunes", name = "TOTALTRACKS" }], proof = [{ namespace = "meedya", name = "TrackCount" }] },
     { namespace = "meedya", name = "TrackCount", to = [{ namespace = "meedya", name = "AppleTrackCount" }] },
 ]
 
@@ -268,8 +278,8 @@ atoms = [
     { namespace = "meedya", name = "AppleEditorialNote" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "EditorialNotes", to = [{ namespace = "itunes", name = "AlbumEditorialNote" }] },
-    { namespace = "meedya", name = "EditorialNotes", to = [{ namespace = "meedya", name = "AppleEditorialNote" }] },
+    { namespace = "itunes", name = "EditorialNotes", never_move = true, note = "the long write-up; the new names are for the short one" },
+    { namespace = "meedya", name = "EditorialNotes", never_move = true, note = "the long write-up; the new names are for the short one" },
 ]
 
 # Animated artwork HLS M3U8 URLs (album-scope, same on all tracks)
@@ -382,7 +392,7 @@ atoms = [
 ]
 standard = ["atID"]
 read_aliases = [
-    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "iTunesArtistID" }], note = "written from both the album and the track entry" },
+    { namespace = "itunes", name = "ArtistID", to = [{ namespace = "itunes", name = "iTunesArtistID" }], note = "written from both the album and the track entry", proof = [{ namespace = "meedya", name = "AppleArtistID" }] },
     { namespace = "meedya", name = "AppleArtistID", to = [{ namespace = "meedya", name = "AppleMusicArtistId" }], note = "written from both the album and the track entry" },
 ]
 
@@ -396,7 +406,7 @@ atoms = [
 ]
 standard = ["cnID"]
 read_aliases = [
-    { namespace = "itunes", name = "CatalogID", to = [{ namespace = "itunes", name = "iTunesCatalogID" }, { namespace = "itunes", name = "StoreID/AppleMusic" }] },
+    { namespace = "itunes", name = "CatalogID", to = [{ namespace = "itunes", name = "iTunesCatalogID" }, { namespace = "itunes", name = "StoreID/AppleMusic" }], proof = [{ namespace = "meedya", name = "AppleSongID" }] },
 ]
 
 # Written by the app, only into files the current download saved.
@@ -409,7 +419,7 @@ atoms = [
     { namespace = "meedya", name = "AppleMusicSongId" },
 ]
 read_aliases = [
-    { namespace = "meedya", name = "AppleSongID", to = [{ namespace = "meedya", name = "AppleMusicSongId" }] },
+    { namespace = "meedya", name = "AppleSongID", to = [{ namespace = "meedya", name = "AppleMusicSongId" }], former_ids = { namespace = "meedya", name = "AppleMusicFormerSongIds" } },
 ]
 
 [track.apple_music_former_song_ids]
@@ -439,7 +449,7 @@ atoms = [
     { namespace = "meedya", name = "AppleDigitalMaster" },
 ]
 read_aliases = [
-    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AppleDigitalMaster" }], note = "written from both the album and the track entry" },
+    { namespace = "itunes", name = "IsAppleDigitalMaster", to = [{ namespace = "itunes", name = "AppleDigitalMaster" }], note = "written from both the album and the track entry", proof = [{ namespace = "meedya", name = "IsAppleDigitalMaster" }] },
     { namespace = "meedya", name = "IsAppleDigitalMaster", to = [{ namespace = "meedya", name = "AppleDigitalMaster" }], note = "written from both the album and the track entry" },
 ]
 
@@ -646,7 +656,7 @@ value = "gain in dB"
 source = "loudness analysis"
 description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN."
 read_aliases = [
-    { namespace = "itunes", name = "REPLAYGAIN_TRACK_GAIN", to = [{ namespace = "itunes", name = "replaygain_track_gain" }] },
+    { namespace = "itunes", name = "REPLAYGAIN_TRACK_GAIN", never_move = true, note = "no MeedyaSuite release wrote it to MP4 and nothing in MeedyaMeta records it" },
 ]
 
 [local.replaygain_track_peak]
@@ -658,7 +668,7 @@ value = "peak"
 source = "loudness analysis"
 description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK."
 read_aliases = [
-    { namespace = "itunes", name = "REPLAYGAIN_TRACK_PEAK", to = [{ namespace = "itunes", name = "replaygain_track_peak" }] },
+    { namespace = "itunes", name = "REPLAYGAIN_TRACK_PEAK", never_move = true, note = "no MeedyaSuite release wrote it to MP4 and nothing in MeedyaMeta records it" },
 ]
 
 [local.replaygain_album_gain]
@@ -670,7 +680,7 @@ value = "gain in dB"
 source = "loudness analysis"
 description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN."
 read_aliases = [
-    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_GAIN", to = [{ namespace = "itunes", name = "replaygain_album_gain" }] },
+    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_GAIN", never_move = true, note = "no MeedyaSuite release wrote it to MP4 and nothing in MeedyaMeta records it" },
 ]
 
 [local.replaygain_album_peak]
@@ -682,7 +692,7 @@ value = "peak"
 source = "loudness analysis"
 description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK."
 read_aliases = [
-    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_PEAK", to = [{ namespace = "itunes", name = "replaygain_album_peak" }] },
+    { namespace = "itunes", name = "REPLAYGAIN_ALBUM_PEAK", never_move = true, note = "no MeedyaSuite release wrote it to MP4 and nothing in MeedyaMeta records it" },
 ]
 
 [local.replaygain_reference_loudness]
@@ -694,7 +704,7 @@ value = "loudness in LUFS"
 source = "loudness analysis"
 description = "Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS."
 read_aliases = [
-    { namespace = "itunes", name = "REPLAYGAIN_REFERENCE_LOUDNESS", to = [{ namespace = "itunes", name = "replaygain_reference_loudness" }] },
+    { namespace = "itunes", name = "REPLAYGAIN_REFERENCE_LOUDNESS", never_move = true, note = "no MeedyaSuite release wrote it to MP4 and nothing in MeedyaMeta records it" },
 ]
 
 [local.acoustid_id]
@@ -1062,3 +1072,35 @@ name_pattern = { namespace = "meedya", name = "QuickTag{Category}" }
 value = "comma-separated values"
 source = "Quick Tag schema"
 description = "One tag per category of the Quick Tag schema."
+
+[local.catalog_number]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "CATALOGNUMBER" },
+]
+value = "text"
+source = "app"
+
+[local.original_date]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ORIGINALDATE" },
+]
+value = "text"
+source = "app"
+
+[local.musicbrainz_recording_id]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "MusicBrainz Track Id" },
+]
+value = "text"
+source = "app"
+
+[local.musicbrainz_release_id]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "MusicBrainz Album Id" },
+]
+value = "text"
+source = "app"

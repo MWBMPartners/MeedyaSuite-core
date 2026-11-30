@@ -100,9 +100,10 @@ fn the_automatic_pass_never_writes_app_written_tags_or_old_names() {
 #[test]
 fn player_names_are_written() {
     let tag = tagged(&album(), None);
-    for name in ["UPC", "Barcode", "BARCODE"] {
+    for name in ["UPC", "BARCODE"] {
         assert_eq!(common::values(&tag, IT, name), ["0123"], "{name}");
     }
+    assert!(common::values(&tag, IT, "Barcode").is_empty());
     assert_eq!(tag.album_artist(), Some("A & B"));
     assert_eq!(common::values(&tag, MM, "AppleAlbumArtistName"), ["A & B"]);
     assert!(common::values(&tag, IT, "AlbumArtistSort").is_empty());
@@ -189,10 +190,12 @@ fn replaygain_is_written_lower_case_and_read_back() {
         f.values(IT, "replaygain_reference_loudness"),
         ["-18.0 LUFS"]
     );
-    assert!(f.values(IT, "REPLAYGAIN_TRACK_GAIN").is_empty());
+    // The upper-case name is only recognised: never moved or removed.
+    assert_eq!(f.values(IT, "REPLAYGAIN_TRACK_GAIN"), ["-4.00 dB"]);
 
     let read = read_tags(&f.path).unwrap();
-    assert_eq!(read[&CommonTag::ReplayGainTrackGain], ["-4.00 dB"]);
+    // lofty reads both spellings as the same field.
+    assert_eq!(read[&CommonTag::ReplayGainTrackGain], ["-4.00 dB"; 2]);
     assert_eq!(
         read[&CommonTag::ReplayGainReferenceLoudness],
         ["-18.0 LUFS"]

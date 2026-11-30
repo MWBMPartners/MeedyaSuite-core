@@ -240,4 +240,4 @@ Branch `feat/115-master-tag-list`.
 - Workspace version 0.2.0. Dates use `time`, not `chrono` (RUSTSEC-2026-0543 matters to MeedyaDL).
 - Found while testing on a real MP4: `tag_io` silently dropped AcoustID and registry tags (fixed for MP4), and lofty saves lose values of some multi-value freeform tags (not fixed; tracked as an issue).
 - Decisions: [docs/decisions/](../docs/decisions/README.md).
-
+- After independent review of PR #123: MP4 files are no longer re-saved through lofty; every save goes through a confirmed temporary copy (`safe_save`); `com.apple.iTunes` old names need proof; some old names are recognised only (D-004 to D-007).

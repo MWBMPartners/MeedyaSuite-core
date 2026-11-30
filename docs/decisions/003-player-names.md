@@ -7,3 +7,4 @@
 - **Implemented in:** `crates/meedya-metadata/tags.toml`, `src/common_tags.rs`.
 - **Issue:** #115
 - **Supersedes:** nothing.
+- **Superseded in part by:** D-006

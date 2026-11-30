@@ -113,6 +113,32 @@ fn names_that_older_lists_wrote_are_all_still_known() {
     }
 }
 
+#[test]
+fn every_itunes_old_name_says_what_proves_it_or_never_moves() {
+    let r = bundled();
+    let aliases: Vec<&ReadAlias> = r
+        .album_tags
+        .iter()
+        .chain(&r.track_tags)
+        .flat_map(|d| &d.read_aliases)
+        .chain(r.local_tags.iter().flat_map(|d| &d.read_aliases))
+        .collect();
+    let known: BTreeSet<String> = live_names().union(&old_names()).cloned().collect();
+    for alias in aliases {
+        let name = format!("{}:{}", alias.namespace, alias.name);
+        for proof in &alias.proof {
+            assert!(
+                known.contains(&full(proof)),
+                "{name}: unlisted proof {}",
+                full(proof)
+            );
+        }
+        if alias.namespace == "com.apple.iTunes" {
+            assert!(alias.never_move || !alias.proof.is_empty(), "{name}");
+        }
+    }
+}
+
 /// The text of each `const` string in a source file, with the const's name.
 fn string_consts(source: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -276,12 +302,22 @@ fn golden() -> String {
             lines.push(format!("{entry} writes {}", full(a)));
         }
         for a in aliases {
-            let to = if a.to.is_empty() {
+            let to = if a.never_move {
+                "(recognised only)".to_string()
+            } else if a.to.is_empty() {
                 "(removed, value known wrong)".to_string()
             } else {
                 a.to.iter().map(full).collect::<Vec<_>>().join(" + ")
             };
-            lines.push(format!("{entry} old {}:{} -> {to}", a.namespace, a.name));
+            let mut line = format!("{entry} old {}:{} -> {to}", a.namespace, a.name);
+            if !a.proof.is_empty() {
+                let proof: Vec<_> = a.proof.iter().map(full).collect();
+                write!(line, " [proof {}]", proof.join(" or ")).unwrap();
+            }
+            if let Some(former) = &a.former_ids {
+                write!(line, " [else into {}]", full(former)).unwrap();
+            }
+            lines.push(line);
         }
     };
     for d in &r.album_tags {
@@ -321,7 +357,11 @@ fn tables() -> String {
     let names = |atoms: &[AtomTarget]| list(atoms.iter().map(|a| short(&a.namespace, &a.name)));
     let olds = |aliases: &[ReadAlias]| {
         list(aliases.iter().map(|a| {
-            let to = if a.to.is_empty() {
+            let old = short(&a.namespace, &a.name);
+            if a.never_move {
+                return format!("{old}: recognised only, never moved or removed");
+            }
+            let mut to = if a.to.is_empty() {
                 "removed, value known wrong".to_string()
             } else {
                 a.to.iter()
@@ -329,7 +369,23 @@ fn tables() -> String {
                     .collect::<Vec<_>>()
                     .join(" + ")
             };
-            format!("{} → {to}", short(&a.namespace, &a.name))
+            if let Some(f) = &a.former_ids {
+                let former = short(&f.namespace, &f.name);
+                write!(
+                    to,
+                    " (added to {former} if a different ID is already there)"
+                )
+                .unwrap();
+            }
+            if !a.proof.is_empty() {
+                let proof: Vec<_> = a
+                    .proof
+                    .iter()
+                    .map(|p| short(&p.namespace, &p.name))
+                    .collect();
+                write!(to, ". Proof needed: {}", proof.join(" or ")).unwrap();
+            }
+            format!("{old} → {to}")
         }))
     };
     let mut out = String::new();

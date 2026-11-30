@@ -38,6 +38,10 @@ pub enum MetadataError {
     #[error("failed to write tags to file: {0}")]
     WriteError(String),
 
+    /// A safe save failed; the file is unchanged.
+    #[error(transparent)]
+    Save(#[from] crate::safe_save::SaveError),
+
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
 

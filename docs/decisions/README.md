@@ -16,3 +16,7 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-001 | 2026-11-30 | [core main's tag list is the master; old names are read, never written](001-master-tag-list.md) | Current |
 | D-002 | 2026-11-30 | [Old tag names are moved when an app writes a file anyway](002-move-old-tag-names.md) | Current |
 | D-003 | 2026-11-30 | [Three player-facing names are corrected](003-player-names.md) | Current |
+| D-004 | 2026-11-30 | [Old long write-ups are recognised and never moved](004-long-editorial-note.md) | Current |
+| D-005 | 2026-11-30 | [Files are saved through a confirmed temporary copy](005-safe-saving.md) | Current |
+| D-006 | 2026-11-30 | [Only BARCODE is written; Barcode is an old name](006-barcode.md) | Current |
+| D-007 | 2026-11-30 | [Names shared with other programs move only with proof](007-other-programs-names.md) | Current |
