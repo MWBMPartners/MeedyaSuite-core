@@ -21,14 +21,14 @@ use lofty::config::WriteOptions;
 use lofty::file::FileType;
 use lofty::prelude::*;
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
 use mp4ameta::{Data, Fourcc, FreeformIdent};
 
 use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
-use crate::migration::write_migrating;
+use crate::migration::edit_tags;
 use crate::names::ITUNES_NAMESPACE;
-use crate::safe_save::{replace_file, StepError};
+use crate::safe_save::{save, StepError, Target};
 use crate::tag_registry::{TagRegistry, TagScope};
 
 /// A map of common tags to their values (supports multi-value fields).
@@ -193,9 +193,9 @@ pub fn read_tags(path: &Path) -> Result<TagMap, MetadataError> {
 /// or creates an appropriate new one. Existing values for the given tags
 /// are overwritten; other tags are preserved.
 ///
-/// MP4 files are written with `mp4ameta`, never re-saved through `lofty`, so
+/// All the given tags go into one save. MP4 files are written with `mp4ameta`, never re-saved through `lofty`, so
 /// no other value is lost, merged or re-typed; an empty value is skipped, and
-/// old tag names are handled by [`write_migrating`]. Every format is saved to
+/// old tag names are handled by [`edit_tags`]. Every format is saved to
 /// a temporary copy that replaces the file only once it reads back.
 pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), MetadataError> {
     if !path.exists() {
@@ -203,14 +203,15 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
     }
 
     if is_mp4(path)? {
-        let mut tag = read_mp4(path)?;
-        for (common_tag, value) in tags {
-            write_common_tag_to_mp4(&mut tag, *common_tag, value);
-        }
-        write_migrating(&mut tag, path)?;
+        edit_tags(path, |tag| {
+            for (common_tag, value) in tags {
+                set_common_tag(tag, *common_tag, value);
+            }
+        })?;
         return Ok(());
     }
 
+    let target = Target::open(path)?;
     let mut tagged_file = Probe::open(path)?.read()?;
 
     let tag_type = tagged_file
@@ -225,11 +226,17 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
 
     let tag = tagged_file.tag_mut(tag_type).unwrap();
 
+    let before: Vec<TagItem> = tag.items().cloned().collect();
+    // The same writes on an empty tag show which fields are being written,
+    // including any whose value does not change.
+    let mut named = Tag::new(tag_type);
     for (common_tag, value) in tags {
         write_common_tag_to_lofty(tag, *common_tag, value);
+        write_common_tag_to_lofty(&mut named, *common_tag, value);
     }
+    let intended = intended_items(tag, &before, &named);
 
-    save_lofty_safely(path, &tagged_file)
+    save_lofty_safely(&target, &tagged_file, tag_type, &intended)
 }
 
 /// Write ReplayGain analysis results to a media file.
@@ -309,22 +316,23 @@ pub fn write_registry_tags(
     let count = values.len();
 
     if is_mp4(path)? {
-        let mut tag = read_mp4(path)?;
-        for (def, value) in values {
-            for atom in &def.atoms {
-                tag.set_data(
-                    FreeformIdent::new_borrowed(&atom.namespace, &atom.name),
-                    Data::Utf8(value.clone()),
-                );
+        edit_tags(path, |tag| {
+            for (def, value) in values {
+                for atom in &def.atoms {
+                    tag.set_data(
+                        FreeformIdent::new_borrowed(&atom.namespace, &atom.name),
+                        Data::Utf8(value.clone()),
+                    );
+                }
+                if def.writes_standard.is_some() {
+                    tag.set_album_artist(value);
+                }
             }
-            if def.writes_standard.is_some() {
-                tag.set_album_artist(value);
-            }
-        }
-        write_migrating(&mut tag, path)?;
+        })?;
         return Ok(count);
     }
 
+    let target = Target::open(path)?;
     let mut tagged_file = Probe::open(path)?.read()?;
 
     let tag_type = tagged_file
@@ -338,15 +346,20 @@ pub fn write_registry_tags(
 
     let tag = tagged_file.tag_mut(tag_type).unwrap();
 
+    let before: Vec<TagItem> = tag.items().cloned().collect();
+    let mut named = Tag::new(tag_type);
     for (def, value) in values {
         for atom in &def.atoms {
             // Write as a custom/freeform item with the full namespace
             let key = ItemKey::Unknown(format!("{}:{}", atom.namespace, atom.name));
-            tag.insert(TagItem::new(key, ItemValue::Text(value.clone())));
+            let item = TagItem::new(key, ItemValue::Text(value.clone()));
+            tag.insert(item.clone());
+            named.insert(item);
         }
     }
+    let intended = intended_items(tag, &before, &named);
 
-    save_lofty_safely(path, &tagged_file)?;
+    save_lofty_safely(&target, &tagged_file, tag_type, &intended)?;
     Ok(count)
 }
 
@@ -359,32 +372,97 @@ fn is_mp4(path: &Path) -> Result<bool, MetadataError> {
     Ok(Probe::open(path)?.guess_file_type()?.file_type() == Some(FileType::Mp4))
 }
 
-fn read_mp4(path: &Path) -> Result<mp4ameta::Tag, MetadataError> {
-    mp4ameta::Tag::read_from_path(path)
-        .map_err(|e| MetadataError::ReadError(format!("{}: {e}", path.display())))
+/// What a save must have put in the file: the items of the tag as changed
+/// that are new, or belong to a field being written. A field the format
+/// refuses is not in the tag, so it is not expected (it was never saved).
+fn intended_items(changed: &Tag, before: &[TagItem], named: &Tag) -> Vec<TagItem> {
+    changed
+        .items()
+        .filter(|item| !before.contains(item) || named.items().any(|n| n.key() == item.key()))
+        .cloned()
+        .collect()
 }
 
-/// Save a non-MP4 file through a temporary copy.
-fn save_lofty_safely(path: &Path, file: &lofty::file::TaggedFile) -> Result<(), MetadataError> {
-    replace_file(
-        path,
-        |temp| {
-            file.save_to_path(temp, WriteOptions::default())
+/// Save a non-MP4 file and check that what was meant to be written is there.
+fn save_lofty_safely(
+    target: &Target,
+    file: &lofty::file::TaggedFile,
+    tag_type: TagType,
+    intended: &[TagItem],
+) -> Result<(), MetadataError> {
+    save(
+        target,
+        |output| {
+            file.save_to_path(output, WriteOptions::default())
                 .map_err(|e| StepError::Other(e.to_string()))
         },
-        |_, temp| {
-            Probe::open(temp)
-                .and_then(|probe| probe.guess_file_type()?.read())
-                .map(|_| ())
-                .map_err(|e| StepError::Other(e.to_string()))
-        },
+        |output| confirm_written(output, tag_type, intended),
     )?;
     Ok(())
 }
 
-/// Write a single CommonTag value to an MP4 tag, under the same atoms `lofty`
-/// used for each. An empty value, or one the atom cannot hold, is skipped.
-fn write_common_tag_to_mp4(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &str) {
+fn confirm_written(path: &Path, tag_type: TagType, intended: &[TagItem]) -> Result<(), StepError> {
+    let saved = Probe::open(path)
+        .and_then(|probe| probe.guess_file_type()?.read())
+        .map_err(|e| StepError::Refused(format!("the saved file cannot be read: {e}")))?;
+    let tag = saved.tag(tag_type);
+    // Two `ItemKey`s can name one field: ID3 writes the encoder as TSSE and
+    // reads it back under another key.
+    let field = |key: &ItemKey| key.map_key(tag_type, true).map(str::to_owned);
+    for item in intended {
+        let present = tag.is_some_and(|tag| {
+            tag.items().any(|found| {
+                let same_field = found.key() == item.key()
+                    || field(item.key()).is_some_and(|f| field(found.key()) == Some(f));
+                (same_field && same_value(item, found)) || in_ape_disc(tag_type, item, found)
+            })
+        });
+        if !present {
+            return Err(StepError::Refused(format!(
+                "{:?} is not in the saved file as written",
+                item.key()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `lofty` writes the disc number and total of an APE tag (WavPack) as one
+/// `Disk` item, `number/total`, which it does not read back as either field.
+fn in_ape_disc(tag_type: TagType, written: &TagItem, found: &TagItem) -> bool {
+    let ItemValue::Text(pair) = found.value() else {
+        return false;
+    };
+    let half = match written.key() {
+        ItemKey::DiscNumber => 0,
+        ItemKey::DiscTotal => 1,
+        _ => return false,
+    };
+    tag_type == TagType::Ape
+        && *found.key() == ItemKey::Unknown("Disk".into())
+        && written.value().text() == pair.split('/').nth(half)
+}
+
+/// Whether a value read back is the one written. A format may hold a number
+/// as a number, and ID3 reads a genre written as a number back as its name.
+fn same_value(written: &TagItem, found: &TagItem) -> bool {
+    if written.value() == found.value() {
+        return true;
+    }
+    let (ItemValue::Text(a), ItemValue::Text(b)) = (written.value(), found.value()) else {
+        return false;
+    };
+    let genre_code = *written.key() == ItemKey::Genre
+        && !a.is_empty()
+        && a.chars().all(|c| c.is_ascii_digit())
+        && !b.is_empty();
+    genre_code || matches!((a.parse::<u64>(), b.parse::<u64>()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Set a [`CommonTag`] on an MP4 tag, under the same atoms `lofty` used for
+/// each, for use inside [`edit_tags`]. An empty value, or one the atom cannot
+/// hold, is skipped.
+pub fn set_common_tag(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &str) {
     if value.is_empty() {
         return;
     }
@@ -642,7 +720,6 @@ fn write_common_tag_to_lofty(tag: &mut Tag, common_tag: CommonTag, value: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lofty::tag::TagType;
 
     #[test]
     fn read_nonexistent_file_returns_error() {
@@ -710,5 +787,25 @@ mod tests {
 
         // Verify values were set
         assert_eq!(tag.title().as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn a_saved_file_missing_what_was_meant_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.flac");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/silence.flac")).unwrap();
+        write_tags(&path, &[(CommonTag::Title, "There".into())]).unwrap();
+
+        let item = |title: &str| {
+            [TagItem::new(
+                ItemKey::TrackTitle,
+                ItemValue::Text(title.into()),
+            )]
+        };
+        let vorbis = TagType::VorbisComments;
+        assert!(confirm_written(&path, vorbis, &item("There")).is_ok());
+        assert!(confirm_written(&path, vorbis, &item("Missing")).is_err());
+        // Meant for a tag type the file does not have.
+        assert!(confirm_written(&path, TagType::Id3v2, &item("There")).is_err());
     }
 }

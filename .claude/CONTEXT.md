@@ -45,7 +45,7 @@ Two surfaces coexist by design:
 
 - **`lofty`-backed**: `common_tags` (CommonTag enum, STANDARD_NAMESPACES), `tag_io` (read_tags, write_tags, write_registry_tags, write_acoustid_tags, write_replaygain_tags, TagMap), `tag_registry` (TagDefinition, TagRegistry, TagScope, TagValueType, AtomTarget), `json_path`.
 - **`mp4ameta`-backed (sandbox-safe)**: `registry` (TAG_REGISTRY static loaded from [tags.toml](../crates/meedya-metadata/tags.toml)), `writer` (`write_tags_from_registry`, `write_local_tags`, `extract_isrc_from_vendor`), `codec_tags` (CodecKind enum + per-codec writers), `playback_bounds` (`set_playback_start/stop`, `get_playback_*_ms`, `clear_*`).
-- **Master tag list** (#115, schema 2): `tags.toml` is the one list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)); `names` holds the name constants; `migration` is the binding rule for moving old names, with the writer hook `write_migrating`.
+- **Master tag list** (#115, schema 2): `tags.toml` is the one list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)); `names` holds the name constants; `migration` is the binding rule for moving old names, with the writer hook `edit_tags` (one confirmed save per file).
 
 **Adding a new tag**: edit `tags.toml`, zero Rust changes (PROMPTS.md has the template).
 

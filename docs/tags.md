@@ -73,32 +73,91 @@ These are expected, not errors, and readers still accept them:
   example `it:ArtistID` in a file whose track has no artist ID of its own.
 - The recognised-only and unproven names above.
 - An unproven `it:` name stays even if its `MeedyaMeta` partner has since moved:
-  once the partner is gone there is nothing left to prove it with.
+  once the partner is gone there is nothing left to prove it with. So if the
+  new name is later changed to match the old one, the `it:` name still stays.
+
+### Making all changes in one save
+
+Saving copies the whole file, so save each file **once**. Do the slow work
+first (network requests, fingerprinting, loudness analysis), then make every
+change in a single closure:
+
+```rust
+use meedya_metadata::{edit_tags, set_common_tag, CommonTag};
+use meedya_metadata::registry::TAG_REGISTRY;
+use meedya_metadata::writer::{write_last_modified, write_local_tags, write_tags_from_registry};
+
+let report = edit_tags(path, |tag| {
+    write_tags_from_registry(tag, &TAG_REGISTRY, &album_json, Some(&track_json));
+    write_local_tags(tag);
+    meedya_metadata::codec_tags::write_lossless_tags(tag);
+    write_last_modified(tag, last_modified);
+    set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
+    // ...and any mp4ameta change of the app's own
+})?;
+```
+
+Old names are handled inside the same save. `writer::tag_single_file` is the
+same thing with a `String` error. `tag_io::write_tags` also takes a whole list
+in one save. `codec_tags::apply_codec_metadata_tags`, `tag_io`'s other writers
+and `migrate_old_names_in_file` each make their own save, so do not chain them
+on one file.
 
 ### How saving works
 
-The library never changes a file in place. `write_migrating` copies the file to
-a temporary file beside it, writes to the copy, reads it back, checks that the
-tags are exactly what was written and that the media data is unchanged, flushes
-it, and swaps it in with one rename. A failure or crash before the rename leaves
-the original intact.
+`edit_tags` notes the file's length, modification time and identity (inode, or
+the Windows file index), reads it, applies the changes to a temporary copy
+beside it, reads the copy back, checks it, flushes it, looks at the original
+once more and swaps the copy in with one rename.
 
-- Saving needs free space for a full second copy. Without it the save fails with
-  `SaveError::NotEnoughSpace` and the file is unchanged.
-- A read-only file is refused.
-- Permissions are kept and a symbolic link is followed. The modification time
-  becomes now. The new file is a new file to the system: other hard links keep
-  the old content, and ownership and extended attributes follow what the
-  operating system's file copy preserves (not checked on every system).
+The checks on the copy: the tags are exactly what was meant; the audio and
+video data is unchanged; and every track's chunk offsets (`stco`, `co64`) still
+point at the same byte of the same media box. A save that would push a 32-bit
+offset past its limit is refused, and so is a fragmented file that records
+positions which would have to move.
+
+A failure or crash before the rename leaves the original intact.
+
+- **Another program changed the file** while it was being saved: refused
+  (`SaveError::NotConfirmed`), and its change stays. A change in the instant
+  between the last look and the rename, or one that keeps the length, time and
+  identity, cannot be noticed. Apps still need their own per-file lock.
+- **Hard links:** a file with more than one is changed **in place**, so every
+  name keeps seeing it. This has **no crash protection**: a crash, a full disk
+  or a failure can leave it damaged, reported as `SaveError::InPlace`.
+- **Artwork:** a tag read without its pictures, or without any tags, is refused.
+  Removing or replacing artwork on purpose works.
+- **Permission to write:** the file must be writable by this user, as for an
+  in-place save. A file the owner cannot write is refused even if the group can.
+- **Cost:** each save needs free space for a second copy and the time to write
+  it and read the media twice (five saves of a 50 MB file took about 1.6 s on a
+  Mac's internal drive). macOS shares the unchanged blocks, so it needs less
+  there. Network drives will be much slower. Without enough space the save fails
+  with `SaveError::NotEnoughSpace` and the file is unchanged.
+- **Kept:** permissions; owner and group where the system allows an ordinary
+  user to set them; extended attributes on Linux and macOS (and on macOS the
+  creation time; access lists follow the system's file clone, not tested). A
+  symbolic link stays a link.
+- **Not kept:** on Windows, the file's own access list, alternate data streams,
+  attributes and creation time may be replaced by those of a new file (not
+  tested). The modification time becomes now.
 - A killed process can leave a `.meedya-save-*.tmp` file behind; delete it.
 - Only tags are saved. Chapter changes made on the tag object are not.
+
+**Other formats** (`tag_io` on FLAC, MP3 and so on) are saved the same way, and
+the copy must hold the fields that were written. So a value `lofty` cannot
+store or cannot read back (a one-digit year in an MP3, a date given as a track
+total) now fails the save instead of damaging the file or vanishing. A field a
+format has no place for at all is still skipped without an error. Disc numbers
+in WavPack are stored by `lofty` under `Disk`, which it does not read back as a
+disc number.
 
 ### How to apply it
 
 | The app saves with | Do this |
 |---|---|
-| `mp4ameta` (`Tag::write_to_path`) | Save with `meedya_metadata::write_migrating(&mut tag, path)` instead. Make your changes first. |
-| This library's writers (`writer::tag_single_file`, `codec_tags::apply_codec_metadata_tags`, `tag_io::write_tags` and the functions built on it, `tag_io::write_registry_tags`) | Nothing: they do it. MP4 files are written with `mp4ameta`. |
+| `mp4ameta` (`Tag::write_to_path`) | Use `edit_tags`. If the app must read the tag itself, `write_migrating(&mut tag, path)`; a change another program makes between its read and that call is overwritten. |
+| This library's writers | Nothing: they apply the rule. |
 | Another writer | After saving, call `meedya_metadata::migrate_old_names_in_file(path)` for that file. |
 | Not Rust | Follow the tables above, using `tags.toml`. |
 
@@ -108,11 +167,12 @@ and `plan_migration` are pure functions, for dry runs and tests.
 ## Known limits
 
 - `meedya-tags-extended::TagFile::save` still re-saves MP4 files through `lofty`
-  (issue #121). It can drop values of several-value tags such as
-  `mm:AppleMusicFormerAlbumIds` and change the capitals of a name, and nothing
-  can restore them afterwards. Do not use it on files MeedyaSuite apps tagged.
+  (issue #121), with none of the safety above. It can drop values of
+  several-value tags such as `mm:AppleMusicFormerAlbumIds`, and nothing can
+  restore them afterwards. Do not use it on files MeedyaSuite apps tagged.
 - Reading through `tag_io::read_tags` still uses `lofty`, which shows only part
   of some several-value tags. Read with `mp4ameta` when that matters.
+- Offsets inside encryption boxes (`saio`) are not checked.
 
 <!-- generated from tags.toml: do not edit below this line -->
 

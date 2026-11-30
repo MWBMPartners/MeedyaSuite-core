@@ -394,7 +394,7 @@ fn saving_keeps_permissions_follows_links_and_respects_read_only() {
     set(0o444);
     let before = f.bytes();
     let error = tag_single_file(&f.path, &|t: &mut Tag| t.set_title("x")).unwrap_err();
-    assert!(error.contains("read-only"), "{error}");
+    assert!(error.contains("cannot be written to"), "{error}");
     assert_eq!(f.bytes(), before);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no copy left");
 }

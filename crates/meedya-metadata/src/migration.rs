@@ -32,8 +32,8 @@
 //      former song IDs, then removed.
 //  13. A migration never creates a standard atom.
 //
-// [`plan_writes`] and [`plan_removals`] are pure. [`write_migrating`] is the
-// writer hook: save with it instead of `Tag::write_to_path`.
+// [`plan_writes`] and [`plan_removals`] are pure. [`edit_tags`] is the writer
+// hook: make all of a file's tag changes in one call to it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -42,7 +42,8 @@ use std::sync::LazyLock;
 use mp4ameta::{Data, DataIdent, FreeformIdent, Tag, WriteConfig};
 
 use crate::json_path::normalise_utc_datetime;
-use crate::safe_save::{replace_file, same_media_data, SaveError, StepError};
+use crate::media_check::MediaMap;
+use crate::safe_save::{save, SaveError, StepError, Target};
 use crate::tag_registry::{AtomTarget, KnownWrong, ReadAlias, TagRegistry, TagValueType};
 
 // ============================================================
@@ -590,61 +591,78 @@ fn contents(tag: &Tag) -> Vec<(&DataIdent, &Data)> {
     tag.data().collect()
 }
 
-/// Write `tag` into the temporary copy and check it reads back exactly.
-fn write_and_read_back(tag: &Tag, temp: &Path) -> Result<Tag, StepError> {
-    tag.write_with_path(temp, &TAGS_ONLY)?;
-    let saved = Tag::read_from_path(temp)?;
+/// Write `tag` into the file and check it reads back exactly.
+fn write_and_read_back(tag: &Tag, file: &Path) -> Result<Tag, StepError> {
+    tag.write_with_path(file, &TAGS_ONLY)?;
+    let saved = Tag::read_from_path(file)?;
     if contents(&saved) != contents(tag) {
-        return Err(StepError::Other(
-            "the tags differ from what was written".into(),
+        return Err(StepError::Refused(
+            "the tags read back differ from what was written".into(),
         ));
     }
     Ok(saved)
 }
 
-/// The writer hook: save `tag` to `path`, handling old names as it goes.
-///
-/// The file is never changed in place. A temporary copy beside it receives the
-/// caller's tags and the missing new names and is read back; the old names
-/// that are then provably safe to remove are removed from the copy, which is
-/// read back again; the media data is compared; only then does one rename swap
-/// the copy in. Any error, including too little disk space, means the file is
-/// unchanged (see [`SaveError`]). Permissions are kept; the modification time
-/// becomes now.
-///
-/// Only tags are saved, not chapter changes. The caller must hold any per-file
-/// write lock. On success `tag` is updated to match the file.
-pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, SaveError> {
-    let rules = MigrationRules::bundled();
-    // The file as found: what proves who wrote an old name.
-    let found = Tag::read_from_path(path).map_err(|e| SaveError::Write {
-        path: path.into(),
-        reason: e.to_string(),
-    })?;
-    let before = snapshot_of(rules, &found);
+fn empty_images(tag: &Tag) -> usize {
+    tag.data()
+        .filter(|(_, d)| d.is_image() && d.is_empty())
+        .count()
+}
 
-    let mut next = tag.clone();
-    let written = plan_writes(rules, &before, &snapshot_of(rules, &next));
-    apply_writes(&mut next, &written);
+/// Refuse a tag that would erase what the caller never read.
+fn check_nothing_unread(found: &Tag, next: &Tag) -> Result<(), &'static str> {
+    // `ReadConfig::read_image_data = false` leaves every picture empty.
+    if empty_images(next) > empty_images(found) {
+        return Err(
+            "its artwork would be erased: the tag to be saved holds pictures with no data. \
+             Read the file with its artwork before changing it",
+        );
+    }
+    // `ReadConfig::read_meta_items = false` leaves no tags at all.
+    if next.data().next().is_none() && found.data().next().is_some() {
+        return Err("every tag and picture would be erased: the tag to be saved holds none");
+    }
+    Ok(())
+}
+
+fn read_found(target: &Target) -> Result<Tag, SaveError> {
+    Tag::read_from_path(target.path()).map_err(|e| target.error(e.into()))
+}
+
+/// Save `next` over the file `found` was read from, in one save.
+fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationReport, SaveError> {
+    check_nothing_unread(found, next).map_err(|reason| target.refusal(reason))?;
+    let rules = MigrationRules::bundled();
+    let before = snapshot_of(rules, found);
+    let media = MediaMap::read(target.path()).map_err(|e| target.error(e))?;
+
+    let mut new = next.clone();
+    let written = plan_writes(rules, &before, &snapshot_of(rules, &new));
+    apply_writes(&mut new, &written);
 
     let mut removed = Vec::new();
     let mut kept = Vec::new();
-    replace_file(
-        path,
-        |temp| {
-            let saved = write_and_read_back(&next, temp)?;
+    save(
+        target,
+        |file| {
+            if target.in_place() {
+                // No copy to check first: rule out an overflow beforehand.
+                let growth = new.data().map(|(_, d)| d.len() + 512).sum();
+                media.check_room_to_grow(growth)?;
+            }
+            let saved = write_and_read_back(&new, file)?;
             // Decided from what was read back, not from what we meant to write.
             (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &saved));
             if !removed.is_empty() {
-                apply_removals(&mut next, &removed);
-                write_and_read_back(&next, temp)?;
+                apply_removals(&mut new, &removed);
+                write_and_read_back(&new, file)?;
             }
             Ok(())
         },
-        same_media_data,
+        |file| media.check_unchanged(&MediaMap::read(file)?),
     )?;
 
-    *tag = next;
+    *next = new;
     Ok(MigrationReport {
         written,
         removed,
@@ -652,19 +670,57 @@ pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, Sa
     })
 }
 
+/// Make any number of tag changes to a file in **one save**. This is the
+/// writer hook every app should use.
+///
+/// The file is read (artwork included), `edit` changes the tag as much as it
+/// likes (the registry writer, local tags, codec tags, ReplayGain, the
+/// last-modified date and so on), old tag names are handled, and the result
+/// is saved once. Do slow work such as network requests and analysis before
+/// calling this.
+///
+/// The file is saved through a temporary copy beside it: the tags and then
+/// the old-name removals go into the copy, which is read back; the media data
+/// and every chunk offset are checked; then one rename swaps the copy in. If
+/// another program changed the file meanwhile, the save is refused. A file
+/// with more than one hard link is changed in place instead, without crash
+/// protection. See [`SaveError`] for what each failure leaves behind.
+///
+/// Permissions are kept; the modification time becomes now. Only tags are
+/// saved, not chapter changes. The caller must hold any per-file write lock.
+pub fn edit_tags(path: &Path, edit: impl FnOnce(&mut Tag)) -> Result<MigrationReport, SaveError> {
+    let target = Target::open(path)?;
+    let found = read_found(&target)?;
+    let mut tag = found.clone();
+    edit(&mut tag);
+    commit(&target, &found, &mut tag)
+}
+
+/// [`edit_tags`] for a tag the caller read and changed itself.
+///
+/// A change another program makes **between the caller's read and this call**
+/// cannot be noticed, and `tag` replaces it; prefer [`edit_tags`]. A `tag`
+/// read without its artwork, or without any tags, is refused. On success
+/// `tag` is updated to match the file.
+pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, SaveError> {
+    let target = Target::open(path)?;
+    let found = read_found(&target)?;
+    commit(&target, &found, tag)
+}
+
 /// Apply the rule to a file the app has **just written** by another route. Do
 /// not call it on files the app is not otherwise writing. A file with nothing
 /// to move is not rewritten.
 pub fn migrate_old_names_in_file(path: &Path) -> Result<MigrationReport, SaveError> {
     let rules = MigrationRules::bundled();
-    let mut tag = Tag::read_from_path(path).map_err(|e| SaveError::Write {
+    let found = Tag::read_from_path(path).map_err(|e| SaveError::Write {
         path: path.into(),
         reason: e.to_string(),
     })?;
-    let found = snapshot_of(rules, &tag);
-    let plan = plan_migration(rules, &found, &found);
+    let snapshot = snapshot_of(rules, &found);
+    let plan = plan_migration(rules, &snapshot, &snapshot);
     if plan.written.is_empty() && plan.removed.is_empty() {
         return Ok(plan);
     }
-    write_migrating(&mut tag, path)
+    edit_tags(path, |_| {})
 }

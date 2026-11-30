@@ -20,3 +20,5 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-005 | 2026-11-30 | [Files are saved through a confirmed temporary copy](005-safe-saving.md) | Current |
 | D-006 | 2026-11-30 | [Only BARCODE is written; Barcode is an old name](006-barcode.md) | Current |
 | D-007 | 2026-11-30 | [Names shared with other programs move only with proof](007-other-programs-names.md) | Current |
+| D-008 | 2026-11-30 | [Files with several hard links are saved in place](008-hard-links-in-place.md) | Current |
+| D-009 | 2026-11-30 | [Apps save each file once, with all changes together](009-one-save-per-file.md) | Current |

@@ -11,7 +11,7 @@ use std::path::Path;
 use mp4ameta::{Data, FreeformIdent, Tag};
 
 use crate::json_path::normalise_utc_datetime;
-use crate::migration::write_migrating;
+use crate::migration::edit_tags;
 use crate::names::{self, ALBUM_ARTIST_ATOM, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
 use crate::registry::{TagDefinition, TagRegistry};
 
@@ -202,16 +202,11 @@ pub fn extract_isrc_from_vendor(tag: &mut Tag) {
 /// Tag a single M4A file by opening it, applying the writer function,
 /// and saving the modified metadata back to disk.
 ///
-/// The save goes through [`write_migrating`]: it is made to a temporary copy
-/// that replaces the file only once confirmed, and old tag names in the file
-/// are handled at the same time.
+/// The save goes through [`edit_tags`]: one confirmed save, with old tag
+/// names in the file handled at the same time. Put every change to the file
+/// into the one `tag_writer`.
 pub fn tag_single_file(path: &Path, tag_writer: &dyn Fn(&mut Tag)) -> Result<(), String> {
-    let mut tag = Tag::read_from_path(path)
-        .map_err(|e| format!("Failed to read M4A metadata from {}: {}", path.display(), e))?;
-
-    tag_writer(&mut tag);
-
-    let report = write_migrating(&mut tag, path).map_err(|e| e.to_string())?;
+    let report = edit_tags(path, |tag| tag_writer(tag)).map_err(|e| e.to_string())?;
     if !report.removed.is_empty() {
         log::debug!(
             "Moved {} old tag name(s) in {}",

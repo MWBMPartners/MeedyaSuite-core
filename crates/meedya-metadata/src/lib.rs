@@ -31,6 +31,7 @@ pub mod codec_tags;
 pub mod common_tags;
 mod error;
 pub mod json_path;
+mod media_check;
 pub mod migration;
 pub mod names;
 pub mod playback_bounds;
@@ -45,12 +46,14 @@ pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
 pub use migration::{
-    migrate_old_names_in_file, plan_migration, plan_removals, plan_writes, write_migrating,
-    KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues,
+    edit_tags, migrate_old_names_in_file, plan_migration, plan_removals, plan_writes,
+    write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey,
+    TagSnapshot, TagValues,
 };
 pub use safe_save::SaveError;
 pub use tag_io::{
-    read_tags, write_acoustid_tags, write_registry_tags, write_replaygain_tags, write_tags, TagMap,
+    read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_replaygain_tags,
+    write_tags, TagMap,
 };
 pub use tag_registry::{
     AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias, TagDefinition, TagRegistry,
