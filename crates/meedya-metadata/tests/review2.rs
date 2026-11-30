@@ -8,6 +8,7 @@ mod common;
 
 use common::{write_apple_music, TestFile, IT, MM};
 use meedya_metadata::writer::{tag_single_file, write_last_modified, write_local_tags};
+use meedya_metadata::PlatformItem;
 use meedya_metadata::{
     codec_tags, edit_tags, set_common_tag, write_migrating, write_tags, CommonTag, SaveError,
 };
@@ -156,7 +157,8 @@ fn every_kind_of_change_fits_in_one_save() {
     let album = serde_json::json!({"attributes": {"upc": "0123", "recordLabel": "Warp"}});
     let report = edit_tags(&f.path, |tag| {
         write_apple_music(tag, &album, None);
-        write_local_tags(tag);
+        let found = serde_json::json!({"id": "1", "type": "albums"});
+        write_local_tags(tag, &PlatformItem::apple_music_album(&found).unwrap());
         codec_tags::write_lossless_tags(tag);
         write_last_modified(tag, Some("2024-03-01"));
         set_common_tag(tag, CommonTag::ReplayGainTrackGain, "-4.00 dB");

@@ -61,7 +61,7 @@
 #
 # Every [album.*], [track.*] and [itunes.*] entry, and every [local.*] entry
 # with a MeedyaMeta name, says `platform`: a key of [platforms], "neutral", or
-# "by_name" (the name pattern itself begins with the platform). A test checks
+# "by_name" (a song.link address, named SongLink<Platform>Url). A test checks
 # the names follow it.
 #
 # ## Optional keys on JSON entries
@@ -70,6 +70,9 @@
 #   auto_write      — `false`: the automatic pass skips the entry; the app
 #                     writes it itself. Default `true`.
 #   writes_standard — Also set this standard atom (only "aART" is supported).
+#                     Like fills_standard, a value already there is kept unless
+#                     the app asks to replace it.
+#   former_list     — The MeedyaMeta list an ID this entry replaces joins.
 #   fills_standard  — Standard atoms given the same value when the file has
 #                     none (never replaced): cnID, plID, atID, cprt, ©wrt,
 #                     ©gen, ©day, cpil, disk (the disc total).
@@ -650,6 +653,7 @@ read_aliases = [
 
 [itunes.itunes_song_id]
 platform = "itunes_store"
+former_list = { namespace = "meedya", name = "iTunesFormerSongIds" }
 json_path = "trackId"
 value_type = "u64"
 atoms = [
@@ -660,6 +664,7 @@ fills_standard = ["cnID"]
 
 [itunes.itunes_album_id]
 platform = "itunes_store"
+former_list = { namespace = "meedya", name = "iTunesFormerAlbumIds" }
 json_path = "collectionId"
 value_type = "u64"
 atoms = [
@@ -768,7 +773,7 @@ atoms = [
     { namespace = "itunes", name = "SourceStore" },
     { namespace = "meedya", name = "SourceStore" },
 ]
-value = "Apple Music"
+value = "name of the platform the file came from, for example Apple Music"
 source = "app"
 
 [local.encode_source]
@@ -784,7 +789,7 @@ scope = "track"
 atoms = [
     { namespace = "itunes", name = "iTunesMediaType" },
 ]
-value = "Music"
+value = "Music (songs only)"
 source = "app"
 
 [local.is_medley]
@@ -942,69 +947,287 @@ atoms = [
 value = "lyrics"
 source = "app"
 
-# song.link addresses for platforms with a fixed spelling. Others follow
-# `service_links` below.
-[local.apple_music_link]
-platform = "apple_music"
+# Addresses song.link reports for other services: `SongLink<Platform>Url`.
+# The old names are the ones MeedyaDL releases wrote.
+[local.song_link_apple_music]
+platform = "by_name"
 scope = "track"
 atoms = [
-    { namespace = "meedya", name = "AppleMusicUrl" },
+    { namespace = "meedya", name = "SongLinkAppleMusicUrl" },
 ]
 value = "web address of the release"
 source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AppleMusicUrl", to = [{ namespace = "meedya", name = "SongLinkAppleMusicUrl" }] },
+]
 
-[local.itunes_link]
+[local.song_link_itunes]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkiTunesUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "ItunesUrl", to = [{ namespace = "meedya", name = "SongLinkiTunesUrl" }] },
+]
+
+[local.song_link_spotify]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkSpotifyUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "SpotifyUrl", to = [{ namespace = "meedya", name = "SongLinkSpotifyUrl" }] },
+]
+
+[local.song_link_youtube]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkYouTubeUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "YoutubeUrl", to = [{ namespace = "meedya", name = "SongLinkYouTubeUrl" }] },
+]
+
+[local.song_link_youtube_music]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkYouTubeMusicUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "YoutubeMusicUrl", to = [{ namespace = "meedya", name = "SongLinkYouTubeMusicUrl" }] },
+]
+
+[local.song_link_amazon_music]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkAmazonMusicUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AmazonMusicUrl", to = [{ namespace = "meedya", name = "SongLinkAmazonMusicUrl" }] },
+]
+
+[local.song_link_amazon_store]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkAmazonStoreUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AmazonStoreUrl", to = [{ namespace = "meedya", name = "SongLinkAmazonStoreUrl" }] },
+]
+
+[local.song_link_anghami]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkAnghamiUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AnghamiUrl", to = [{ namespace = "meedya", name = "SongLinkAnghamiUrl" }] },
+]
+
+[local.song_link_audiomack]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkAudiomackUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AudiomackUrl", to = [{ namespace = "meedya", name = "SongLinkAudiomackUrl" }] },
+]
+
+[local.song_link_audius]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkAudiusUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "AudiusUrl", to = [{ namespace = "meedya", name = "SongLinkAudiusUrl" }] },
+]
+
+[local.song_link_bandcamp]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkBandcampUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "BandcampUrl", to = [{ namespace = "meedya", name = "SongLinkBandcampUrl" }] },
+]
+
+[local.song_link_boomplay]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkBoomplayUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "BoomplayUrl", to = [{ namespace = "meedya", name = "SongLinkBoomplayUrl" }] },
+]
+
+[local.song_link_deezer]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkDeezerUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "DeezerUrl", to = [{ namespace = "meedya", name = "SongLinkDeezerUrl" }] },
+]
+
+[local.song_link_google]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkGoogleUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "GoogleUrl", to = [{ namespace = "meedya", name = "SongLinkGoogleUrl" }] },
+]
+
+[local.song_link_google_store]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkGoogleStoreUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "GoogleStoreUrl", to = [{ namespace = "meedya", name = "SongLinkGoogleStoreUrl" }] },
+]
+
+[local.song_link_napster]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkNapsterUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "NapsterUrl", to = [{ namespace = "meedya", name = "SongLinkNapsterUrl" }] },
+]
+
+[local.song_link_pandora]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkPandoraUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "PandoraUrl", to = [{ namespace = "meedya", name = "SongLinkPandoraUrl" }] },
+]
+
+[local.song_link_soundcloud]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkSoundcloudUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "SoundcloudUrl", to = [{ namespace = "meedya", name = "SongLinkSoundcloudUrl" }] },
+]
+
+[local.song_link_spinrilla]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkSpinrillaUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "SpinrillaUrl", to = [{ namespace = "meedya", name = "SongLinkSpinrillaUrl" }] },
+]
+
+[local.song_link_tidal]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkTidalUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "TidalUrl", to = [{ namespace = "meedya", name = "SongLinkTidalUrl" }] },
+]
+
+[local.song_link_yandex]
+platform = "by_name"
+scope = "track"
+atoms = [
+    { namespace = "meedya", name = "SongLinkYandexUrl" },
+]
+value = "web address of the release"
+source = "song.link (Odesli)"
+read_aliases = [
+    { namespace = "meedya", name = "YandexUrl", to = [{ namespace = "meedya", name = "SongLinkYandexUrl" }] },
+]
+
+[local.song_link_other]
+platform = "by_name"
+scope = "track"
+name_pattern = { namespace = "meedya", name = "SongLink{Platform}Url" }
+value = "web address of the release on a service not listed above"
+source = "song.link (Odesli)"
+description = "Platform is the song.link key with a capital first letter (service_link_name)."
+
+[local.itunes_former_song_ids]
 platform = "itunes_store"
 scope = "track"
 atoms = [
-    { namespace = "meedya", name = "iTunesUrl" },
+    { namespace = "meedya", name = "iTunesFormerSongIds" },
 ]
-value = "web address of the release"
-source = "song.link (Odesli)"
-read_aliases = [
-    { namespace = "meedya", name = "ItunesUrl", to = [{ namespace = "meedya", name = "iTunesUrl" }] },
-]
+value = "several values in one tag: IDs this file held before"
+source = "iTunes Search API"
+description = "The library only ever adds to it, when it replaces the current ID."
 
-[local.spotify_link]
-platform = "spotify"
+[local.itunes_former_album_ids]
+platform = "itunes_store"
 scope = "track"
 atoms = [
-    { namespace = "meedya", name = "SpotifyUrl" },
+    { namespace = "meedya", name = "iTunesFormerAlbumIds" },
 ]
-value = "web address of the release"
-source = "song.link (Odesli)"
-
-[local.youtube_link]
-platform = "youtube"
-scope = "track"
-atoms = [
-    { namespace = "meedya", name = "YouTubeUrl" },
-]
-value = "web address of the release"
-source = "song.link (Odesli)"
-read_aliases = [
-    { namespace = "meedya", name = "YoutubeUrl", to = [{ namespace = "meedya", name = "YouTubeUrl" }] },
-]
-
-[local.youtube_music_link]
-platform = "youtube_music"
-scope = "track"
-atoms = [
-    { namespace = "meedya", name = "YouTubeMusicUrl" },
-]
-value = "web address of the release"
-source = "song.link (Odesli)"
-read_aliases = [
-    { namespace = "meedya", name = "YoutubeMusicUrl", to = [{ namespace = "meedya", name = "YouTubeMusicUrl" }] },
-]
-
-[local.service_links]
-platform = "by_name"
-scope = "track"
-name_pattern = { namespace = "meedya", name = "{Platform}Url" }
-value = "web address of the release on another service"
-source = "song.link (Odesli)"
-description = "Platform is the platform spelling in [platforms], or for any other service its song.link key with a capital first letter, for example TidalUrl (service_link_name)."
+value = "several values in one tag: IDs this file held before"
+source = "iTunes Search API"
+description = "The library only ever adds to it, when it replaces the current ID."
 
 [local.lyrics]
 scope = "track"

@@ -33,7 +33,7 @@ use crate::platform::PlatformItem;
 use crate::safe_save::{io_error, save, SaveError, StepError, Target};
 use crate::save_settings::{with_retries, PendingRetry, SaveFailure, SaveSettings};
 use crate::tag_registry::{TagRegistry, TagScope};
-use crate::writer::fill_standard_atom;
+use crate::writer::{write_entry, Entry, StandardAtoms};
 
 /// A map of common tags to their values (supports multi-value fields).
 pub type TagMap = HashMap<CommonTag, Vec<String>>;
@@ -338,9 +338,12 @@ pub fn write_acoustid_tags(
 /// `auto_write = false` are skipped.
 ///
 /// The freeform names are meant for MP4 files, which are written with
-/// `mp4ameta` as [`write_tags`] describes; only there are an entry's
-/// `writes_standard` and `fills_standard` atoms written. No naming has been
-/// agreed for other formats: they get what they got before.
+/// `mp4ameta` as [`write_tags`] describes; only there are an entry's standard
+/// atoms and former-ID list written. No naming has been agreed for other
+/// formats: they get what they got before.
+///
+/// A standard atom already set is kept; [`write_registry_tags_with`] can
+/// replace it.
 ///
 /// Returns the number of entries that had a value.
 pub fn write_registry_tags(
@@ -348,6 +351,17 @@ pub fn write_registry_tags(
     registry: &TagRegistry,
     item: &PlatformItem<'_>,
     scope: TagScope,
+) -> Result<usize, MetadataError> {
+    write_registry_tags_with(path, registry, item, scope, StandardAtoms::Keep)
+}
+
+/// [`write_registry_tags`], saying what happens to standard atoms already set.
+pub fn write_registry_tags_with(
+    path: &Path,
+    registry: &TagRegistry,
+    item: &PlatformItem<'_>,
+    scope: TagScope,
+    standard: StandardAtoms,
 ) -> Result<usize, MetadataError> {
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
@@ -375,18 +389,20 @@ pub fn write_registry_tags(
     if is_mp4(path)? {
         edit_tags(path, |tag| {
             for (def, value) in values {
-                for atom in &def.atoms {
-                    tag.set_data(
-                        FreeformIdent::new_borrowed(&atom.namespace, &atom.name),
-                        Data::Utf8(value.clone()),
-                    );
-                }
-                for standard in &def.fills_standard {
-                    fill_standard_atom(tag, standard, &value);
-                }
-                if def.writes_standard.is_some() {
-                    tag.set_album_artist(value);
-                }
+                let atoms: Vec<(&str, &str)> = def
+                    .atoms
+                    .iter()
+                    .map(|a| (a.namespace.as_str(), a.name.as_str()))
+                    .collect();
+                let entry = Entry {
+                    atoms: &atoms,
+                    former_list: def
+                        .former_list
+                        .as_ref()
+                        .map(|a| (a.namespace.as_str(), a.name.as_str())),
+                    standard: def.fills_standard.iter().chain(&def.writes_standard),
+                };
+                write_entry(tag, entry, value, standard);
             }
         })?;
         return Ok(count);

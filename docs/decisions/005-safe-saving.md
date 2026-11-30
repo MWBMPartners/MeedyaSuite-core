@@ -7,4 +7,4 @@
 - **Implemented in:** `src/safe_save.rs`, `src/migration.rs`.
 - **Issue:** #115
 - **Supersedes:** nothing.
-- **Superseded in part by:** D-008
+- **Superseded in part by:** D-008, D-023

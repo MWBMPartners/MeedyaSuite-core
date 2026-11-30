@@ -19,6 +19,7 @@ pub const STANDARD_NAMESPACES: &[(&str, &str)] =
 /// tools. Each variant includes the common freeform atom name and
 /// equivalent names in other tagging systems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CommonTag {
     // --- Core identifiers ---
     /// International Standard Recording Code

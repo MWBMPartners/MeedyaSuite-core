@@ -66,11 +66,12 @@ pub fn values(tag: &Tag, namespace: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `value` with the `id` an Apple Music answer always carries.
-pub fn identified(value: &serde_json::Value) -> serde_json::Value {
+/// `value` with the `id` and `type` an Apple Music answer carries.
+pub fn identified(value: &serde_json::Value, kind: &str) -> serde_json::Value {
     let mut value = value.clone();
     if let Some(object) = value.as_object_mut() {
         object.entry("id").or_insert_with(|| "1".into());
+        object.entry("type").or_insert_with(|| kind.into());
     }
     value
 }
@@ -81,7 +82,8 @@ pub fn write_apple_music(
     album: &serde_json::Value,
     track: Option<&serde_json::Value>,
 ) {
-    let (album, track) = (identified(album), track.map(identified));
+    let album = identified(album, "albums");
+    let track = track.map(|t| identified(t, "songs"));
     let item = match &track {
         Some(track) => PlatformItem::apple_music_track(&album, track),
         None => PlatformItem::apple_music_album(&album),
@@ -91,7 +93,7 @@ pub fn write_apple_music(
 
 /// The path writer, for an Apple Music album.
 pub fn write_apple_music_album(path: &std::path::Path, album: &serde_json::Value) {
-    let album = identified(album);
+    let album = identified(album, "albums");
     let item = PlatformItem::apple_music_album(&album).expect("an Apple Music answer");
     write_registry_tags(path, TagRegistry::bundled(), &item, TagScope::Album).unwrap();
 }

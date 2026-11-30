@@ -35,6 +35,7 @@ static BUNDLED: LazyLock<TagRegistry> = LazyLock::new(|| {
 
 /// Which scope a tag belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TagScope {
     /// Written to every file in a collection (same value per file).
     Album,
@@ -80,6 +81,8 @@ pub struct TagDefinition {
     pub writes_standard: Option<String>,
     /// Standard atoms given the same value when the file has none.
     pub fills_standard: Vec<String>,
+    /// The list an ID this entry replaces is added to.
+    pub former_list: Option<AtomTarget>,
     /// Whose names these are: a `[platforms]` key, "neutral" or "by_name".
     pub platform: Option<String>,
     /// Old names: accepted when reading, never written.
@@ -131,6 +134,7 @@ pub struct ReadAlias {
 
 /// How to recognise an old value that is known to be wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KnownWrong {
     /// The value is a JSON array written as text (a list of album IDs stored
     /// where a date belongs).
@@ -172,6 +176,7 @@ pub struct KnownAtom<'a> {
 
 /// Rules for converting a JSON value to a metadata string.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TagValueType {
     /// Direct string value.
     String,
@@ -237,6 +242,7 @@ struct RawTagDefinition {
     writes_standard: Option<String>,
     #[serde(default)]
     fills_standard: Vec<String>,
+    former_list: Option<RawAtom>,
     platform: Option<String>,
     #[serde(default)]
     read_aliases: Vec<RawAlias>,
@@ -483,6 +489,7 @@ fn convert_definition(
     Ok(TagDefinition {
         platform: check_platform(&id, raw.platform)?,
         fills_standard: raw.fills_standard,
+        former_list: raw.former_list.map(|a| convert_atom(a, namespaces)),
         atoms: convert_atoms(raw.atoms, namespaces),
         read_aliases: convert_aliases(&id, raw.read_aliases, namespaces)?,
         id,

@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 249 | Stable (two co-existing surfaces) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 277 | Stable (two co-existing surfaces) |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 760 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
+**Total: 788 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -327,7 +327,8 @@ Tag schemas, metadata read/write, and a config-driven TOML tag registry. Two par
 ```rust
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
-pub use hard_links::{finish_interrupted_save, finish_interrupted_saves, Finished,
+pub use hard_links::{discard_interrupted_save, finish_interrupted_save,
+                     finish_interrupted_saves, force_finish_interrupted_save, Closed, Finished,
                      LinkJournal, LinkRecord};
 pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
@@ -337,7 +338,7 @@ pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_m
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
 pub use save_settings::{after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure,
-                        SaveSettings};
+                        SaveSettings, SaveWarning};
 pub use tag_io::{read_tags, set_common_tag, write_acoustid_tags, write_registry_tags,
                  write_replaygain_tags, write_tags, write_tags_with, TagMap};
 pub use tag_registry::{AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias,
@@ -356,7 +357,7 @@ old name in it to its new name (`write_migrating`, or
 - **`names`** — constants for the namespaces and tag names. Use them.
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
-- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy takes the file's place, under every one of its names or none. `edit_tags_with` / `write_tags_with` take `SaveSettings` (folders to find hard links in, folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`) and return `SaveFailure` (`RetryLater` with a `PendingRetry`, `Final`, `Cancelled`); `finish_interrupted_saves` and `remove_leftover_save_files` are for start-up. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; `SaveError`, `FailureClass`, `SaveFailure`, `LeftoverKept` and `Finished` are `#[non_exhaustive]`, so match them with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
+- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`, so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
 
 #### Surface 1: `lofty`-backed (multi-format)
 
@@ -366,7 +367,7 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
   - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>` (MP4: `mp4ameta`; empty values skipped)
-  - `write_registry_tags(path, registry: &TagRegistry, item: &PlatformItem, scope: TagScope) -> Result<usize>`
+  - `write_registry_tags(path, registry: &TagRegistry, item: &PlatformItem, scope: TagScope) -> Result<usize>` (`write_registry_tags_with` also takes `StandardAtoms`)
   - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>`
   - `write_replaygain_tags(path, result: &ReplayGainResult) -> Result<()>`
 - **`tag_registry`** — The one parser of the tag list. `TagRegistry::bundled()`, `from_toml`, `all_atoms()` (old names included, for readers), `local_tags`, `TagDefinition::value_from(json)`. `TagValueType` includes `UtcDateTime`.
@@ -378,10 +379,10 @@ For the App Store distribution path. No subprocess spawning, no `lofty` dependen
 
 - **`registry`** — The same list in `mp4ameta`-friendly types. `TAG_REGISTRY` static; functions `extract_json_value`, `value_to_string`, `all_known_paths`, `all_atoms`.
 - **`writer`** — Apple Music JSON → freeform atoms:
-  - `write_tags_from_registry(tag, registry, item: &PlatformItem)` — one platform's tags; skips `auto_write = false` entries; sets `aART` from the album artist name and fills the platform's standard atoms when absent
-  - `fill_standard_atom(tag, atom, value) -> bool` — never replaces a value; `FILLABLE_ATOMS` lists the atoms
+  - `write_tags_from_registry(tag, registry, item: &PlatformItem)` — one platform's tags; skips `auto_write = false` entries; keeps former iTunes IDs; fills standard atoms (`aART` included) when absent; `write_tags_from_registry_with(.., StandardAtoms::Replace)` replaces them
+  - `fill_standard_atom(tag, atom, value) -> bool` / `set_standard_atom(.., StandardAtoms)`; `FILLABLE_ATOMS` lists the atoms
   - `write_last_modified(tag, date) -> bool` — `MeedyaMeta:LastModified` + `AlbumLastModified`, only for files the current download saved
-  - `write_local_tags(tag)` — SourceStore / EncodeSource / iTunesMediaType / isMedley
+  - `write_local_tags(tag, item: &PlatformItem)` — SourceStore (the platform's name) / EncodeSource / iTunesMediaType (songs only) / isMedley
   - `extract_isrc_from_vendor(tag)` — reconciles Apple's Vendor tag with the standard ISRC atom
   - `tag_single_file(path, tag_writer)` (applies the old-name rule), `tag_directory_recursive`, `is_m4a`, `collect_m4a_files`
 - **`codec_tags`** — Codec ID tags:
@@ -617,7 +618,7 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 1. Download via MeedyaDL pipeline (out of scope here)
 2. item = meedya_metadata::PlatformItem::apple_music_track(album_json, track_json)?
    meedya_metadata::writer::write_tags_from_registry(tag, &TAG_REGISTRY, &item)
-3. meedya_metadata::writer::write_local_tags(tag)        // SourceStore etc.
+3. meedya_metadata::writer::write_local_tags(tag, &item) // SourceStore etc.
 4. meedya_metadata::codec_tags::apply_codec_metadata_tags(path, &codec)
 5. meedya_metadata::writer::extract_isrc_from_vendor(tag)
 ```

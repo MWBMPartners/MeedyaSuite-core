@@ -31,3 +31,10 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-016 | 2026-11-30 | [Which failed saves are tried again](016-save-retries.md) | Current |
 | D-017 | 2026-11-30 | [Left-over temporary files are removed, carefully](017-leftover-cleanup.md) | Current |
 | D-018 | 2026-11-30 | [This saving is the standard for every MeedyaSuite app](018-saving-standard.md) | Current |
+| D-019 | 2026-11-30 | [Addresses from song.link are named for song.link](019-song-link-names.md) | Current |
+| D-020 | 2026-11-30 | [Former iTunes Store IDs are kept](020-itunes-former-ids.md) | Current |
+| D-021 | 2026-11-30 | [Standard atoms another party set are kept](021-standard-atoms-kept.md) | Current |
+| D-022 | 2026-11-30 | [Drives that can do less are saved with a warning](022-drive-limits.md) | Current |
+| D-023 | 2026-11-30 | [The modification date becomes now, unless the app keeps it](023-modification-date.md) | Current |
+| D-024 | 2026-11-30 | [Three saving rules can never be switched off](024-never-switchable.md) | Current |
+| D-025 | 2026-11-30 | [Clean-up may delete a half-written copy of an intact file](025-cleanup-half-written.md) | Current |

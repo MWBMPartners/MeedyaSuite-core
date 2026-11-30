@@ -66,6 +66,44 @@ fn no_two_entries_write_the_same_tag_ignoring_case() {
     );
 }
 
+/// Names differing only in capitals invite mistakes. The only ones allowed
+/// are a rename that changes capitals, a name recognised beside the live one,
+/// and one old pair that meant two different things.
+#[test]
+fn no_two_names_differ_only_in_capitals() {
+    let aliases: Vec<&ReadAlias> = bundled()
+        .album_tags
+        .iter()
+        .chain(&bundled().track_tags)
+        .chain(&bundled().itunes_tags)
+        .flat_map(|d| &d.read_aliases)
+        .chain(bundled().local_tags.iter().flat_map(|d| &d.read_aliases))
+        .collect();
+    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for name in live_names().union(&old_names()) {
+        groups
+            .entry(name.to_lowercase())
+            .or_default()
+            .insert(name.clone());
+    }
+    for (_, group) in groups.into_iter().filter(|(_, g)| g.len() > 1) {
+        let old_pair = ["MeedyaMeta:AppleMusicURL", "MeedyaMeta:AppleMusicUrl"];
+        if group.iter().eq(old_pair.iter()) {
+            assert!(group.iter().all(|n| old_names().contains(n)));
+            continue;
+        }
+        let live: Vec<_> = group.intersection(&live_names()).cloned().collect();
+        assert_eq!(live.len(), 1, "{group:?}");
+        for old in group.iter().filter(|n| **n != live[0]) {
+            let explained = aliases
+                .iter()
+                .filter(|a| format!("{}:{}", a.namespace, a.name) == *old)
+                .all(|a| a.never_move || a.to.iter().any(|t| full(t) == live[0]));
+            assert!(explained, "{old} differs from {} only in capitals", live[0]);
+        }
+    }
+}
+
 #[test]
 fn no_old_name_equals_a_live_name() {
     let both: Vec<_> = old_names().intersection(&live_names()).cloned().collect();
@@ -260,6 +298,7 @@ fn both_loaders_load_the_bundled_file_and_agree() {
             assert_eq!(x.description, y.description);
             assert_eq!(x.platform, y.platform);
             assert_eq!(x.fills_standard, y.fills_standard);
+            assert_eq!(x.former_list, y.former_list);
             let xa: Vec<String> = x.atoms.iter().map(full).collect();
             let ya: Vec<String> = y
                 .atoms
@@ -358,7 +397,10 @@ fn every_platform_specific_name_begins_with_its_platform() {
             }
             "by_name" => {
                 for name in &names {
-                    assert!(name.starts_with("{Platform}"), "{entry}: {name}");
+                    assert!(
+                        name.starts_with("SongLink") && name.ends_with("Url"),
+                        "{entry}: {name}"
+                    );
                 }
             }
             key => {
@@ -650,4 +692,25 @@ fn docs_tables_match_the_list() {
     let doc = read(PATH);
     let (prose, _) = doc.split_once(MARKER).expect("marker line in docs/tags.md");
     check_generated(PATH, format!("{prose}{MARKER}\n{}", tables()));
+}
+
+/// Apps must keep working when a later release adds a case.
+#[test]
+fn every_public_enum_leaves_room_for_new_cases() {
+    for entry in std::fs::read_dir(manifest("src")).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut marked = false;
+        for line in source.lines() {
+            let line = line.trim();
+            if line == "#[non_exhaustive]" {
+                marked = true;
+            } else if line.starts_with("pub enum ") {
+                assert!(marked, "{}: {line} needs #[non_exhaustive]", path.display());
+                marked = false;
+            } else if line.is_empty() {
+                marked = false;
+            }
+        }
+    }
 }

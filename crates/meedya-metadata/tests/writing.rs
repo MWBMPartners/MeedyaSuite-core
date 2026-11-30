@@ -221,3 +221,51 @@ fn acoustid_tags_reach_the_file() {
     let read = read_tags(&f.path).unwrap();
     assert_eq!(read[&CommonTag::AcoustId], ["abc"]);
 }
+
+/// A save of any other format must show the audio is unchanged.
+#[test]
+fn every_other_format_is_saved_with_its_audio_verified() {
+    for (ext, bytes) in [
+        ("flac", include_bytes!("fixtures/tone.flac").as_slice()),
+        ("mp3", include_bytes!("fixtures/tone.mp3")),
+        ("aac", include_bytes!("fixtures/tone.aac")),
+        ("wv", include_bytes!("fixtures/tone.wv")),
+        ("wav", include_bytes!("fixtures/tone.wav")),
+        ("aiff", include_bytes!("fixtures/tone.aiff")),
+        ("ogg", include_bytes!("fixtures/tone.ogg")),
+        ("opus", include_bytes!("fixtures/tone.opus")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("t.{ext}"));
+        std::fs::write(&path, bytes).unwrap();
+        // A first write creates the tag; a second grows it.
+        for title in ["T".to_string(), "T".repeat(70_000)] {
+            write_tags(
+                &path,
+                &[
+                    (CommonTag::Title, title.clone()),
+                    (CommonTag::Artist, "A".into()),
+                    (CommonTag::AcoustId, "id".into()),
+                ],
+            )
+            .unwrap_or_else(|e| panic!("{ext}: {e}"));
+            let read = read_tags(&path).unwrap();
+            assert_eq!(read[&CommonTag::Title], [title], "{ext}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{ext}");
+    }
+}
+
+/// A file whose audio cannot be read for checking is refused and left alone.
+#[test]
+fn a_format_that_cannot_be_verified_is_refused_with_the_reason() {
+    let mut bytes = include_bytes!("fixtures/tone.wav").to_vec();
+    // The audio chunk claims more than the file holds.
+    bytes.truncate(bytes.len() / 2);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.wav");
+    std::fs::write(&path, &bytes).unwrap();
+    let error = write_tags(&path, &[(CommonTag::Title, "T".into())]).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "{error}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

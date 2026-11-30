@@ -385,7 +385,7 @@ fn live_and_unknown_names_are_never_removed() {
         (it("ReleaseDate"), &["2024-01-01"]),
         (it("BARCODE"), &["1"]),
         (it("SomeoneElses"), &["x"]),
-        (mm("AppleMusicUrl"), &["https://x"]),
+        (mm("SongLinkAppleMusicUrl"), &["https://x"]),
     ]);
     assert_eq!(
         plan_migration(MigrationRules::bundled(), &s, &s),

@@ -16,6 +16,7 @@ use crate::names::{self, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
 /// written. Downstream crates (e.g., `meedya-codecs`) define the full
 /// codec enum — this enum covers only what the tag writer needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CodecKind {
     /// Apple Lossless Audio Codec.
     Lossless,

@@ -62,6 +62,8 @@ pub struct TagDefinition {
     pub writes_standard: Option<String>,
     /// Standard atoms given the same value when the file has none.
     pub fills_standard: Vec<String>,
+    /// The list an ID this entry replaces is added to.
+    pub former_list: Option<tag_registry::AtomTarget>,
     /// Whose names these are: a platform key, "neutral" or "by_name".
     pub platform: Option<String>,
     /// Old names: accepted when reading, never written.
@@ -137,6 +139,7 @@ fn convert_definition(def: &tag_registry::TagDefinition) -> TagDefinition {
         auto_write: def.auto_write,
         writes_standard: def.writes_standard.clone(),
         fills_standard: def.fills_standard.clone(),
+        former_list: def.former_list.clone(),
         platform: def.platform.clone(),
         read_aliases: def.read_aliases.clone(),
         standard: def.standard.clone(),

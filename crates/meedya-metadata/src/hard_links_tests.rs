@@ -1262,3 +1262,65 @@ fn forcing_keeps_the_old_content_a_user_changed() {
     // Their change stays under the names that held it.
     assert_eq!(std::fs::read(&old[0]).unwrap(), b"edited since");
 }
+
+#[test]
+fn a_save_that_changes_the_audio_of_another_format_is_refused() {
+    let original: &[u8] = include_bytes!("../tests/fixtures/tone.flac");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.flac");
+    std::fs::write(&path, original).unwrap();
+    let folder = dir.path().to_owned();
+    // Something damages the audio of the copy after it was written.
+    let result = fault::with(
+        move |step| {
+            if step == Step::Copied {
+                for entry in std::fs::read_dir(&folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension().is_some_and(|e| e == "tmp") {
+                        let mut bytes = std::fs::read(&path).unwrap();
+                        let at = bytes.len() - 40;
+                        bytes[at] ^= 1;
+                        std::fs::write(&path, bytes).unwrap();
+                    }
+                }
+            }
+            Ok(())
+        },
+        || {
+            crate::tag_io::write_tags(&path, &[(crate::CommonTag::Title, "T".into())])
+                .map_err(|e| e.to_string())
+        },
+    )
+    .unwrap();
+    // `lofty` rewrites only the tags, so the damaged audio reaches the check.
+    let error = result.unwrap_err();
+    assert!(error.contains("audio data"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn a_name_another_program_deletes_part_way_is_left_deleted() {
+    let w = World::new();
+    let mut sorted = w.names.clone();
+    sorted.sort();
+    let second = sorted[1].clone();
+    let deleted = second.clone();
+    let result = fault::with(
+        move |step| {
+            if step == Step::Rename(1) {
+                std::fs::remove_file(&deleted).unwrap();
+            }
+            Ok(())
+        },
+        || w.save(),
+    )
+    .unwrap();
+    let error = result.unwrap_err();
+    assert!(matches!(error, SaveError::Io { .. }), "{error}");
+    assert!(!second.exists());
+    for name in w.names.iter().filter(|n| **n != second) {
+        assert_eq!(std::fs::read(name).unwrap(), SILENCE);
+    }
+    assert!(w.temporaries().is_empty());
+    assert!(w.journal.0.borrow().is_empty());
+}

@@ -12,7 +12,7 @@ use mp4ameta::{Data, Fourcc, FreeformIdent, Tag};
 
 use crate::json_path::normalise_utc_datetime;
 use crate::migration::edit_tags;
-use crate::names::{self, ALBUM_ARTIST_ATOM, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
+use crate::names::{self, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
 use crate::platform::PlatformItem;
 use crate::registry::{TagDefinition, TagRegistry};
 use crate::tag_registry::TagScope;
@@ -20,6 +20,17 @@ use crate::tag_registry::TagScope;
 // ============================================================
 // Registry-Driven Tag Writing
 // ============================================================
+
+/// What to do with a standard MP4 atom that already holds a value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StandardAtoms {
+    /// Leave it: someone else, usually the download tool, set it.
+    #[default]
+    Keep,
+    /// Replace it with the platform's value.
+    Replace,
+}
 
 /// Write one platform's tags from the registry to an M4A file's metadata.
 ///
@@ -30,14 +41,27 @@ use crate::tag_registry::TagScope;
 ///
 /// Entries with `auto_write = false` are skipped: the app writes those itself
 /// (see [`PlatformItem::app_written_tags`] and [`write_last_modified`]). Old
-/// names (`read_aliases`) are never written. Where the platform has a standard
-/// atom for a value (`fills_standard`) it is written too, if the file has none.
+/// names (`read_aliases`) are never written. An ID an entry replaces joins its
+/// former-ID list. Where the platform has a standard atom for a value
+/// (`fills_standard`, `writes_standard`) it is written too, if the file has
+/// none; [`write_tags_from_registry_with`] can replace one instead.
 ///
 /// # Arguments
 /// * `tag` — Mutable reference to an open MP4 tag
 /// * `registry` — The tag registry (typically `&TAG_REGISTRY`)
 /// * `item` — The platform's answer for this file
 pub fn write_tags_from_registry(tag: &mut Tag, registry: &TagRegistry, item: &PlatformItem<'_>) {
+    write_tags_from_registry_with(tag, registry, item, StandardAtoms::Keep);
+}
+
+/// [`write_tags_from_registry`], saying what happens to standard atoms
+/// already set.
+pub fn write_tags_from_registry_with(
+    tag: &mut Tag,
+    registry: &TagRegistry,
+    item: &PlatformItem<'_>,
+    standard: StandardAtoms,
+) {
     for scope in [TagScope::Album, TagScope::Track] {
         let defs = item.definitions(
             scope,
@@ -46,51 +70,129 @@ pub fn write_tags_from_registry(tag: &mut Tag, registry: &TagRegistry, item: &Pl
             &registry.itunes_tags,
         );
         if let (Some(defs), Some(json)) = (defs, item.json(scope)) {
-            write_definitions(tag, defs, json);
+            write_definitions(tag, defs, json, standard);
         }
     }
 }
 
-fn write_definitions(tag: &mut Tag, defs: &[TagDefinition], json: &serde_json::Value) {
+fn write_definitions(
+    tag: &mut Tag,
+    defs: &[TagDefinition],
+    json: &serde_json::Value,
+    standard: StandardAtoms,
+) {
     for def in defs.iter().filter(|d| d.auto_write) {
         let Some(value) = def.value_from(json) else {
             continue;
         };
-        for atom in &def.atoms {
-            tag.set_data(
-                FreeformIdent::new_borrowed(atom.namespace, &atom.name),
-                Data::Utf8(value.clone()),
-            );
-        }
-        for standard in &def.fills_standard {
-            fill_standard_atom(tag, standard, &value);
-        }
-        if def.writes_standard.as_deref() == Some(ALBUM_ARTIST_ATOM) {
-            tag.set_album_artist(value);
-        }
+        let atoms: Vec<(&str, &str)> = def
+            .atoms
+            .iter()
+            .map(|a| (a.namespace, a.name.as_str()))
+            .collect();
+        let entry = Entry {
+            atoms: &atoms,
+            former_list: def
+                .former_list
+                .as_ref()
+                .map(|a| (a.namespace.as_str(), a.name.as_str())),
+            standard: def.fills_standard.iter().chain(&def.writes_standard),
+        };
+        write_entry(tag, entry, value, standard);
     }
 }
 
-/// The standard atoms [`fill_standard_atom`] can fill.
+/// What writing one registry entry's value touches.
+pub(crate) struct Entry<'a, S: Iterator<Item = &'a String>> {
+    pub(crate) atoms: &'a [(&'a str, &'a str)],
+    pub(crate) former_list: Option<(&'a str, &'a str)>,
+    pub(crate) standard: S,
+}
+
+pub(crate) fn write_entry<'a, S: Iterator<Item = &'a String>>(
+    tag: &mut Tag,
+    entry: Entry<'a, S>,
+    value: String,
+    standard: StandardAtoms,
+) {
+    if let Some(list) = entry.former_list {
+        if !retire_ids(tag, entry.atoms, list, &value) {
+            return;
+        }
+    }
+    for (namespace, name) in entry.atoms {
+        tag.set_data(
+            FreeformIdent::new_borrowed(namespace, name),
+            Data::Utf8(value.clone()),
+        );
+    }
+    for atom in entry.standard {
+        set_standard_atom(tag, atom, &value, standard);
+    }
+}
+
+/// Add the IDs about to be replaced by `new` to the former-ID list, which is
+/// only ever added to. `false`: the list holds something that is not text, so
+/// an old ID could not be kept and nothing should be replaced.
+fn retire_ids(
+    tag: &mut Tag,
+    atoms: &[(&str, &str)],
+    (namespace, name): (&str, &str),
+    new: &str,
+) -> bool {
+    let replaced: Vec<String> = atoms
+        .iter()
+        .flat_map(|(ns, n)| {
+            let ident = FreeformIdent::new_borrowed(ns, n);
+            tag.strings_of(&ident)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|id| !id.is_empty() && id != new)
+        .collect();
+    if replaced.is_empty() {
+        return true;
+    }
+    let list = FreeformIdent::new_borrowed(namespace, name);
+    let mut listed: Vec<String> = tag.strings_of(&list).map(str::to_owned).collect();
+    if listed.len() != tag.data_of(&list).count() {
+        return false;
+    }
+    for id in replaced {
+        if !listed.contains(&id) {
+            tag.add_data(list, Data::Utf8(id.clone()));
+            listed.push(id);
+        }
+    }
+    true
+}
+
+/// The standard atoms the writers set.
 ///
 /// Not `rtng`: published descriptions disagree on its value for "explicit".
 /// Not `trkn`: its total counts one disc, the catalogue's counts the release.
-pub const FILLABLE_ATOMS: [&str; 9] = [
-    "cnID", "plID", "atID", "cprt", "©wrt", "©gen", "©day", "cpil", "disk",
+pub const FILLABLE_ATOMS: [&str; 10] = [
+    "cnID", "plID", "atID", "cprt", "©wrt", "©gen", "©day", "cpil", "disk", "aART",
 ];
 
-/// Give a standard MP4 atom a value **only when the file has none**; a value
-/// already there is never replaced. Returns whether it wrote. Nothing is
-/// written for an atom not in [`FILLABLE_ATOMS`], or a value it cannot hold.
+/// Give a standard MP4 atom a value **only when the file has none**. Returns
+/// whether it wrote. See [`set_standard_atom`].
+pub fn fill_standard_atom(tag: &mut Tag, atom: &str, value: &str) -> bool {
+    set_standard_atom(tag, atom, value, StandardAtoms::Keep)
+}
+
+/// Give a standard MP4 atom a value, keeping or replacing one already there as
+/// `existing` says. Returns whether it wrote. Nothing is written for an atom
+/// not in [`FILLABLE_ATOMS`], or a value it cannot hold.
 ///
 /// `disk` takes the number of discs (the disc total).
-pub fn fill_standard_atom(tag: &mut Tag, atom: &str, value: &str) -> bool {
+pub fn set_standard_atom(tag: &mut Tag, atom: &str, value: &str, existing: StandardAtoms) -> bool {
     if value.is_empty() {
         return false;
     }
-    let absent = |tag: &Tag, name: &[u8; 4]| tag.data_of(&Fourcc(*name)).next().is_none();
+    let replace = existing == StandardAtoms::Replace;
     let integer = |tag: &mut Tag, name: &[u8; 4], bytes: Option<Vec<u8>>| match bytes {
-        Some(bytes) if absent(tag, name) => {
+        Some(bytes) if replace || tag.data_of(&Fourcc(*name)).next().is_none() => {
             tag.set_data(Fourcc(*name), Data::BeSigned(bytes));
             true
         }
@@ -115,24 +217,28 @@ pub fn fill_standard_atom(tag: &mut Tag, atom: &str, value: &str) -> bool {
             };
             integer(tag, b"cpil", flag)
         }
-        "cprt" if tag.copyright().is_none() => {
+        "cprt" if replace || tag.copyright().is_none() => {
             tag.set_copyright(value);
             true
         }
-        "©wrt" if tag.composer().is_none() => {
+        "©wrt" if replace || tag.composer().is_none() => {
             tag.set_composer(value);
             true
         }
-        "©day" if tag.year().is_none() => {
+        "©day" if replace || tag.year().is_none() => {
             tag.set_year(value);
             true
         }
         // `genre` also reads the older numbered `gnre` atom.
-        "©gen" if tag.genre().is_none() => {
+        "©gen" if replace || tag.genre().is_none() => {
             tag.set_genre(value);
             true
         }
-        "disk" if tag.total_discs().is_none() => {
+        "aART" if replace || tag.album_artist().is_none() => {
+            tag.set_album_artist(value);
+            true
+        }
+        "disk" if replace || tag.total_discs().is_none() => {
             match value.parse::<u16>().ok().filter(|n| *n > 0) {
                 Some(n) => {
                     tag.set_total_discs(n);
@@ -177,36 +283,38 @@ pub fn write_last_modified(tag: &mut Tag, date: Option<&str>) -> bool {
 // Always-On Local Tags
 // ============================================================
 
-/// Write always-on local tags that don't require any API calls.
+/// Write the local tags for a file that came from a platform, without any
+/// API calls of its own.
 ///
-/// Tags written:
-///   - `SourceStore = Apple Music` (iTunes + MeedyaMeta namespaces)
+/// `item` is the answer of the platform the file came from. Tags written:
+///   - `SourceStore` = the platform's name (iTunes + MeedyaMeta namespaces)
 ///   - `EncodeSource = Web`
-///   - `iTunesMediaType = Music`
+///   - `iTunesMediaType = Music`, only when the platform says it is a song
 ///   - `isMedley = Y` (only when title contains "Medley", case-insensitive)
-pub fn write_local_tags(tag: &mut Tag) {
+pub fn write_local_tags(tag: &mut Tag, item: &PlatformItem<'_>) {
     let is_medley = tag
         .title()
         .is_some_and(|t| t.to_ascii_lowercase().contains("medley"));
+    let store = item.platform().display_name();
 
-    tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, names::SOURCE_STORE),
-        Data::Utf8("Apple Music".to_owned()),
-    );
-    tag.set_data(
-        FreeformIdent::new_static(MEEDYA_NAMESPACE, names::SOURCE_STORE),
-        Data::Utf8("Apple Music".to_owned()),
-    );
+    for namespace in [ITUNES_NAMESPACE, MEEDYA_NAMESPACE] {
+        tag.set_data(
+            FreeformIdent::new_borrowed(namespace, names::SOURCE_STORE),
+            Data::Utf8(store.to_owned()),
+        );
+    }
 
     tag.set_data(
         FreeformIdent::new_static(ITUNES_NAMESPACE, names::ENCODE_SOURCE),
         Data::Utf8("Web".to_owned()),
     );
 
-    tag.set_data(
-        FreeformIdent::new_static(ITUNES_NAMESPACE, names::ITUNES_MEDIA_TYPE),
-        Data::Utf8("Music".to_owned()),
-    );
+    if item.is_song() {
+        tag.set_data(
+            FreeformIdent::new_static(ITUNES_NAMESPACE, names::ITUNES_MEDIA_TYPE),
+            Data::Utf8("Music".to_owned()),
+        );
+    }
 
     if is_medley {
         tag.set_data(

@@ -23,6 +23,7 @@ pub(crate) const BY_NAME: &str = "by_name";
 /// A platform information can come from. The list is `[platforms]` in
 /// `tags.toml`; a test keeps the two the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Platform {
     AppleMusic,
     ITunesStore,
@@ -33,7 +34,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    pub const ALL: [Platform; 6] = [
+    pub const ALL: &'static [Platform] = &[
         Self::AppleMusic,
         Self::ITunesStore,
         Self::Spotify,
@@ -67,13 +68,27 @@ impl Platform {
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.key() == key)
+        Self::ALL.iter().copied().find(|p| p.key() == key)
+    }
+
+    /// Its name as people write it.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::AppleMusic => "Apple Music",
+            Self::ITunesStore => "iTunes Store",
+            Self::Spotify => "Spotify",
+            Self::YouTube => "YouTube",
+            Self::YouTubeMusic => "YouTube Music",
+            Self::BbcIPlayer => "BBC iPlayer",
+        }
     }
 }
 
-/// The `MeedyaMeta` name for a song.link address, from song.link's key for
-/// the service: `youtubeMusic` → `YouTubeMusicUrl`, `tidal` → `TidalUrl`.
-/// `None` for a key that is not plain letters and digits.
+/// The `MeedyaMeta` name for an address song.link reports, from song.link's
+/// key for the service: `youtubeMusic` → `SongLinkYouTubeMusicUrl`, `tidal` →
+/// `SongLinkTidalUrl`. The name says the address is song.link's report, not
+/// the service's own answer. `None` for a key that is not plain letters and
+/// digits.
 pub fn service_link_name(key: &str) -> Option<String> {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
@@ -86,11 +101,11 @@ pub fn service_link_name(key: &str) -> Option<String> {
         "youtubeMusic" => Some(Platform::YouTubeMusic),
         _ => None,
     };
-    let start = match platform {
+    let service = match platform {
         Some(platform) => platform.prefix().to_string(),
         None => key[..1].to_ascii_uppercase() + &key[1..],
     };
-    Some(start + "Url")
+    Some(format!("SongLink{service}Url"))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -114,17 +129,17 @@ pub struct PlatformItem<'a> {
     answer: Answer<'a>,
 }
 
-/// An Apple Music catalogue object: a text `id`, and, when it says its
-/// `type`, one of `kinds`.
+/// An Apple Music catalogue object: a text `id` and a `type` that is one of
+/// `kinds`.
 fn is_apple_music(object: &Value, kinds: &[&str]) -> bool {
     let identified = object
         .get("id")
         .and_then(Value::as_str)
         .is_some_and(|id| !id.is_empty());
-    let right_kind = match object.get("type") {
-        None => true,
-        Some(kind) => kind.as_str().is_some_and(|k| kinds.contains(&k)),
-    };
+    let right_kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kinds.contains(&kind));
     identified && right_kind
 }
 
@@ -160,6 +175,17 @@ impl<'a> PlatformItem<'a> {
         confirmed.then_some(Self {
             answer: Answer::ITunesStore { result },
         })
+    }
+
+    /// Whether the item is known to be a song (not a video or an album).
+    pub(crate) fn is_song(&self) -> bool {
+        let says = |object: &Value, key: &str, wanted: &str| {
+            object.get(key).and_then(Value::as_str) == Some(wanted)
+        };
+        match self.answer {
+            Answer::AppleMusic { track, .. } => track.is_some_and(|t| says(t, "type", "songs")),
+            Answer::ITunesStore { result } => says(result, "kind", "song"),
+        }
     }
 
     pub fn platform(&self) -> Platform {

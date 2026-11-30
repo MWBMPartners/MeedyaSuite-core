@@ -73,8 +73,8 @@ pub use save_settings::{
     SaveWarning,
 };
 pub use tag_io::{
-    read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_replaygain_tags,
-    write_tags, write_tags_with, TagMap,
+    read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_registry_tags_with,
+    write_replaygain_tags, write_tags, write_tags_with, TagMap,
 };
 pub use tag_registry::{
     AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias, TagDefinition, TagRegistry,

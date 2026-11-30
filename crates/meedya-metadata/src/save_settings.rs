@@ -75,8 +75,8 @@ impl SaveSettings<'_> {
     /// Report a drive's limit, once per drive (`volume`, or the start of the
     /// path when the drive gives no number).
     pub(crate) fn warn(&self, volume: u64, warning: SaveWarning) {
-        static TOLD: LazyLock<Mutex<HashSet<(std::mem::Discriminant<SaveWarning>, String)>>> =
-            LazyLock::new(Mutex::default);
+        type Told = HashSet<(std::mem::Discriminant<SaveWarning>, String)>;
+        static TOLD: LazyLock<Mutex<Told>> = LazyLock::new(Mutex::default);
         let drive = if volume != 0 {
             volume.to_string()
         } else {

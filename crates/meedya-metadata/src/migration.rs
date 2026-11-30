@@ -75,6 +75,7 @@ impl std::fmt::Display for TagKey {
 
 /// What a tag holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TagValues {
     /// One or more text values, in file order.
     Text(Vec<String>),
@@ -87,6 +88,7 @@ pub type TagSnapshot = BTreeMap<TagKey, TagValues>;
 
 /// Why an old name was left in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeptReason {
     /// A new name holds a different value.
     NewHoldsDifferentValue,

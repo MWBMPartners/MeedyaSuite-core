@@ -7,3 +7,4 @@
 - **Implemented in:** `crates/meedya-metadata/tags.toml` (`[platforms]`, `platform`), `src/platform.rs`, tests in `tests/registry_guard.rs`.
 - **Issue:** #115
 - **Supersedes:** in part D-003 (the name `MeedyaMeta:AppleAlbumArtistName`).
+- **Superseded in part by:** D-019

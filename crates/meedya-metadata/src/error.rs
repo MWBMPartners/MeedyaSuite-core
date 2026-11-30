@@ -5,6 +5,7 @@ use thiserror::Error;
 
 /// Errors that can occur in metadata operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MetadataError {
     #[error("failed to parse tag registry TOML: {0}")]
     RegistryParseError(String),

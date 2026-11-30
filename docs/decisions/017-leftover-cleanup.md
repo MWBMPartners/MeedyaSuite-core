@@ -7,3 +7,4 @@
 - **Implemented in:** `src/leftovers.rs`. As implemented, an unfinished copy of a file that is still there is removed: its half-written or discarded bytes are not treated as content to preserve (see `docs/tags.md`; to be confirmed by the maintainer).
 - **Issue:** #115
 - **Supersedes:** nothing.
+- **Superseded in part by:** D-025

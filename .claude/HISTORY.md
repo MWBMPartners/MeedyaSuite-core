@@ -255,3 +255,13 @@ Maintainer's decisions, recorded as D-010 to D-018.
 - iTunes Store lookup tags (`[itunes.*]`); writers take a `PlatformItem`; standard atoms are filled when absent. No other platform's own tag names were found.
 - In-place saving of hard-linked files was removed: every name is replaced through temporary links, with a record in the app's store, retries, and clean-up of leftovers. #121 (`meedya-tags-extended`) must move to the same path.
 - Not independently reviewed.
+
+---
+
+## 2026-11-30 — fifth review of PR #123, and more decisions (#115)
+
+- Fixed: concurrent saves could split a hard-linked file while reporting success. One cross-process lock per file now spans the whole save (tests race real processes).
+- Records that no longer match can be discarded or force-finished. Apple Music objects must state their type; local tags take a confirmed platform item. Growable public enums are non-exhaustive.
+- Decisions D-019 to D-025: song.link names, former iTunes IDs, standard atoms kept by default, drive limits (two-step publish), modification date, what is never switchable, clean-up.
+- Formats other than MP4 are saved only when their audio can be verified.
+- Not independently reviewed.

@@ -7,3 +7,4 @@
 - **Implemented in:** `fills_standard` in `tags.toml` and `fill_standard_atom` in `src/writer.rs` (a standard atom already there is not replaced); research notes in `docs/tags.md`.
 - **Issue:** #115
 - **Supersedes:** nothing.
+- **Superseded in part by:** D-021

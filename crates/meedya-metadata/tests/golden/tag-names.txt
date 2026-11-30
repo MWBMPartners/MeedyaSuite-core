@@ -153,7 +153,6 @@ local.ai_enhanced writes generic:AI_ENHANCED
 local.ai_used writes MeedyaMeta:AIUsed
 local.ai_used writes generic:AI_USED
 local.album_artist writes standard:aART
-local.apple_music_link writes MeedyaMeta:AppleMusicUrl
 local.bpm writes standard:tmpo
 local.catalog_number writes com.apple.iTunes:CATALOGNUMBER
 local.channel_config writes com.apple.iTunes:ChannelConfig
@@ -175,8 +174,8 @@ local.is_downmix writes com.apple.iTunes:isDownmix
 local.is_downmix writes MeedyaMeta:isDownmix
 local.is_lossless writes com.apple.iTunes:isLossless
 local.is_medley writes com.apple.iTunes:isMedley
-local.itunes_link writes MeedyaMeta:iTunesUrl
-local.itunes_link old MeedyaMeta:ItunesUrl -> MeedyaMeta:iTunesUrl
+local.itunes_former_album_ids writes MeedyaMeta:iTunesFormerAlbumIds
+local.itunes_former_song_ids writes MeedyaMeta:iTunesFormerSongIds
 local.itunes_media_type writes com.apple.iTunes:iTunesMediaType
 local.itunes_vendor writes com.apple.iTunes:Vendor
 local.last_played writes MeedyaMeta:LastPlayed
@@ -201,14 +200,55 @@ local.replaygain_track_gain writes com.apple.iTunes:replaygain_track_gain
 local.replaygain_track_gain old com.apple.iTunes:REPLAYGAIN_TRACK_GAIN -> (recognised only)
 local.replaygain_track_peak writes com.apple.iTunes:replaygain_track_peak
 local.replaygain_track_peak old com.apple.iTunes:REPLAYGAIN_TRACK_PEAK -> (recognised only)
-local.service_links writes MeedyaMeta:{Platform}Url
 local.skip_count writes MeedyaMeta:SkipCount
+local.song_link_amazon_music writes MeedyaMeta:SongLinkAmazonMusicUrl
+local.song_link_amazon_music old MeedyaMeta:AmazonMusicUrl -> MeedyaMeta:SongLinkAmazonMusicUrl
+local.song_link_amazon_store writes MeedyaMeta:SongLinkAmazonStoreUrl
+local.song_link_amazon_store old MeedyaMeta:AmazonStoreUrl -> MeedyaMeta:SongLinkAmazonStoreUrl
+local.song_link_anghami writes MeedyaMeta:SongLinkAnghamiUrl
+local.song_link_anghami old MeedyaMeta:AnghamiUrl -> MeedyaMeta:SongLinkAnghamiUrl
+local.song_link_apple_music writes MeedyaMeta:SongLinkAppleMusicUrl
+local.song_link_apple_music old MeedyaMeta:AppleMusicUrl -> MeedyaMeta:SongLinkAppleMusicUrl
+local.song_link_audiomack writes MeedyaMeta:SongLinkAudiomackUrl
+local.song_link_audiomack old MeedyaMeta:AudiomackUrl -> MeedyaMeta:SongLinkAudiomackUrl
+local.song_link_audius writes MeedyaMeta:SongLinkAudiusUrl
+local.song_link_audius old MeedyaMeta:AudiusUrl -> MeedyaMeta:SongLinkAudiusUrl
+local.song_link_bandcamp writes MeedyaMeta:SongLinkBandcampUrl
+local.song_link_bandcamp old MeedyaMeta:BandcampUrl -> MeedyaMeta:SongLinkBandcampUrl
+local.song_link_boomplay writes MeedyaMeta:SongLinkBoomplayUrl
+local.song_link_boomplay old MeedyaMeta:BoomplayUrl -> MeedyaMeta:SongLinkBoomplayUrl
+local.song_link_deezer writes MeedyaMeta:SongLinkDeezerUrl
+local.song_link_deezer old MeedyaMeta:DeezerUrl -> MeedyaMeta:SongLinkDeezerUrl
+local.song_link_google writes MeedyaMeta:SongLinkGoogleUrl
+local.song_link_google old MeedyaMeta:GoogleUrl -> MeedyaMeta:SongLinkGoogleUrl
+local.song_link_google_store writes MeedyaMeta:SongLinkGoogleStoreUrl
+local.song_link_google_store old MeedyaMeta:GoogleStoreUrl -> MeedyaMeta:SongLinkGoogleStoreUrl
+local.song_link_itunes writes MeedyaMeta:SongLinkiTunesUrl
+local.song_link_itunes old MeedyaMeta:ItunesUrl -> MeedyaMeta:SongLinkiTunesUrl
+local.song_link_napster writes MeedyaMeta:SongLinkNapsterUrl
+local.song_link_napster old MeedyaMeta:NapsterUrl -> MeedyaMeta:SongLinkNapsterUrl
+local.song_link_other writes MeedyaMeta:SongLink{Platform}Url
+local.song_link_pandora writes MeedyaMeta:SongLinkPandoraUrl
+local.song_link_pandora old MeedyaMeta:PandoraUrl -> MeedyaMeta:SongLinkPandoraUrl
+local.song_link_soundcloud writes MeedyaMeta:SongLinkSoundcloudUrl
+local.song_link_soundcloud old MeedyaMeta:SoundcloudUrl -> MeedyaMeta:SongLinkSoundcloudUrl
+local.song_link_spinrilla writes MeedyaMeta:SongLinkSpinrillaUrl
+local.song_link_spinrilla old MeedyaMeta:SpinrillaUrl -> MeedyaMeta:SongLinkSpinrillaUrl
+local.song_link_spotify writes MeedyaMeta:SongLinkSpotifyUrl
+local.song_link_spotify old MeedyaMeta:SpotifyUrl -> MeedyaMeta:SongLinkSpotifyUrl
+local.song_link_tidal writes MeedyaMeta:SongLinkTidalUrl
+local.song_link_tidal old MeedyaMeta:TidalUrl -> MeedyaMeta:SongLinkTidalUrl
+local.song_link_yandex writes MeedyaMeta:SongLinkYandexUrl
+local.song_link_yandex old MeedyaMeta:YandexUrl -> MeedyaMeta:SongLinkYandexUrl
+local.song_link_youtube writes MeedyaMeta:SongLinkYouTubeUrl
+local.song_link_youtube old MeedyaMeta:YoutubeUrl -> MeedyaMeta:SongLinkYouTubeUrl
+local.song_link_youtube_music writes MeedyaMeta:SongLinkYouTubeMusicUrl
+local.song_link_youtube_music old MeedyaMeta:YoutubeMusicUrl -> MeedyaMeta:SongLinkYouTubeMusicUrl
 local.source_store writes com.apple.iTunes:SourceStore
 local.source_store writes MeedyaMeta:SourceStore
 local.spatial_audio_codec writes MeedyaMeta:SpatialAudioCodec
 local.spatial_type writes com.apple.iTunes:SpatialType
 local.spatial_type writes MeedyaMeta:SpatialType
-local.spotify_link writes MeedyaMeta:SpotifyUrl
 local.stem_collection_id writes MeedyaMeta:StemCollectionId
 local.stem_index writes MeedyaMeta:StemIndex
 local.stem_instruments writes MeedyaMeta:StemInstruments
@@ -223,10 +263,6 @@ local.subtitles_srt_purpose writes MeedyaMeta:SubtitlesSrtPurpose
 local.subtitles_vtt writes com.apple.iTunes:subtitles-vtt
 local.subtitles_vtt_language writes MeedyaMeta:SubtitlesVttLanguage
 local.subtitles_vtt_purpose writes MeedyaMeta:SubtitlesVttPurpose
-local.youtube_link writes MeedyaMeta:YouTubeUrl
-local.youtube_link old MeedyaMeta:YoutubeUrl -> MeedyaMeta:YouTubeUrl
-local.youtube_music_link writes MeedyaMeta:YouTubeMusicUrl
-local.youtube_music_link old MeedyaMeta:YoutubeMusicUrl -> MeedyaMeta:YouTubeMusicUrl
 apple_music_album_id fills plID when empty
 copyright fills cprt when empty
 genre fills ©gen when empty

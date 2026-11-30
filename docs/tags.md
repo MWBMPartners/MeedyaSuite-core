@@ -38,16 +38,16 @@ Everything of ours is in one group, `MeedyaMeta`.
 
 | Platform | `platform` key in `tags.toml` | Names begin with | Tags listed today |
 |---|---|---|---|
-| Apple Music | `apple_music` | `AppleMusic` | the catalogue album and track tags; the song.link address |
-| iTunes Store | `itunes_store` | `iTunes` | the lookup tags; the song.link address |
-| Spotify | `spotify` | `Spotify` | the song.link address |
-| YouTube | `youtube` | `YouTube` | the song.link address |
-| YouTube Music | `youtube_music` | `YouTubeMusic` | the song.link address |
+| Apple Music | `apple_music` | `AppleMusic` | the catalogue album and track tags |
+| iTunes Store | `itunes_store` | `iTunes` | the lookup tags and former IDs |
+| Spotify | `spotify` | `Spotify` | none yet |
+| YouTube | `youtube` | `YouTube` | none yet |
+| YouTube Music | `youtube_music` | `YouTubeMusic` | none yet |
 | BBC iPlayer | `bbc_iplayer` | `BBCiPlayer` | none yet |
 
 The vocabulary is `[platforms]` in `tags.toml`, mirrored by
 `meedya_metadata::Platform`. Every entry with a `MeedyaMeta` name says its
-platform (or "neutral", or "by_name" for the song.link family), and a test
+platform (or "neutral", or "by_name" for song.link addresses), and a test
 fails when a name does not follow it. A new platform tag goes under that
 platform's prefix.
 
@@ -56,7 +56,7 @@ which can only be made from the platform's own answer:
 
 - `PlatformItem::apple_music_album(&album)` and
   `PlatformItem::apple_music_track(&album, &track)`: catalogue objects with an
-  `id` (and the right `type`, when it says one);
+  `id` and the right `type` (`albums`; `songs` or `music-videos`);
 - `PlatformItem::itunes_store_track(&result)`: one lookup result with
   `wrapperType` "track" and a `trackId`.
 
@@ -71,15 +71,42 @@ result to the right file is the app's job.
 The Apple Music IDs are written by the app (only into files the current
 download saved): take them from `item.app_written_tags(&TAG_REGISTRY)`.
 
-song.link addresses (`service_link_name("youtubeMusic")` is
-`YouTubeMusicUrl`) are what a third party reports, not the platform's own
-answer.
+**iTunes Store IDs** are written by the library. When it replaces
+`MeedyaMeta:iTunesSongId` or `MeedyaMeta:iTunesAlbumId` with a different ID, the
+old one is added to `MeedyaMeta:iTunesFormerSongIds` or
+`MeedyaMeta:iTunesFormerAlbumIds` (several values, in the order they were
+replaced, never removed). If that list holds something that is not text, the ID
+is left as it was.
+
+**Local tags** (`write_local_tags(tag, &item)`) name the platform the file came
+from: pass its answer. `SourceStore` is that platform's name, and
+`com.apple.iTunes:iTunesMediaType` "Music" is written only when the answer says
+the item is a song (not for a music video, or an album answer alone).
+
+### song.link addresses
+
+song.link reports where else a release is. Those are its report, not each
+service's own answer, so the names say so:
+`MeedyaMeta:SongLink<Platform>Url`, from `service_link_name(key)`
+(`MeedyaMeta:SongLinkSpotifyUrl`, `MeedyaMeta:SongLinkiTunesUrl`,
+`MeedyaMeta:SongLinkTidalUrl`). The names released apps wrote
+(`MeedyaMeta:SpotifyUrl`, `MeedyaMeta:ItunesUrl`, `MeedyaMeta:YoutubeMusicUrl`
+and the rest, listed in the tables) move to them. A service song.link adds later
+gets a `SongLink…Url` name; there is no old name to move for it.
+
+`MeedyaMeta:AppleMusicURL` (an old track address) and
+`MeedyaMeta:AppleMusicUrl` (the old song.link address) differ only in capitals.
+Both are old names now, and each moves to its own new name. A test refuses any
+other names that differ only in capitals, apart from renames that change them
+and names recognised beside the live one.
 
 ### Standard atoms of a platform
 
 Where a platform has a standard MP4 atom for a value, the writers give it the
-same value **when the file has none**. A value already there (usually the
-download tool's) is never replaced, even if it differs.
+same value **when the file has none**. A value someone else set (usually the
+download tool's) is kept, unless the app asks to replace it
+(`write_tags_from_registry_with(.., StandardAtoms::Replace)`,
+`write_registry_tags_with`, `set_standard_atom`).
 
 | Atom | From Apple Music | From the iTunes Store |
 |---|---|---|
@@ -89,11 +116,11 @@ download tool's) is never replaced, even if it differs.
 | `cprt`, `©wrt`, `©gen`, `©day`, `cpil` | copyright, composer, album genre, track release date, compilation | - |
 | `disk` (disc total only) | - | `discCount` |
 
-`aART` is still set from the album artist name, replacing what was there. Not
-written: `rtng` (published descriptions disagree on the number for "explicit"),
-`trkn` (its total counts one disc, the catalogue's the whole release) and `sfID`
-(a number the lookup does not give). For an app-written entry call
-`writer::fill_standard_atom`.
+`aART` (album artist) follows the same rule, from the Apple Music album artist
+name. Not written: `rtng` (published descriptions disagree on the number for
+"explicit"), `trkn` (its total counts one disc, the catalogue's the whole
+release) and `sfID` (a number the lookup does not give). For an app-written entry
+call `writer::fill_standard_atom` or `set_standard_atom`.
 
 ### Do the platforms publish tag names of their own?
 
@@ -199,7 +226,10 @@ let result = edit_tags_with(path, &settings, previous, |tag| {
     for item in apple.iter().chain(&store) {
         write_tags_from_registry(tag, &TAG_REGISTRY, item);
     }
-    write_local_tags(tag);
+    // The platform the file came from.
+    if let Some(item) = &apple {
+        write_local_tags(tag, item);
+    }
     meedya_metadata::codec_tags::write_lossless_tags(tag);
     write_last_modified(tag, last_modified);
     set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
@@ -224,32 +254,93 @@ MeedyaManager and any later one): files are changed only through this library's
 save, described here. What belongs to the app is: the folders to search, the
 retry limits, and storing the records and the pending list.
 
-### No file is ever edited in place
+### What is always true, and what the app may choose
 
-An existing file's content is never written to, and no backup copy is made.
-`edit_tags_with` notes the file's length, modification time, identity (inode, or
-the Windows volume and file index) and number of names, then:
+Never switchable:
 
-1. copies it to a temporary file beside it (the same volume);
-2. changes the copy and reads it back;
-3. checks the copy against the original: the tags are exactly what was meant,
-   the audio and video data is unchanged, and every track's chunk offsets
-   (`stco`, `co64`) still point at the same byte of the same media box;
-4. flushes it, looks at the original once more and swaps the copy in with one
-   rename.
+- an existing file's content is never edited in place, and no backup copy is
+  made;
+- the new file is published in **one step wherever the drive can; otherwise in
+  two steps that never leave the user without a good copy**;
+- the last good copy of anything is never deleted.
 
-Any failure removes the copy and leaves the original as it was. A save that
-would push a 32-bit offset past its limit is refused, and so is a fragmented
-file that records positions which would have to move, or a file whose box
-structure is damaged or makes the tag library fail.
+The app's choices (`SaveSettings`), with their defaults:
 
-**Other formats** (`write_tags_with` on FLAC, MP3 and so on) are saved the same
-way, but step 3 checks only that the copy holds the fields that were written:
-their audio data is not compared. So a value `lofty` cannot store or cannot read
-back (a one-digit year in an MP3, a date given as a track total) fails the save.
-A field a format has no place for at all is still skipped without an error. Disc
-numbers in WavPack are stored by `lofty` under `Disk`, which it does not read
-back as a disc number.
+| Setting | Default | Meaning |
+|---|---|---|
+| `link_folders`, `skip_folders` | none | where a file's other names may be; folders not to search |
+| `max_search_entries`, `max_search_depth` | 500,000; 32 | limits of one search |
+| `cancel` | none | stops a search or a wait |
+| `journal` | none | the app's store of unfinished-save records |
+| `retries` | 2 at once; 3 later runs | see [Failures and retries](#failures-and-retries) |
+| `keep_modification_time` | off | on: the file keeps its modification date; off: it becomes now |
+| `two_step_publish` | on | off: a drive without a one-step swap is refused (`SaveError::NoOneStep`) |
+| `lock_wait` | 30 seconds | the longest wait for another save of the same file (`SaveError::Busy`) |
+| `on_warning` | none | told of a drive's limits (`SaveWarning`) |
+
+The writers also take `StandardAtoms::Keep` (default) or `Replace`.
+
+### Saving a file
+
+`edit_tags_with`:
+
+1. **locks the file** (below), then reads the record store, and notes the file's
+   length, modification time, identity (inode, or the Windows volume and file
+   index) and number of names;
+2. copies it to a temporary file beside it (the same volume);
+3. changes the copy and reads it back;
+4. checks the copy against the original: the tags are what was meant and the
+   audio is unchanged ([below](#how-the-audio-is-checked));
+5. flushes it, locks it, looks at the original once more and swaps the copy in
+   with one rename.
+
+Any failure removes the copy and leaves the original as it was. The file keeps
+the capitals and Unicode form of its name as the folder stores it.
+
+### One save per file at a time
+
+One exclusive lock per file, by identity, is held from the start of a save (and
+of finishing, forcing or discarding a record) to its last rename or restore. It
+covers every name of the file and every process:
+
+- Linux and macOS: an advisory lock on the file itself (the old one and the new
+  copy).
+- Windows: a lock on an empty file in the user's temporary folder, named after
+  the file's identity, so it holds between **one user's** processes only.
+- A drive that cannot lock: threads of one app are still kept apart, and
+  `SaveWarning::NotLocked` is reported.
+
+A second save waits up to `lock_wait`, then reads the file the first one left,
+so neither change is lost. Programs that do not use this library take no lock:
+the checks before each rename are what notice them. Locks across two computers
+sharing a network drive depend on the drive and are not tested. Do not call a
+save from inside the closure of another save of the same file.
+
+**Apps that may save the same files must share one record store**, so that each
+sees the other's unfinished saves.
+
+### How the audio is checked
+
+| Format | What must be the same in the copy |
+|---|---|
+| MP4 | the media boxes, and every track's chunk offsets (`stco`, `co64`) still pointing at the same byte of the same box |
+| FLAC | stream information, seek table, cue sheet, application blocks and every frame |
+| MP3, AAC (ADTS), WavPack, Monkey's Audio, Musepack | everything between the tags at the start and at the end |
+| WAV, AIFF | the format and audio chunks (`fmt `, `fact`, `data`; `COMM`, `SSND`) |
+| Ogg Vorbis, Opus, Speex | every packet but the comment packet, and each stream's last position |
+
+A file that is none of these, or whose structure does not add up (for example a
+cut-off download), is **refused** with the reason, before anything is written.
+Tests cover MP4, FLAC, MP3, AAC, WavPack, WAV, AIFF, Vorbis and Opus; Monkey's
+Audio, Musepack and Speex have no test file.
+
+A save that would push a 32-bit MP4 offset past its limit is refused, and so is a
+fragmented file that records positions which would have to move, or a file that
+makes the tag library fail. For formats other than MP4 the written fields must
+also read back: a value `lofty` cannot store or read back (a one-digit year in an
+MP3, a date given as a track total) fails the save, and a field a format has no
+place for at all is skipped without an error. Disc numbers in WavPack are stored
+by `lofty` under `Disk`, which it does not read back as a disc number.
 
 ### A file with more than one name (hard links)
 
@@ -261,8 +352,8 @@ The new file takes the old one's place under **every** name, or under none.
    user lists) and their subfolders. `skip_folders` (working and temporary
    folders, which the app names) are not entered. Links to folders are not
    followed, each folder is read once however it is reached (so differently
-   spelled paths do not count a name twice), the search stops at
-   `max_search_entries` and `max_search_depth`, and setting `cancel` stops it.
+   spelled paths do not count a name twice), the search stops at its limits, and
+   setting `cancel` stops it.
 3. Unless the number of names found equals the file's number of names, nothing
    changes: `SaveError::NamesNotAllFound` gives both numbers, the names found
    and why.
@@ -275,39 +366,78 @@ The new file takes the old one's place under **every** name, or under none.
    the old file, that the old file has not changed and that it has gained no
    name. The old content is freed after the last one.
 
-**If a rename or check fails part-way**, the names already replaced are put
-back: a temporary link to the old content, which a name not yet replaced still
-holds, is renamed over each. The save then reports the failure and every name is
-as before (including any change another program made to the old file). A name
-another program has since replaced with its own file is left to that file. A
-name is never removed: a rename replaces it in one step.
+**A part-way failure is undone first.** The names already replaced are put back:
+a temporary link to the old content, which a name not yet replaced still holds,
+is renamed over each. The save then reports the failure and every name is as
+before (including any change another program made to the old file). A name
+another program has since replaced with its own file is left to that file.
 
 If putting back also fails, or no name holds the old content any more, the
 result is `SaveError::Incomplete`, listing which names hold the new file and
-which the old. Every name still opens a whole file. The record stays.
-
-**Finishing later.** At start-up, before saving or cleaning anything, call
-`finish_interrupted_saves(&settings)`. For each record it replaces the remaining
-names with the new file (or, if that fails, puts the old one back, as above).
-It changes nothing and returns `SaveError::RecordMismatch` if any name is
-missing or holds a different or changed file, if the old file has gained or lost
-a name, or if the record is not one the library wrote; the record then stays
-until the app removes it. `Finished::NothingChanged` means no name had been
-replaced and the new copy is gone. Without a record nothing is done. While a
-record names a file, that file is not saved again
-(`SaveError::UnfinishedSave`), provided the app passes the same store. When a
-save is finished, drop its pending retry.
-
-**The app must** give one durable store (`save` must not return before the
-record is on disk; paths that are not valid Unicode cannot be stored by `serde`,
-and such a save is then refused), and hold its per-file lock by file identity,
-not by path: two names are one file.
+which the old. Every name's content is still whole. The record stays, and
+finishing it is what completes the save.
 
 `edit_tags`, `write_tags`, `write_migrating`, `tag_single_file`,
 `tag_directory_recursive`, `apply_codec_metadata_tags`, `write_registry_tags`
 and the other writers without settings **refuse** a file with more than one name.
 Use `edit_tags_with` or `write_tags_with`. `migrate_old_names_in_file` has no
 settings either: use `edit_tags_with(path, &settings, None, |_| {})`.
+
+### Drives with limits
+
+**A drive that cannot say how many names a file has** (seen as a possibility on
+network and virtual drives): the file is saved as one with a single name, and
+`SaveWarning::LinkCountUnknown` is reported once per drive. If it did have other
+names, they keep the old content.
+
+**A drive that cannot swap a file in one step** (a rename over an existing file
+fails as unsupported): the one-step swap is always tried first. Otherwise, and
+if `two_step_publish` is on:
+
+1. a record is stored (a store is needed, as for hard links);
+2. the file is renamed to a temporary name beside it;
+3. the new copy is renamed to the file's name;
+4. the old file under the temporary name is removed.
+
+A good file is under the name or the temporary name at every moment, but between
+steps 2 and 3 the name itself is missing. If step 3 fails, the old file is
+renamed straight back. After a crash there, `finish_interrupted_saves` puts the
+name back and completes the save; clean-up never removes the temporary while it
+may be needed. `SaveWarning::TwoStepPublish` is reported once per drive. No real
+drive of this kind has been tested; the failure was simulated.
+
+Warnings are given once per drive and kind while the app runs, and logged.
+
+### Unfinished saves
+
+At start-up, before saving or cleaning anything, call
+`finish_interrupted_saves(&settings)`. For each record it puts back any name a
+two-step save had moved aside, then replaces the remaining names with the new
+file (or, if that fails, puts the old one back, as above). Otherwise it changes
+nothing and returns `SaveError::RecordMismatch` if any name is missing or holds a
+different or changed file, if the old file has gained or lost a name, or if the
+record is not one the library wrote. `Finished::NothingChanged` means the new
+copy is gone and no name needed it.
+
+A record that no longer matches stays until the app, ideally after asking the
+user, closes it:
+
+- `discard_interrupted_save`: no name is changed (except putting back one moved
+  aside);
+- `force_finish_interrupted_save`: the names still holding the **unchanged** old
+  file get the new one; a name another program changed, replaced or removed is
+  left as it is.
+
+Both then remove the record and the temporaries whose loss costs nothing, and
+list in `Closed::kept` any that may be the only good copy of something.
+
+While a record names a file, that file is not saved again
+(`SaveError::UnfinishedSave`), provided the app passes the same store. When a
+save is finished, drop its pending retry.
+
+**The app's store** must be durable (`save` must not return before the record is
+on disk). Paths that are not valid Unicode cannot be stored by `serde`, and such
+a save is then refused.
 
 ### Writing code that lasts
 
@@ -321,10 +451,13 @@ let settings = SaveSettings {
 };
 ```
 
-Do the same with `RetrySettings`. `SaveError`, `FailureClass`, `SaveFailure`,
-`LeftoverKept` and `Finished` are `#[non_exhaustive]`: later releases may add
-cases (for example when publishing new files is added), so every `match` on them
-needs a `_` arm. Treat an unknown failure as a warning to show, never as
+Do the same with `RetrySettings`. Every public enum that can grow is
+`#[non_exhaustive]` (`SaveError`, `FailureClass`, `SaveFailure`, `SaveWarning`,
+`LeftoverKept`, `Finished`, `MetadataError`, `Platform`, `StandardAtoms`,
+`TagScope`, `TagValueType`, `KnownWrong`, `KeptReason`, `TagValues`,
+`CommonTag`, `CodecKind`, `TemplateError`), as is `Closed`: later releases may
+add cases (for example when publishing new files is added), so every `match` on
+them needs a `_` arm. Treat an unknown failure as a warning to show, never as
 success.
 
 ### Failures and retries
@@ -335,10 +468,10 @@ success.
 | Class | Examples | At once | Later runs |
 |---|---|---|---|
 | `Temporary` | file in use, sharing violation, drive or network dropped, file changed by another program | up to `immediate` more tries | remembered, up to `later_runs` |
-| `Permanent` | damaged, unsupported layout, read-only, no permission, links not possible on the drive, no record store | none | none: reported once |
+| `Permanent` | damaged, unsupported layout, read-only, no permission, links not possible on the drive, no record store, two-step saving needed but switched off | none | none: reported once |
 | `NoSpace` | not enough disk space | none | remembered, up to `later_runs` |
 | `NamesNotFound` | not every name found | none | remembered, up to `later_runs` |
-| `Unfinished` | a part-finished hard-link save | none | finish from the record; remembered, up to `later_runs` |
+| `Unfinished` | a part-finished recorded save | none | finish from the record; remembered, up to `later_runs` |
 | `Cancelled` | the app stopped it | none | an earlier pending record is unchanged |
 
 A system error not known to pass by itself counts as permanent. The limit counts
@@ -356,33 +489,32 @@ change itself: in the later run the app supplies it again. In every failure but
 
 A killed process can leave temporary names:
 `.meedya-save-<16 hex>-<6>.tmp` (a copy), `.meedya-link-<16 hex>-<6>.tmp` (a
-further name), and a `.lock` file of the same name. Call
-`remove_leftover_save_files(&folders, older_than, journal)` (after finishing
-interrupted saves). It looks only in the folders named (not their subfolders) and
-removes a name only if all of these hold:
+further name, or a file moved aside), and a `.lock` file of the same name. Call
+`remove_leftover_save_files(&folders, older_than, journal)` after finishing
+interrupted saves. It looks in the folders named and their subfolders (links to
+folders are not followed) and removes a name only if all of these hold:
 
 - it is exactly one of the names above, and a regular file, not a link;
 - it is older than the threshold;
 - no save holds its lock (if the drive cannot lock, it is kept);
 - no unfinished save in the app's store needs it;
-- the file it belongs to is still in the folder (if not, the temporary may be
-  the only copy: it is kept and reported);
-- a further name (`link`) goes only while its content has another name, and only
-  if its file holds that same content; otherwise it is an unfinished save
-  without a record, kept and reported.
+- the file it belongs to is still in its folder;
+- losing it loses nothing:
+  - a further name goes only while its content has another name and its file
+    holds that content (otherwise it is the only name, or an unfinished save
+    without a record);
+  - a copy goes if its content has another name too; if it is the only name,
+    only when its file reads as a whole media file **and** the copy is either
+    half-written or holds the same audio.
 
-An unfinished copy (`save`) of a file that is still there is removed, although
-nothing else holds those half-written or discarded bytes. No other name is ever
-touched.
+Anything that might be the only good copy is kept and reported. No other name is
+ever touched.
 
 ### Other limits
 
 - **Another program changing the file:** refused (`SaveError::Changed`), and its
   change stays. A change in the instant between the last look and the rename, or
   one that keeps the length, time and identity, cannot be noticed.
-- A drive that cannot report how many names a file has (seen only as a
-  possibility on Windows network drives) is treated as having one, so other
-  names would keep the old content. Not tested.
 - **Artwork:** a tag read without its pictures, or without any tags, is refused.
   Removing or replacing artwork on purpose works.
 - **Permission to write:** the file must be writable by this user. A file the
@@ -399,7 +531,8 @@ touched.
   symbolic link stays a link.
 - **Not kept:** on Windows, the file's own access list, alternate data streams,
   attributes and creation time may be replaced by those of a new file (not
-  tested). The modification time becomes now.
+  tested). The modification time becomes now unless `keep_modification_time` is
+  set.
 - Only tags are saved. Chapter changes made on the tag object are not.
 - `edit_tags` cannot remove **every** tag: a result with no tags and no
   pictures at all is refused, because a tag read without its tags looks the
@@ -415,14 +548,6 @@ from the start of the file (`tfhd` base data offset, or an `mfra` index), and a
 tag change would move them, the save is **refused**: nothing here rewrites those
 positions (issue #124). `ffmpeg`'s fragmented output (without
 `default_base_moof`, or with its index) and `MP4Box -frag` are of this kind.
-
-**Other formats** (`tag_io` on FLAC, MP3 and so on) are saved the same way, and
-the copy must hold the fields that were written. So a value `lofty` cannot
-store or cannot read back (a one-digit year in an MP3, a date given as a track
-total) now fails the save instead of damaging the file or vanishing. A field a
-format has no place for at all is still skipped without an error. Disc numbers
-in WavPack are stored by `lofty` under `Disk`, which it does not read back as a
-disc number.
 
 ### How to apply it
 
@@ -517,7 +642,6 @@ runs and tests.
 | ai_enhanced | `MeedyaMeta:AIEnhanced`<br>`generic:AI_ENHANCED` | flag or text | AI content | - | - |
 | ai_used | `MeedyaMeta:AIUsed`<br>`generic:AI_USED` | flag or text | AI content | - | - |
 | album_artist | `standard:aART` | full album artist | Apple Music: attributes.artistName | - | - |
-| apple_music_link | `MeedyaMeta:AppleMusicUrl` | web address of the release | song.link (Odesli) | - | - |
 | bpm | `standard:tmpo` | beats per minute | audio analysis | - | Listed for completeness; MeedyaDL does not write it yet. |
 | catalog_number | `com.apple.iTunes:CATALOGNUMBER` | text | app | - | - |
 | channel_config | `com.apple.iTunes:ChannelConfig` | 2.0, 5.1 or 7.1 | ffprobe | - | - |
@@ -536,8 +660,9 @@ runs and tests.
 | is_downmix | `com.apple.iTunes:isDownmix`<br>`MeedyaMeta:isDownmix` | Y; removed for other codecs | codec | - | - |
 | is_lossless | `com.apple.iTunes:isLossless` | Y (ALAC only) | codec | - | - |
 | is_medley | `com.apple.iTunes:isMedley` | Y (title contains Medley) | app | - | - |
-| itunes_link | `MeedyaMeta:iTunesUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:ItunesUrl` → `MeedyaMeta:iTunesUrl` | - |
-| itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music | app | - | - |
+| itunes_former_album_ids | `MeedyaMeta:iTunesFormerAlbumIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
+| itunes_former_song_ids | `MeedyaMeta:iTunesFormerSongIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
+| itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music (songs only) | app | - | - |
 | itunes_vendor | `com.apple.iTunes:Vendor` | Label:isrc:CODE | download source | - | Written by the download engine; MeedyaSuite apps only read it. |
 | last_played | `MeedyaMeta:LastPlayed` | number or date | play history | - | - |
 | lyrics | `standard:©lyr` | lyrics, Enhanced LRC when word timed | lyrics file | - | - |
@@ -556,12 +681,32 @@ runs and tests.
 | replaygain_reference_loudness | `com.apple.iTunes:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
 | replaygain_track_gain | `com.apple.iTunes:replaygain_track_gain` | gain in dB | loudness analysis | `com.apple.iTunes:REPLAYGAIN_TRACK_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN. |
 | replaygain_track_peak | `com.apple.iTunes:replaygain_track_peak` | peak | loudness analysis | `com.apple.iTunes:REPLAYGAIN_TRACK_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK. |
-| service_links | `MeedyaMeta:{Platform}Url` | web address of the release on another service | song.link (Odesli) | - | Platform is the platform spelling in [platforms], or for any other service its song.link key with a capital first letter, for example TidalUrl (service_link_name). |
 | skip_count | `MeedyaMeta:SkipCount` | number or date | play history | - | - |
-| source_store | `com.apple.iTunes:SourceStore`<br>`MeedyaMeta:SourceStore` | Apple Music | app | - | - |
+| song_link_amazon_music | `MeedyaMeta:SongLinkAmazonMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AmazonMusicUrl` → `MeedyaMeta:SongLinkAmazonMusicUrl` | - |
+| song_link_amazon_store | `MeedyaMeta:SongLinkAmazonStoreUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AmazonStoreUrl` → `MeedyaMeta:SongLinkAmazonStoreUrl` | - |
+| song_link_anghami | `MeedyaMeta:SongLinkAnghamiUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AnghamiUrl` → `MeedyaMeta:SongLinkAnghamiUrl` | - |
+| song_link_apple_music | `MeedyaMeta:SongLinkAppleMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AppleMusicUrl` → `MeedyaMeta:SongLinkAppleMusicUrl` | - |
+| song_link_audiomack | `MeedyaMeta:SongLinkAudiomackUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AudiomackUrl` → `MeedyaMeta:SongLinkAudiomackUrl` | - |
+| song_link_audius | `MeedyaMeta:SongLinkAudiusUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:AudiusUrl` → `MeedyaMeta:SongLinkAudiusUrl` | - |
+| song_link_bandcamp | `MeedyaMeta:SongLinkBandcampUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:BandcampUrl` → `MeedyaMeta:SongLinkBandcampUrl` | - |
+| song_link_boomplay | `MeedyaMeta:SongLinkBoomplayUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:BoomplayUrl` → `MeedyaMeta:SongLinkBoomplayUrl` | - |
+| song_link_deezer | `MeedyaMeta:SongLinkDeezerUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:DeezerUrl` → `MeedyaMeta:SongLinkDeezerUrl` | - |
+| song_link_google | `MeedyaMeta:SongLinkGoogleUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:GoogleUrl` → `MeedyaMeta:SongLinkGoogleUrl` | - |
+| song_link_google_store | `MeedyaMeta:SongLinkGoogleStoreUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:GoogleStoreUrl` → `MeedyaMeta:SongLinkGoogleStoreUrl` | - |
+| song_link_itunes | `MeedyaMeta:SongLinkiTunesUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:ItunesUrl` → `MeedyaMeta:SongLinkiTunesUrl` | - |
+| song_link_napster | `MeedyaMeta:SongLinkNapsterUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:NapsterUrl` → `MeedyaMeta:SongLinkNapsterUrl` | - |
+| song_link_other | `MeedyaMeta:SongLink{Platform}Url` | web address of the release on a service not listed above | song.link (Odesli) | - | Platform is the song.link key with a capital first letter (service_link_name). |
+| song_link_pandora | `MeedyaMeta:SongLinkPandoraUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:PandoraUrl` → `MeedyaMeta:SongLinkPandoraUrl` | - |
+| song_link_soundcloud | `MeedyaMeta:SongLinkSoundcloudUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:SoundcloudUrl` → `MeedyaMeta:SongLinkSoundcloudUrl` | - |
+| song_link_spinrilla | `MeedyaMeta:SongLinkSpinrillaUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:SpinrillaUrl` → `MeedyaMeta:SongLinkSpinrillaUrl` | - |
+| song_link_spotify | `MeedyaMeta:SongLinkSpotifyUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:SpotifyUrl` → `MeedyaMeta:SongLinkSpotifyUrl` | - |
+| song_link_tidal | `MeedyaMeta:SongLinkTidalUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:TidalUrl` → `MeedyaMeta:SongLinkTidalUrl` | - |
+| song_link_yandex | `MeedyaMeta:SongLinkYandexUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YandexUrl` → `MeedyaMeta:SongLinkYandexUrl` | - |
+| song_link_youtube | `MeedyaMeta:SongLinkYouTubeUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeUrl` → `MeedyaMeta:SongLinkYouTubeUrl` | - |
+| song_link_youtube_music | `MeedyaMeta:SongLinkYouTubeMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeMusicUrl` → `MeedyaMeta:SongLinkYouTubeMusicUrl` | - |
+| source_store | `com.apple.iTunes:SourceStore`<br>`MeedyaMeta:SourceStore` | name of the platform the file came from, for example Apple Music | app | - | - |
 | spatial_audio_codec | `MeedyaMeta:SpatialAudioCodec` | atmos, ac3 or aac-binaural | codec | - | - |
 | spatial_type | `com.apple.iTunes:SpatialType`<br>`MeedyaMeta:SpatialType` | Dolby Atmos or Dolby Digital | codec | - | - |
-| spotify_link | `MeedyaMeta:SpotifyUrl` | web address of the release | song.link (Odesli) | - | - |
 | stem_collection_id | `MeedyaMeta:StemCollectionId` | text or number | stems | - | - |
 | stem_index | `MeedyaMeta:StemIndex` | text or number | stems | - | - |
 | stem_instruments | `MeedyaMeta:StemInstruments` | text or number | stems | - | - |
@@ -576,5 +721,3 @@ runs and tests.
 | subtitles_vtt | `com.apple.iTunes:subtitles-vtt` | subtitle text | lyrics file | - | - |
 | subtitles_vtt_language | `MeedyaMeta:SubtitlesVttLanguage` | BCP 47 tag (rules in meedya-lang); und when unknown | lyrics file | - | - |
 | subtitles_vtt_purpose | `MeedyaMeta:SubtitlesVttPurpose` | lyrics | app | - | - |
-| youtube_link | `MeedyaMeta:YouTubeUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeUrl` → `MeedyaMeta:YouTubeUrl` | - |
-| youtube_music_link | `MeedyaMeta:YouTubeMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeMusicUrl` → `MeedyaMeta:YouTubeMusicUrl` | - |

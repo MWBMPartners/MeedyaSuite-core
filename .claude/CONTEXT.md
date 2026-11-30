@@ -47,7 +47,7 @@ Two surfaces coexist by design:
 - **`mp4ameta`-backed (sandbox-safe)**: `registry` (TAG_REGISTRY static loaded from [tags.toml](../crates/meedya-metadata/tags.toml)), `writer` (`write_tags_from_registry`, `fill_standard_atom`, `write_local_tags`, `extract_isrc_from_vendor`), `codec_tags` (CodecKind enum + per-codec writers), `playback_bounds` (`set_playback_start/stop`, `get_playback_*_ms`, `clear_*`).
 - **Master tag list** (#115, schema 2): `tags.toml` is the one list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)); `names` holds the name constants; `migration` is the binding rule for moving old names, with the writer hook `edit_tags` / `edit_tags_with` (one confirmed save per file). A platform's tags are written only from a `PlatformItem` it returned.
 
-**Saving** (D-015 to D-018, binding): never in place; `hard_links` replaces every name of a hard-linked file or none; `leftovers` cleans up temporaries; apps supply `SaveSettings` ([docs/tags.md](../docs/tags.md#how-saving-works)).
+**Saving** (D-015 to D-018 and D-022 to D-025, binding): never in place; one cross-process lock per file; `hard_links` replaces every name of a hard-linked file or none; `leftovers` cleans up temporaries; apps supply `SaveSettings` ([docs/tags.md](../docs/tags.md#how-saving-works)).
 
 **Adding a new tag**: edit `tags.toml`, zero Rust changes (PROMPTS.md has the template).
 

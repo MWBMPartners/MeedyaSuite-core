@@ -410,8 +410,11 @@ fn is_gone(path: &Path) -> bool {
     matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
+/// A name that is missing while its old file waits beside it: moved aside and
+/// not yet put back or replaced. (A name another program deleted before we
+/// touched it has nothing waiting.)
 fn is_missing_but_kept(name: &Name) -> bool {
-    is_gone(&name.path) && (!is_gone(&name.old) || !is_gone(&name.new))
+    is_gone(&name.path) && !is_gone(&name.old)
 }
 
 fn incomplete(record: &LinkRecord, reason: String, repair: String) -> SaveError {
