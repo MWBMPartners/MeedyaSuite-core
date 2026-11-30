@@ -773,7 +773,7 @@ atoms = [
     { namespace = "itunes", name = "SourceStore" },
     { namespace = "meedya", name = "SourceStore" },
 ]
-value = "name of the platform the file came from, for example Apple Music"
+value = "Apple Music (written only for an Apple Music answer)"
 source = "app"
 
 [local.encode_source]

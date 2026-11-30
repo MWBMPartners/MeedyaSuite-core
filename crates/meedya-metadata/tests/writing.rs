@@ -269,3 +269,17 @@ fn a_format_that_cannot_be_verified_is_refused_with_the_reason() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "{error}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+/// `lofty` 0.22.4 damages a FLAC file that has no padding and no seek table
+/// (it writes padding over the first byte of audio). The checked save sees it.
+#[test]
+fn a_save_that_would_damage_a_flac_without_padding_is_refused() {
+    let original: &[u8] = include_bytes!("fixtures/tone-nopad.flac");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.flac");
+    std::fs::write(&path, original).unwrap();
+    let error = write_tags(&path, &[(CommonTag::Title, "T".into())]).unwrap_err();
+    assert!(error.to_string().contains("audio data"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

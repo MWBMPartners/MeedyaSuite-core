@@ -265,3 +265,12 @@ Maintainer's decisions, recorded as D-010 to D-018.
 - Decisions D-019 to D-025: song.link names, former iTunes IDs, standard atoms kept by default, drive limits (two-step publish), modification date, what is never switchable, clean-up.
 - Formats other than MP4 are saved only when their audio can be verified.
 - Not independently reviewed.
+
+---
+
+## 2026-11-30 — sixth review of PR #123 (#115, #125)
+
+- Fixed: a save killed part-way, followed by an app with a different record store, could leave the names on two files. Marked lock files beside every name now stop any other save; tests kill real processes with two stores.
+- Decisions D-026 to D-030: drives without locks, names agreed, details not kept are reported, rating and track totals later, forms without settings refuse two-step drives.
+- `lofty` 0.22.4 and 0.21.1 damage FLAC files without padding or seek table; 0.25.5 did not in a test.
+- Not independently reviewed.

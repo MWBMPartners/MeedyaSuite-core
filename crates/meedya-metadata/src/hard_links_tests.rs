@@ -626,7 +626,7 @@ fn a_crash_with_one_name_leaves_it_whole() {
         w.assert_settled(new);
         steps += 1;
     }
-    assert_eq!(steps, 7);
+    assert_eq!(steps, 8);
 }
 
 #[test]
@@ -729,7 +729,7 @@ fn without_its_record_an_unfinished_save_is_reported_and_left() {
     assert!(report
         .kept
         .iter()
-        .any(|(_, why)| *why == LeftoverKept::UnfinishedWithoutRecord));
+        .any(|(_, why)| *why == LeftoverKept::PartOfUnfinishedSave));
     assert_eq!(snapshot(&w), before);
 }
 
@@ -1179,7 +1179,12 @@ fn contents(w: &World) -> std::collections::BTreeSet<Vec<u8>> {
     w.names
         .iter()
         .cloned()
-        .chain(w.temporaries())
+        // Lock files are marks, not content.
+        .chain(
+            w.temporaries()
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "tmp")),
+        )
         .chain([w.root.join("elsewhere/new-name.m4a")])
         .filter_map(|p| std::fs::read(p).ok())
         .collect()
@@ -1357,4 +1362,129 @@ fn a_drive_that_cannot_tell_files_apart_never_claims_a_save_it_did_not_make() {
     assert_eq!(std::fs::read(&w.names[0]).unwrap(), before);
     assert!(w.temporaries().is_empty());
     assert!(w.journal.0.borrow().is_empty());
+}
+
+// ------------------------------------------------------------
+// Drives that cannot lock, and details that cannot be kept
+// ------------------------------------------------------------
+
+#[test]
+fn without_locks_one_name_is_saved_with_a_warning_and_several_are_left() {
+    for names in [&NAMES[..], &NAMES[..1]] {
+        let w = World::with(names);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = told.clone();
+        let tell = move |warning: &SaveWarning| seen.borrow_mut().push(warning.clone());
+        let mut settings = w.settings();
+        settings.on_warning = Some(&tell);
+        fault::refuse_locks(true);
+        let result = edit_tags_with(&w.names[0], &settings, None, change);
+        fault::refuse_locks(false);
+        if names.len() == 1 {
+            result.unwrap();
+            w.assert_settled(true);
+            assert!(matches!(
+                told.borrow().as_slice(),
+                [SaveWarning::NotLocked { .. }]
+            ));
+        } else {
+            match result.unwrap_err() {
+                SaveFailure::Final { error, .. } => {
+                    assert!(
+                        matches!(error, SaveError::CannotLock { names: 3, .. }),
+                        "{error}"
+                    );
+                }
+                other => panic!("{other}"),
+            }
+            w.assert_untouched();
+            assert!(told.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn without_locks_an_unfinished_save_of_several_names_is_not_finished() {
+    let (w, _) = half_done();
+    let before = snapshot(&w);
+    fault::refuse_locks(true);
+    let results = finish_interrupted_saves(&w.settings()).unwrap();
+    fault::refuse_locks(false);
+    assert!(matches!(results[0].1, Err(SaveError::CannotLock { .. })));
+    assert_eq!(snapshot(&w), before);
+    w.next_run();
+    w.assert_settled(true);
+}
+
+#[test]
+fn a_detail_that_cannot_be_kept_is_reported_and_the_file_still_saved() {
+    for names in [&NAMES[..], &NAMES[..1]] {
+        let w = World::with(names);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = told.clone();
+        let tell = move |warning: &SaveWarning| seen.borrow_mut().push(warning.clone());
+        let mut settings = w.settings();
+        settings.on_warning = Some(&tell);
+        settings.keep_modification_time = true;
+        fault::with(
+            |step| match step {
+                Step::Details => fail(io::ErrorKind::PermissionDenied),
+                _ => Ok(()),
+            },
+            || edit_tags_with(&w.names[0], &settings, None, change),
+        )
+        .unwrap()
+        .unwrap();
+        w.assert_settled(true);
+        let details: Vec<String> = told
+            .borrow()
+            .iter()
+            .filter_map(|warning| match warning {
+                SaveWarning::DetailNotKept { detail, .. } => Some(detail.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(details.len(), 2, "{details:?}");
+        assert!(details[0].starts_with("the permissions"), "{details:?}");
+        assert!(details[1].starts_with("the modification date"));
+    }
+}
+
+#[test]
+fn another_unfinished_save_is_named_in_the_refusal() {
+    let (w, old) = half_done();
+    // Another app: its own, empty store.
+    let theirs = Journal::default();
+    let mut settings = w.settings();
+    settings.journal = Some(&theirs);
+    for name in &old {
+        let before = snapshot(&w);
+        let error = edit_tags_with(name, &settings, None, change).unwrap_err();
+        match error.error() {
+            Some(SaveError::OtherUnfinishedSave { temporary, .. }) => {
+                assert!(temporary.symlink_metadata().is_ok());
+            }
+            _ => panic!("{error}"),
+        }
+        assert!(error.to_string().contains("unfinished save"), "{error}");
+        assert_eq!(snapshot(&w), before);
+    }
+    w.next_run();
+    w.assert_settled(true);
+}
+
+#[test]
+fn a_save_that_can_still_be_finished_cannot_be_discarded() {
+    let (w, _) = half_done();
+    let before = snapshot(&w);
+    let record = w.journal.records().unwrap().remove(0);
+    let error = discard_interrupted_save(&record, &w.settings()).unwrap_err();
+    assert!(
+        matches!(error, SaveError::CanStillBeFinished { .. }),
+        "{error}"
+    );
+    assert_eq!(snapshot(&w), before);
+    assert_eq!(w.journal.0.borrow().len(), 1);
+    w.next_run();
+    w.assert_settled(true);
 }

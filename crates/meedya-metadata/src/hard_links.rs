@@ -23,11 +23,14 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::fault::{self, Step};
-use crate::leftovers::{folder_of, is_ours, is_temporary, stored_name, Kind, Scratch};
+use crate::leftovers::{
+    folder_of, is_ours, is_temporary, stored_name, unfinished_beside, Kind, Scratch,
+};
 use crate::lock::{self, FileLock};
 use crate::safe_save::{folder_identity, io_error, stamp, SaveError, Stamp, Target};
 use crate::save_settings::{SaveSettings, SaveWarning};
@@ -134,6 +137,7 @@ enum Search {
 fn find_names(
     target: &Target,
     links: u64,
+    copy: &Path,
     settings: &SaveSettings<'_>,
 ) -> Result<Search, SaveError> {
     let wanted = target.stamp();
@@ -227,6 +231,22 @@ fn find_names(
     }
     found.sort();
 
+    // A temporary of ours beside any name, found or asked for, means a save
+    // that has not finished, whoever's store records it: replacing the names
+    // we can see would leave the others on a different file.
+    for name in found.iter().map(PathBuf::as_path).chain([own]) {
+        let file = stored_name(name).map_err(|e| io_error(target.given(), "find a name", e))?;
+        let beside = unfinished_beside(folder_of(name), &file, true, Some(copy))
+            .map_err(|e| io_error(target.given(), "look for unfinished saves", e))?;
+        if let Some(temporary) = beside {
+            return Err(SaveError::OtherUnfinishedSave {
+                path: target.given().into(),
+                name: name.into(),
+                temporary,
+            });
+        }
+    }
+
     if found.len() as u64 == links {
         Ok(Search::All(found))
     } else {
@@ -268,7 +288,7 @@ pub(crate) fn replace_all(
     let path = target.given();
     target.check_not_changed()?;
     let links = target.links();
-    let found = match find_names(target, links, settings)? {
+    let found = match find_names(target, links, copy.path(), settings)? {
         Search::All(found) => found,
         Search::Missing { found, why } => {
             return Err(SaveError::NamesNotAllFound {
@@ -364,6 +384,20 @@ fn recorded_save(
         .save(&record)
         .map_err(|e| io_error(path, "store the record of the save", e))?;
     fault::at(Step::Recorded).map_err(|e| io_error(path, "store the record of the save", e))?;
+
+    // Before any name changes: mark every reserved name, so that every app can
+    // see this save is unfinished.
+    let note = format!("unfinished save {} of {}\n", record.id, path.display());
+    for scratch in held
+        .iter_mut()
+        .flat_map(|(new, old)| new.iter_mut().chain(std::iter::once(old)))
+    {
+        if let Err(e) = scratch.mark(&note) {
+            // Nothing has changed: give the save up.
+            let _ = journal.remove(&record.id);
+            return Err(io_error(path, "mark the save as under way", e));
+        }
+    }
 
     let mut scratches: Vec<&mut Scratch> = held
         .iter_mut()
@@ -656,7 +690,7 @@ fn claim<'a>(
         return Err(mismatch("the record is not one this library wrote"));
     }
     // The old file first, then the new one, as a save takes them.
-    let mut locks = Vec::new();
+    let mut locks: Vec<FileLock> = Vec::new();
     for identity in [record.old.identity, record.new.identity] {
         let holder = record
             .names()
@@ -664,7 +698,19 @@ fn claim<'a>(
             .find(|p| stamp(p).is_ok_and(|(s, _)| s.identity == identity));
         if let Some(holder) = holder {
             match lock::acquire(holder, identity, settings, path)? {
-                Some(lock) => locks.push(lock),
+                Some(lock) => {
+                    // As for a save: several names are never changed unlocked.
+                    if let Some(reason) = lock.unsupported() {
+                        if record.names.len() > 1 {
+                            return Err(SaveError::CannotLock {
+                                path: path.into(),
+                                names: record.names.len() as u64,
+                                reason: reason.into(),
+                            });
+                        }
+                    }
+                    locks.push(lock);
+                }
                 None => return Err(SaveError::Changed { path: path.into() }),
             }
         }
@@ -681,10 +727,31 @@ fn claim<'a>(
         if held.iter().any(|s| s.path() == temporary) {
             continue;
         }
-        match Scratch::adopt(temporary) {
-            Ok(Some(scratch)) => held.push(scratch),
-            Ok(None) => return Err(SaveError::Busy { path: path.into() }),
-            Err(e) => return Err(io_error(path, "take over the unfinished save", e)),
+        // Waited for, as the file locks are: a lock can linger for a moment,
+        // for example in a program this one has just started.
+        let started = Instant::now();
+        loop {
+            match Scratch::adopt(temporary) {
+                Ok(Some(scratch)) => {
+                    held.push(scratch);
+                    break;
+                }
+                Ok(None) if started.elapsed() < settings.lock_wait => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) => return Err(SaveError::Busy { path: path.into() }),
+                Err(e) => return Err(io_error(path, "take over the unfinished save", e)),
+            }
+        }
+    }
+    // A save being worked on is marked, even if its marks were lost, so that no
+    // other app takes the file if this process dies part-way.
+    let note = format!("unfinished save {} of {}\n", record.id, path.display());
+    for scratch in &mut held {
+        if is_temporary(scratch.path(), Kind::Link) {
+            scratch
+                .mark(&note)
+                .map_err(|e| io_error(path, "mark the save as under way", e))?;
         }
     }
     Ok(Some(Claimed {
@@ -714,6 +781,47 @@ fn ensure_copy(record: &LinkRecord, source: &Path) -> Result<(), String> {
     std::fs::hard_link(source, &record.copy).map_err(|e| e.to_string())
 }
 
+/// How many names still hold the unchanged old file. An error if any name is
+/// missing or holds something else, or the old file has a name the record does
+/// not know: the save then no longer matches its record.
+fn names_waiting(record: &LinkRecord) -> Result<usize, SaveError> {
+    let path = record.target.as_path();
+    let mismatch = |reason: String| SaveError::RecordMismatch {
+        path: path.into(),
+        reason,
+    };
+    let mut waiting = Vec::new();
+    for name in &record.names {
+        match stamp(&name.path) {
+            Ok((now, links)) if now == record.old => waiting.push(links),
+            Ok((now, _)) if now == record.new => {}
+            Ok(_) => {
+                return Err(mismatch(format!(
+                    "{} holds a different or changed file",
+                    name.path.display()
+                )))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(mismatch(format!("{} is missing", name.path.display())))
+            }
+            Err(e) => return Err(io_error(path, "check a name of the file", e)),
+        }
+    }
+    if let Some(&links) = waiting.first() {
+        let spare = record
+            .names
+            .iter()
+            .filter(|n| holds(&n.old, &record.old))
+            .count();
+        if links != 0 && links != (waiting.len() + spare) as u64 {
+            return Err(mismatch(
+                "the old file has gained or lost a name since the save began".into(),
+            ));
+        }
+    }
+    Ok(waiting.len())
+}
+
 /// Finish one interrupted save from its record.
 ///
 /// A name that was moved aside is put back first. Then every name must hold
@@ -735,37 +843,10 @@ pub fn finish_interrupted_save(
     };
     restore_missing(record).map_err(|e| mismatch(format!("a name could not be put back: {e}")))?;
 
-    let mut waiting = Vec::new();
-    for name in &record.names {
-        match stamp(&name.path) {
-            Ok((now, links)) if now == record.old => waiting.push(links),
-            Ok((now, _)) if now == record.new => {}
-            Ok(_) => {
-                return Err(mismatch(format!(
-                    "{} holds a different or changed file",
-                    name.path.display()
-                )))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(mismatch(format!("{} is missing", name.path.display())))
-            }
-            Err(e) => return Err(io_error(path, "check a name of the file", e)),
-        }
-    }
-
+    let waiting = names_waiting(record)?;
     let mut result = Finished::AlreadyComplete;
     let mut outcome = Ok(());
-    if let Some(&links) = waiting.first() {
-        let spare = record
-            .names
-            .iter()
-            .filter(|n| holds(&n.old, &record.old))
-            .count();
-        if links != 0 && links != (waiting.len() + spare) as u64 {
-            return Err(mismatch(
-                "the old file has gained or lost a name since the save began".into(),
-            ));
-        }
+    if waiting > 0 {
         match good_new_copy(record) {
             None => result = Finished::NothingChanged,
             Some(source) => {
@@ -817,8 +898,11 @@ fn close(record: &LinkRecord, mut claimed: Claimed<'_>) -> Result<Closed, SaveEr
             scratch.discard();
             let _ = std::fs::remove_file(scratch.path());
         } else {
-            scratch.keep();
-            done.kept.push(scratch.path().into());
+            // Out of the way of later saves, but never removed here.
+            let kept = scratch
+                .set_aside()
+                .map_err(|e| io_error(path, "set a kept file aside", e))?;
+            done.kept.push(kept);
         }
     }
     (done.updated, done.not_updated) = record
@@ -840,10 +924,22 @@ pub fn discard_interrupted_save(
     record: &LinkRecord,
     settings: &SaveSettings<'_>,
 ) -> Result<Closed, SaveError> {
-    match claim(record, settings)? {
-        Some(claimed) => close(record, claimed),
-        None => Ok(Closed::default()),
+    let Some(claimed) = claim(record, settings)? else {
+        return Ok(Closed::default());
+    };
+    let path = record.target.as_path();
+    restore_missing(record).map_err(|reason| SaveError::RecordMismatch {
+        path: path.into(),
+        reason,
+    })?;
+    // Giving up a save with some names replaced would leave the file under two
+    // contents for good. While it can still be finished, it must be.
+    let part_way =
+        names_waiting(record).is_ok_and(|waiting| waiting > 0 && waiting < record.names.len());
+    if part_way && good_new_copy(record).is_some() {
+        return Err(SaveError::CanStillBeFinished { path: path.into() });
     }
+    close(record, claimed)
 }
 
 /// Finish what can still be finished of a save that no longer matches its
@@ -908,3 +1004,7 @@ pub fn finish_interrupted_saves(
 #[cfg(test)]
 #[path = "hard_links_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hard_links_kill_tests.rs"]
+mod kill_tests;

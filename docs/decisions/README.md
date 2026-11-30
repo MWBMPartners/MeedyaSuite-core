@@ -38,3 +38,9 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-023 | 2026-11-30 | [The modification date becomes now, unless the app keeps it](023-modification-date.md) | Current |
 | D-024 | 2026-11-30 | [Three saving rules can never be switched off](024-never-switchable.md) | Current |
 | D-025 | 2026-11-30 | [Clean-up may delete a half-written copy of an intact file](025-cleanup-half-written.md) | Current |
+| D-026 | 2026-11-30 | [On a drive that cannot lock files, only single-name files are saved](026-drive-without-locks.md) | Current |
+| D-027 | 2026-11-30 | [The remaining name questions are agreed](027-neutral-and-apple-music-names.md) | Current |
+| D-028 | 2026-11-30 | [A file detail that cannot be carried over is reported, not refused](028-details-not-kept.md) | Current |
+| D-029 | 2026-11-30 | [The rating atom and track totals wait for real files](029-rating-and-track-totals-later.md) | Current |
+| D-030 | 2026-11-30 | [Saving without settings refuses drives that need two steps](030-no-settings-refuse-two-step.md) | Current |
+| D-031 | 2026-11-30 | [Further points are settled from three principles](031-settled-from-principles.md) | Current |

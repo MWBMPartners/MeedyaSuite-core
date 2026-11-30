@@ -3,16 +3,22 @@
 //
 // Our temporary names, and the clean-up of ones left behind.
 //
-// A temporary is `.meedya-save-<hash>-<random>.tmp` (a copy this library made)
-// or `.meedya-link-<hash>-<random>.tmp` (a further name for a file that also
-// has another), beside the file it belongs to. `<hash>` says which name in the
+// A temporary is `.meedya-save-<hash>-<random>.tmp` (a copy this library made),
+// `.meedya-link-<hash>-<random>.tmp` (a further name for a file that also has
+// another) or `.meedya-kept-<hash>-<random>.tmp` (kept from a save the app
+// closed), beside the file it belongs to. `<hash>` says which name in the
 // folder that is. While a temporary is in use, a `.lock` file of the same name
 // is held locked; a process that dies releases the lock.
+//
+// These names are also how every app, whatever its record store, knows that a
+// save of several names is unfinished: once the record is stored, the lock file
+// of each reserved name is marked, and a marked lock file stays until the app
+// holding the record finishes or closes the save.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -34,6 +40,8 @@ pub(crate) enum Kind {
     Copy,
     /// A further name for a file, made while hard-linked names are replaced.
     Link,
+    /// Content kept when a save was closed. It blocks nothing.
+    Kept,
 }
 
 impl Kind {
@@ -41,6 +49,7 @@ impl Kind {
         match self {
             Self::Copy => "save",
             Self::Link => "link",
+            Self::Kept => "kept",
         }
     }
 }
@@ -67,6 +76,7 @@ fn parse(name: &OsStr) -> Option<(Kind, u64, &str, bool)> {
     let kind = match parts.next()? {
         "save" => Kind::Copy,
         "link" => Kind::Link,
+        "kept" => Kind::Kept,
         _ => return None,
     };
     let (hash, random) = (parts.next()?, parts.next()?);
@@ -91,6 +101,35 @@ pub(crate) fn is_temporary(path: &Path, kind: Kind) -> bool {
 /// Whether a name is any of our temporary or lock names.
 pub(crate) fn is_ours(name: &OsStr) -> bool {
     parse(name).is_some()
+}
+
+/// A temporary or lock file beside the file called `name` in `folder` that
+/// says a save of it is unfinished: with `any`, any of ours (but what a closed
+/// save kept); otherwise only a further name, which only a recorded save of
+/// several names makes. `own` is the running save's copy.
+pub(crate) fn unfinished_beside(
+    folder: &Path,
+    name: &OsStr,
+    any: bool,
+    own: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
+    let wanted = name_hash(name);
+    let own = own.and_then(|p| p.file_stem());
+    for entry in std::fs::read_dir(folder)? {
+        let file = entry?.file_name();
+        let Some((kind, hash, _, _)) = parse(&file) else {
+            continue;
+        };
+        let counts = match kind {
+            Kind::Link => true,
+            Kind::Copy => any,
+            Kind::Kept => false,
+        };
+        if counts && hash == wanted && Path::new(&file).file_stem() != own {
+            return Ok(Some(folder.join(file)));
+        }
+    }
+    Ok(None)
 }
 
 /// Lock names held by this process. A file lock alone does not stop the same
@@ -118,7 +157,9 @@ pub(crate) struct Scratch {
     path: PathBuf,
     lock_path: PathBuf,
     keep: bool,
-    _lock: File,
+    /// The lock file says a recorded save is unfinished.
+    marked: bool,
+    lock: File,
 }
 
 impl Scratch {
@@ -146,7 +187,8 @@ impl Scratch {
                 path,
                 lock_path,
                 keep: false,
-                _lock: file,
+                marked: false,
+                lock: file,
             });
         }
         Err(io::Error::other("could not reserve a temporary name"))
@@ -171,11 +213,13 @@ impl Scratch {
             return Ok(None);
         }
         live().insert(name.to_owned());
+        let marked = file.metadata()?.len() != 0;
         Ok(Some(Self {
             path: path.into(),
             lock_path,
             keep: true,
-            _lock: file,
+            marked,
+            lock: file,
         }))
     }
 
@@ -183,14 +227,47 @@ impl Scratch {
         &self.path
     }
 
+    /// Mark the lock file as belonging to a recorded save, durably. A marked
+    /// lock file outlives the process, so that no other save takes the file.
+    pub(crate) fn mark(&mut self, note: &str) -> io::Result<()> {
+        self.lock.set_len(0)?;
+        self.lock.seek(SeekFrom::Start(0))?;
+        self.lock.write_all(note.as_bytes())?;
+        self.lock.sync_all()?;
+        self.marked = true;
+        Ok(())
+    }
+
+    /// The save is closed but the content must stay: move it to a kept name,
+    /// which blocks nothing, and drop the mark. Returns where it now is.
+    pub(crate) fn set_aside(&mut self) -> io::Result<PathBuf> {
+        let name = self
+            .path
+            .file_name()
+            .and_then(parse)
+            .map(|(_, hash, random, _)| {
+                format!("{PREFIX}{}-{hash:016x}-{random}.{DATA}", Kind::Kept.word())
+            })
+            .ok_or_else(|| io::Error::other("not one of our names"))?;
+        let kept = self.path.with_file_name(name);
+        if kept.symlink_metadata().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        std::fs::rename(&self.path, &kept)?;
+        self.keep = true;
+        self.marked = false;
+        Ok(kept)
+    }
+
     /// Leave the temporary where it is when dropped.
     pub(crate) fn keep(&mut self) {
         self.keep = true;
     }
 
-    /// Remove the temporary when dropped.
+    /// Remove the temporary and its lock file when dropped.
     pub(crate) fn discard(&mut self) {
         self.keep = false;
+        self.marked = false;
     }
 }
 
@@ -206,7 +283,9 @@ impl Drop for Scratch {
         if !self.keep {
             let _ = std::fs::remove_file(&self.path);
         }
-        let _ = std::fs::remove_file(&self.lock_path);
+        if !(self.keep && self.marked) {
+            let _ = std::fs::remove_file(&self.lock_path);
+        }
     }
 }
 
@@ -296,6 +375,8 @@ const MAX_ENTRIES: usize = 500_000;
 /// in `journal`, belongs to a file still in its folder, and losing it loses
 /// nothing:
 ///
+/// - a marked lock file, and its temporary, stay: some app's record of an
+///   unfinished save needs them;
 /// - a further name goes only while its content has another name, and its file
 ///   holds that content;
 /// - a copy goes if its content has another name too; if it is the only name,
@@ -455,9 +536,13 @@ fn judge(
             if !lock(&file).unwrap_or(false) {
                 return Err(LeftoverKept::InUse);
             }
-            // Our lock files are empty.
+            // A mark: a recorded save, perhaps in another app's store, is
+            // unfinished. Only finishing or closing it removes this.
             if file.metadata().map_err(failed)?.len() != 0 {
-                return Err(LeftoverKept::NotARegularFile);
+                return Err(match kind {
+                    Kind::Link => LeftoverKept::PartOfUnfinishedSave,
+                    _ => LeftoverKept::NotARegularFile,
+                });
             }
             Some(file)
         }
@@ -483,14 +568,14 @@ fn judge(
                 return Err(LeftoverKept::UnfinishedWithoutRecord);
             }
         }
-        Kind::Copy if names < 2 => {
+        Kind::Copy | Kind::Kept if names < 2 => {
             let whole = audio_check::read(original).map_err(|_| LeftoverKept::OriginalNotWhole)?;
             // An incomplete copy cannot be read; a redundant one matches.
             if audio_check::read(data).is_ok_and(|copy| !whole.same(&copy)) {
                 return Err(LeftoverKept::MayBeOnlyGoodCopy);
             }
         }
-        Kind::Copy => {}
+        Kind::Copy | Kind::Kept => {}
     }
     Ok(held)
 }

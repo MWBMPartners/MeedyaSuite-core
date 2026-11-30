@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fault;
 use crate::hard_links::LinkJournal;
 use crate::safe_save::SaveError;
 
@@ -44,8 +45,9 @@ pub struct SaveSettings<'a> {
     pub two_step_publish: bool,
     /// The longest wait for another save of the same file to end.
     pub lock_wait: Duration,
-    /// Told about a drive that limits what saving can promise, once per drive
-    /// and kind for as long as the app runs. Warnings are also logged.
+    /// Told about a drive that limits what saving can promise (once per drive
+    /// and kind for as long as the app runs) and about each file detail that
+    /// could not be kept. Warnings are also logged.
     pub on_warning: Option<&'a dyn Fn(&SaveWarning)>,
 }
 
@@ -83,20 +85,28 @@ impl SaveSettings<'_> {
             let start: PathBuf = warning.path().components().take(3).collect();
             start.display().to_string()
         };
+        // Tests run side by side on one drive; each counts for itself.
+        let drive = drive + &fault::drive_tag();
         let new = TOLD
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((std::mem::discriminant(&warning), drive));
         if new {
-            log::warn!("{warning}");
-            if let Some(tell) = self.on_warning {
-                tell(&warning);
-            }
+            self.report(warning);
+        }
+    }
+
+    /// Report something about one file.
+    pub(crate) fn report(&self, warning: SaveWarning) {
+        log::warn!("{warning}");
+        if let Some(tell) = self.on_warning {
+            tell(&warning);
         }
     }
 }
 
-/// A limit of the drive a file is on. The save went ahead.
+/// Something the app should tell the user although the save went ahead: a
+/// limit of the drive, or a file detail that was not kept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SaveWarning {
@@ -110,6 +120,9 @@ pub enum SaveWarning {
          two steps, and a crash between them is repaired at the next start"
     )]
     TwoStepPublish { path: PathBuf },
+    /// Reported for every file it happens to.
+    #[error("{path} was saved, but this detail could not be carried over: {detail}")]
+    DetailNotKept { path: PathBuf, detail: String },
     #[error(
         "the drive holding {path} cannot lock files ({reason}): another program \
          saving the same file at the same moment may not be noticed"
@@ -122,7 +135,8 @@ impl SaveWarning {
         match self {
             Self::LinkCountUnknown { path }
             | Self::TwoStepPublish { path }
-            | Self::NotLocked { path, .. } => path,
+            | Self::NotLocked { path, .. }
+            | Self::DetailNotKept { path, .. } => path,
         }
     }
 }

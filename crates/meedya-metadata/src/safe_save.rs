@@ -28,7 +28,7 @@ use thiserror::Error;
 
 use crate::fault::{self, Step};
 use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
-use crate::leftovers::{folder_of, stored_name, Kind, Scratch};
+use crate::leftovers::{folder_of, stored_name, unfinished_beside, Kind, Scratch};
 use crate::lock::{self, FileLock};
 use crate::save_settings::{classify_io, FailureClass, SaveSettings, SaveWarning};
 
@@ -119,6 +119,35 @@ pub enum SaveError {
          not saved again"
     )]
     UnfinishedSave { path: PathBuf },
+    /// Only for a file with several names: without a lock another save could
+    /// split them.
+    #[error(
+        "{path} has {names} names (hard links) and its drive cannot lock files \
+         ({reason}), so it was left unchanged"
+    )]
+    CannotLock {
+        path: PathBuf,
+        names: u64,
+        reason: String,
+    },
+    /// A save of this file, perhaps by another app with its own record
+    /// store, has not finished. The app that started it can finish it.
+    #[error(
+        "{path} was not saved: an unfinished save involves its name {name}, whose \
+         temporary file {temporary} is beside it. Start the app that began that save \
+         so it can finish, then try again; nothing was changed"
+    )]
+    OtherUnfinishedSave {
+        path: PathBuf,
+        name: PathBuf,
+        temporary: PathBuf,
+    },
+    /// Only from [`crate::discard_interrupted_save`].
+    #[error(
+        "the unfinished save of {path} still matches its record, so it was not \
+         given up: finishing it keeps the file's names together"
+    )]
+    CanStillBeFinished { path: PathBuf },
     #[error("saving {path} was cancelled; it was left unchanged")]
     Cancelled { path: PathBuf },
 }
@@ -156,11 +185,15 @@ impl SaveError {
             | Self::NotConfirmed { .. }
             | Self::NoRecordStore { .. }
             | Self::NoOneStep { .. }
+            | Self::CannotLock { .. }
+            | Self::CanStillBeFinished { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
             Self::Changed { .. } | Self::Busy { .. } => FailureClass::Temporary,
             Self::Io { source, .. } | Self::Links { source, .. } => classify_io(source),
             Self::NamesNotAllFound { .. } => FailureClass::NamesNotFound,
-            Self::Incomplete { .. } | Self::UnfinishedSave { .. } => FailureClass::Unfinished,
+            Self::Incomplete { .. }
+            | Self::UnfinishedSave { .. }
+            | Self::OtherUnfinishedSave { .. } => FailureClass::Unfinished,
             Self::Cancelled { .. } => FailureClass::Cancelled,
         }
     }
@@ -399,6 +432,37 @@ impl Target {
                     return Err(SaveError::UnfinishedSave { path: path.into() });
                 }
             }
+            // And whatever any other store holds: the names say it.
+            let beside = unfinished_beside(
+                folder_of(&real),
+                real.file_name().unwrap_or_default(),
+                false,
+                None,
+            )
+            .map_err(|e| io_error(path, "look for unfinished saves", e))?;
+            if let Some(temporary) = beside {
+                return Err(SaveError::OtherUnfinishedSave {
+                    path: path.into(),
+                    name: real,
+                    temporary,
+                });
+            }
+            if let Some(reason) = lock.unsupported() {
+                if links > 1 {
+                    return Err(SaveError::CannotLock {
+                        path: path.into(),
+                        names: links,
+                        reason: reason.into(),
+                    });
+                }
+                settings.warn(
+                    stamp.identity.0,
+                    SaveWarning::NotLocked {
+                        path: path.into(),
+                        reason: reason.into(),
+                    },
+                );
+            }
             return Ok(Self {
                 given: path.into(),
                 real,
@@ -485,6 +549,9 @@ fn save_with_copy(
     let name = target.real.file_name().unwrap_or_default();
     let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
 
+    // The lock on the new file. Declared first, so that it is released only
+    // after the temporary names are gone.
+    let _new;
     // Removed when dropped, so on every early return and on a panic.
     let mut temp = Scratch::new(folder, Kind::Copy, name)
         .map_err(|e| io_error(path, "create a temporary copy", e))?;
@@ -520,13 +587,16 @@ fn save_with_copy(
         .write(true)
         .open(temp.path())
         .map_err(|e| io_error(path, "open the temporary copy", e))?;
-    keep_details(&target.real, &metadata, temp.path())
-        .map_err(|e| io_error(path, "keep the permissions", e))?;
+    // A detail that cannot be carried over does not stop the save: it is
+    // reported once the file is saved.
+    let mut lost = keep_details(&target.real, &metadata, temp.path());
     if settings.keep_modification_time {
-        metadata
-            .modified()
-            .and_then(|at| handle.set_modified(at))
-            .map_err(|e| io_error(path, "keep the modification date", e))?;
+        let kept = fault::at(Step::Details)
+            .and_then(|()| metadata.modified())
+            .and_then(|at| handle.set_modified(at));
+        if let Err(e) = kept {
+            lost.push(format!("the modification date ({e})"));
+        }
     }
     // Last, so that the owner, attributes and permissions are on disk too.
     handle
@@ -537,12 +607,23 @@ fn save_with_copy(
 
     // The new file is locked too, before any name can lead to it.
     let (new, _) = stamp(temp.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
-    let Some(_new) = lock::acquire(temp.path(), new.identity, settings, path)? else {
+    let Some(locked) = lock::acquire(temp.path(), new.identity, settings, path)? else {
         return Err(SaveError::Changed { path: path.into() });
     };
+    _new = locked;
 
+    let report = |lost: Vec<String>| {
+        for detail in lost {
+            settings.report(SaveWarning::DetailNotKept {
+                path: path.into(),
+                detail,
+            });
+        }
+    };
     if target.links > 1 {
-        return replace_all(target, &mut temp, settings);
+        replace_all(target, &mut temp, settings)?;
+        report(lost);
+        return Ok(());
     }
     if settings.is_cancelled() {
         return Err(SaveError::Cancelled { path: path.into() });
@@ -561,6 +642,7 @@ fn save_with_copy(
         Err(e) => return Err(io_error(path, "swap the new file in", e)),
     }
     let _ = fault::at(Step::Renamed(0));
+    report(lost);
     if target.links == 0 {
         settings.warn(
             target.stamp.identity.0,
@@ -578,9 +660,9 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Give the copy the original's extended attributes (Linux), owner, group and
-/// permissions. Only a failure to set the permissions is an error: the rest
-/// is often not allowed to an ordinary user.
-fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> io::Result<()> {
+/// permissions. Returns what could not be carried over.
+fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+    let mut lost = Vec::new();
     #[cfg(target_os = "linux")]
     match xattr::list(original) {
         Ok(names) => {
@@ -588,11 +670,13 @@ fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> io::Result
                 let kept = xattr::get(original, &name)
                     .and_then(|v| v.map_or(Ok(()), |v| xattr::set(copy, &name, &v)));
                 if let Err(e) = kept {
-                    log::debug!("Extended attribute {name:?} not kept: {e}");
+                    lost.push(format!("the extended attribute {name:?} ({e})"));
                 }
             }
         }
-        Err(e) => log::debug!("Extended attributes not read: {e}"),
+        // A file system without them has none to lose.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        Err(e) => lost.push(format!("the extended attributes ({e})")),
     }
     #[cfg(not(target_os = "linux"))]
     let _ = original;
@@ -602,14 +686,25 @@ fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> io::Result
         use std::os::unix::fs::{chown, MetadataExt};
         // Changing the owner needs privilege; the group often does not.
         if chown(copy, Some(metadata.uid()), Some(metadata.gid())).is_err() {
-            if let Err(e) = chown(copy, None, Some(metadata.gid())) {
-                log::debug!("Owner and group not kept: {e}");
+            let _ = chown(copy, None, Some(metadata.gid()));
+        }
+        if let Ok(now) = std::fs::metadata(copy) {
+            if now.uid() != metadata.uid() {
+                lost.push("the owner".into());
+            }
+            if now.gid() != metadata.gid() {
+                lost.push("the group".into());
             }
         }
     }
 
     // Last: changing the owner can clear permission bits.
-    std::fs::set_permissions(copy, metadata.permissions())
+    let permissions = fault::at(Step::Details)
+        .and_then(|()| std::fs::set_permissions(copy, metadata.permissions()));
+    if let Err(e) = permissions {
+        lost.push(format!("the permissions ({e})"));
+    }
+    lost
 }
 
 #[cfg(test)]

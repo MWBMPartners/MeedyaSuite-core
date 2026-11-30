@@ -7,3 +7,4 @@
 - **Implemented in:** `src/hard_links.rs`, `src/safe_save.rs`, `SaveWarning`.
 - **Issue:** #115
 - **Supersedes:** in part D-015 (the publish always being one step).
+- **Superseded in part by:** D-026

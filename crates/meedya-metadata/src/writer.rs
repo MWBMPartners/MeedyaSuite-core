@@ -13,7 +13,7 @@ use mp4ameta::{Data, Fourcc, FreeformIdent, Tag};
 use crate::json_path::normalise_utc_datetime;
 use crate::migration::edit_tags;
 use crate::names::{self, ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
-use crate::platform::PlatformItem;
+use crate::platform::{Platform, PlatformItem};
 use crate::registry::{TagDefinition, TagRegistry};
 use crate::tag_registry::TagScope;
 
@@ -286,8 +286,10 @@ pub fn write_last_modified(tag: &mut Tag, date: Option<&str>) -> bool {
 /// Write the local tags for a file that came from a platform, without any
 /// API calls of its own.
 ///
-/// `item` is the answer of the platform the file came from. Tags written:
-///   - `SourceStore` = the platform's name (iTunes + MeedyaMeta namespaces)
+/// `item` is what a platform returned for the file. Tags written:
+///   - `SourceStore = Apple Music` (iTunes + MeedyaMeta namespaces), only for an
+///     Apple Music answer: an iTunes Store lookup confirms an item but does not
+///     show where the file came from, so what is there is left
 ///   - `EncodeSource = Web`
 ///   - `iTunesMediaType = Music`, only when the platform says it is a song
 ///   - `isMedley = Y` (only when title contains "Medley", case-insensitive)
@@ -295,13 +297,13 @@ pub fn write_local_tags(tag: &mut Tag, item: &PlatformItem<'_>) {
     let is_medley = tag
         .title()
         .is_some_and(|t| t.to_ascii_lowercase().contains("medley"));
-    let store = item.platform().display_name();
-
-    for namespace in [ITUNES_NAMESPACE, MEEDYA_NAMESPACE] {
-        tag.set_data(
-            FreeformIdent::new_borrowed(namespace, names::SOURCE_STORE),
-            Data::Utf8(store.to_owned()),
-        );
+    if item.platform() == Platform::AppleMusic {
+        for namespace in [ITUNES_NAMESPACE, MEEDYA_NAMESPACE] {
+            tag.set_data(
+                FreeformIdent::new_borrowed(namespace, names::SOURCE_STORE),
+                Data::Utf8(Platform::AppleMusic.display_name().to_owned()),
+            );
+        }
     }
 
     tag.set_data(

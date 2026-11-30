@@ -11,7 +11,8 @@
 //   It therefore holds between one user's processes only.
 //
 // Threads of one process are always kept apart, even on a drive that cannot
-// lock.
+// lock. On such a drive a file with one name is saved with a warning; a file
+// with several names is left unchanged.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -20,8 +21,9 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::fault;
 use crate::safe_save::{io_error, SaveError};
-use crate::save_settings::{SaveSettings, SaveWarning};
+use crate::save_settings::SaveSettings;
 
 /// Volume and file number; for a drive that gives none, a hash of the path.
 type Key = (u64, u64);
@@ -37,6 +39,15 @@ fn held() -> std::sync::MutexGuard<'static, HashSet<Key>> {
 pub(crate) struct FileLock {
     key: Key,
     file: Option<File>,
+    cannot: Option<String>,
+}
+
+impl FileLock {
+    /// Why the drive could not lock the file, if it could not: then only
+    /// this process's threads are kept apart.
+    pub(crate) fn unsupported(&self) -> Option<&str> {
+        self.cannot.as_deref()
+    }
 }
 
 impl Drop for FileLock {
@@ -99,6 +110,9 @@ fn attempt(path: &Path, identity: (u64, u64), key: Key) -> io::Result<Attempt> {
     let Some(file) = open_to_lock(path, identity, key)? else {
         return Ok(Attempt::Moved);
     };
+    if fault::locks_unsupported() {
+        return Ok(Attempt::Cannot(io::ErrorKind::Unsupported.into()));
+    }
     Ok(match file.try_lock() {
         Ok(()) => Attempt::Locked(file),
         Err(TryLockError::WouldBlock) => Attempt::Busy,
@@ -122,24 +136,16 @@ pub(crate) fn acquire(
             return Err(SaveError::Cancelled { path: given.into() });
         }
         if held().insert(key) {
-            let lock = |file| FileLock { key, file };
+            let lock = |file, cannot| FileLock { key, file, cannot };
             match attempt(path, identity, key) {
-                Ok(Attempt::Locked(file)) => return Ok(Some(lock(Some(file)))),
+                Ok(Attempt::Locked(file)) => return Ok(Some(lock(Some(file), None))),
                 Ok(Attempt::Busy) => {}
                 Ok(Attempt::Moved) => {
                     held().remove(&key);
                     return Ok(None);
                 }
-                Ok(Attempt::Cannot(e)) => {
-                    settings.warn(
-                        identity.0,
-                        SaveWarning::NotLocked {
-                            path: given.into(),
-                            reason: e.to_string(),
-                        },
-                    );
-                    return Ok(Some(lock(None)));
-                }
+                // The caller decides whether that is enough.
+                Ok(Attempt::Cannot(e)) => return Ok(Some(lock(None, Some(e.to_string())))),
                 Err(e) => {
                     held().remove(&key);
                     return Err(io_error(given, "lock the file", e));

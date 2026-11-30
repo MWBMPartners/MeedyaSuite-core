@@ -78,10 +78,11 @@ old one is added to `MeedyaMeta:iTunesFormerSongIds` or
 replaced, never removed). If that list holds something that is not text, the ID
 is left as it was.
 
-**Local tags** (`write_local_tags(tag, &item)`) name the platform the file came
-from: pass its answer. `SourceStore` is that platform's name, and
-`com.apple.iTunes:iTunesMediaType` "Music" is written only when the answer says
-the item is a song (not for a music video, or an album answer alone).
+**Local tags** (`write_local_tags(tag, &item)`): `SourceStore` "Apple Music" is
+written only for an Apple Music answer (an iTunes Store lookup does not show
+where a file came from, so what is there is left), and
+`com.apple.iTunes:iTunesMediaType` "Music" only when the answer says the item is
+a song (not for a music video, or an album answer alone).
 
 ### song.link addresses
 
@@ -307,8 +308,10 @@ covers every name of the file and every process:
   copy).
 - Windows: a lock on an empty file in the user's temporary folder, named after
   the file's identity, so it holds between **one user's** processes only.
-- A drive that cannot lock: threads of one app are still kept apart, and
-  `SaveWarning::NotLocked` is reported.
+- A drive that cannot lock: a file with **one** name is saved (threads of one app
+  are still kept apart) and `SaveWarning::NotLocked` is reported. A file with
+  **several** names is left unchanged (`SaveError::CannotLock`), and an
+  unfinished save of such a file is not finished there.
 
 A second save waits up to `lock_wait`, then reads the file the first one left,
 so neither change is lost. Programs that do not use this library take no lock:
@@ -320,8 +323,10 @@ as the same program closes another handle on the file (which a save does); the
 checks before each rename are then the only protection. Do not call a
 save from inside the closure of another save of the same file.
 
-**Apps that may save the same files must share one record store**, so that each
-sees the other's unfinished saves.
+Apps need not share a record store to be safe: see
+[Another app's unfinished save](#another-apps-unfinished-save). Only the app that
+holds a save's record can finish it, so a shared store still lets any of them do
+so.
 
 ### How the audio is checked
 
@@ -381,6 +386,41 @@ result is `SaveError::Incomplete`, listing which names hold the new file and
 which the old. Every name's content is still whole. The record stays, and
 finishing it is what completes the save.
 
+### Another app's unfinished save
+
+A save of several names must never be overtaken by a second save that sees only
+some of them: the names would end up on two files for good. Records cannot be
+relied on for this, because each app has its own store. So the file system says
+it itself:
+
+- beside **every** name, from before the first change until the save is
+  finished or closed, there is a lock file of this library's
+  (`.meedya-link-….lock`, made for that name). Once the record is stored it is
+  **marked** (it holds the save's number and path), and a marked lock file
+  stays when its process dies;
+- every save, with any store or none, refuses a file with a further-name
+  temporary (`.meedya-link-…`) beside the name asked for;
+- while searching for the names of a file with several, it refuses if **any**
+  temporary of this library's (a copy too) stands beside any name found or asked
+  for.
+
+The refusal is `SaveError::OtherUnfinishedSave`, naming the name and the
+temporary: start the app that began that save so it can finish, then try again.
+Nothing is changed, and the failure is remembered for a later run.
+
+What this means in practice:
+
+- After a crash before the record was stored, the marks are empty and nothing had
+  changed: clean-up (any app's) removes them once they are old enough, and saving
+  works again. Until then the file is refused.
+- A left-over copy beside a file with several names also holds that file back
+  until clean-up removes it.
+- Marked lock files are never removed by clean-up. If the record is lost for good
+  (its store was deleted), a person has to delete the named `.lock` files after
+  checking that every name holds what it should.
+- A name renamed or moved by hand after a crash takes its mark out of sight; the
+  record and the number of names are then the only checks.
+
 `edit_tags`, `write_tags`, `write_migrating`, `tag_single_file`,
 `tag_directory_recursive`, `apply_codec_metadata_tags`, `write_registry_tags`
 and the other writers without settings **refuse** a file with more than one name.
@@ -396,6 +436,11 @@ names, they keep the old content. Where such a drive also gives files no
 identity and cannot swap in one step, the save is refused: two steps could not
 be repaired safely.
 
+**File details that cannot be carried over** (permissions, owner, group,
+extended attributes on Linux, and the modification date when it is to be kept):
+the file is saved, and `SaveWarning::DetailNotKept` names the file and the detail,
+every time. See [Other limits](#other-limits) for details that are not attempted.
+
 **A drive that cannot swap a file in one step** (a rename over an existing file
 fails as unsupported): the one-step swap is always tried first. Otherwise, and
 if `two_step_publish` is on:
@@ -410,7 +455,8 @@ steps 2 and 3 the name itself is missing. If step 3 fails, the old file is
 renamed straight back. After a crash there, `finish_interrupted_saves` puts the
 name back and completes the save; clean-up never removes the temporary while it
 may be needed. `SaveWarning::TwoStepPublish` is reported once per drive. No real
-drive of this kind has been tested; the failure was simulated.
+drive of this kind has been tested; the failure was simulated. The writers
+without settings have no record store, so they refuse a file on such a drive.
 
 Warnings are given once per drive and kind while the app runs, and logged.
 
@@ -429,13 +475,16 @@ A record that no longer matches stays until the app, ideally after asking the
 user, closes it:
 
 - `discard_interrupted_save`: no name is changed (except putting back one moved
-  aside);
+  aside). It is refused (`SaveError::CanStillBeFinished`) while some names are
+  replaced and the save still matches its record, since giving up then would
+  leave the file under two contents for good;
 - `force_finish_interrupted_save`: the names still holding the **unchanged** old
   file get the new one; a name another program changed, replaced or removed is
   left as it is.
 
-Both then remove the record and the temporaries whose loss costs nothing, and
-list in `Closed::kept` any that may be the only good copy of something.
+Both then remove the record, the marks and the temporaries whose loss costs
+nothing. Any that may be the only good copy of something is renamed to
+`.meedya-kept-…`, which holds no later save back, and listed in `Closed::kept`.
 
 While a record names a file, that file is not saved again
 (`SaveError::UnfinishedSave`), provided the app passes the same store. When a
@@ -474,10 +523,10 @@ success.
 | Class | Examples | At once | Later runs |
 |---|---|---|---|
 | `Temporary` | file in use, sharing violation, drive or network dropped, file changed by another program | up to `immediate` more tries | remembered, up to `later_runs` |
-| `Permanent` | damaged, unsupported layout, read-only, no permission, links not possible on the drive, no record store, two-step saving needed but switched off | none | none: reported once |
+| `Permanent` | damaged, unsupported layout, read-only, no permission, links not possible on the drive, no record store, two-step saving needed but switched off, several names on a drive that cannot lock | none | none: reported once |
 | `NoSpace` | not enough disk space | none | remembered, up to `later_runs` |
 | `NamesNotFound` | not every name found | none | remembered, up to `later_runs` |
-| `Unfinished` | a part-finished recorded save | none | finish from the record; remembered, up to `later_runs` |
+| `Unfinished` | a part-finished recorded save, this app's or another's | none | finish from the record; remembered, up to `later_runs` |
 | `Cancelled` | the app stopped it | none | an earlier pending record is unchanged |
 
 A system error not known to pass by itself counts as permanent. The limit counts
@@ -495,7 +544,8 @@ change itself: in the later run the app supplies it again. In every failure but
 
 A killed process can leave temporary names:
 `.meedya-save-<16 hex>-<6>.tmp` (a copy), `.meedya-link-<16 hex>-<6>.tmp` (a
-further name, or a file moved aside), and a `.lock` file of the same name. Call
+further name, or a file moved aside), `.meedya-kept-<16 hex>-<6>.tmp` (kept from
+a closed save; treated like a copy), and a `.lock` file of the same name. Call
 `remove_leftover_save_files(&folders, older_than, journal)` after finishing
 interrupted saves. It looks in the folders named and their subfolders (links to
 folders are not followed) and removes a name only if all of these hold:
@@ -503,7 +553,8 @@ folders are not followed) and removes a name only if all of these hold:
 - it is exactly one of the names above, and a regular file, not a link;
 - it is older than the threshold;
 - no save holds its lock (if the drive cannot lock, it is kept);
-- no unfinished save in the app's store needs it;
+- no unfinished save in the app's store needs it, and its lock file is not
+  marked (any app's unfinished save);
 - the file it belongs to is still in its folder;
 - losing it loses nothing:
   - a further name goes only while its content has another name and its file
@@ -535,10 +586,12 @@ ever touched.
   user to set them; extended attributes on Linux and macOS (and on macOS the
   creation time; access lists follow the system's file clone, not tested). A
   symbolic link stays a link.
-- **Not kept:** on Windows, the file's own access list, alternate data streams,
-  attributes and creation time may be replaced by those of a new file (not
-  tested). The modification time becomes now unless `keep_modification_time` is
-  set.
+- **Not carried over deliberately yet, and so not reported (issue #125):** on
+  Windows, the file's own access list, alternate data streams, attributes and
+  creation time may be replaced by those of a new file (not tested); on Linux the
+  creation time is that of the new file, and access lists beyond extended
+  attributes are not checked. The modification time becomes now unless
+  `keep_modification_time` is set.
 - Only tags are saved. Chapter changes made on the tag object are not.
 - `edit_tags` cannot remove **every** tag: a result with no tags and no
   pictures at all is refused, because a tag read without its tags looks the
@@ -568,6 +621,15 @@ runs and tests.
 
 ## Known limits
 
+- **Any writer that does not go through the checked save is unsafe.** `lofty`
+  0.22.4 (this crate's) and 0.21.1 (`meedya-tags-extended`'s) destroy the start of
+  the audio of a FLAC file that has **no padding and no seek table**: saving writes
+  padding over the first audio bytes, and the file no longer decodes. The checked
+  save sees the change and refuses, leaving such a file unchanged (so it cannot be
+  tagged until the library is updated). `lofty` 0.25.5 saved the same test file
+  with its audio intact (checked 30 November 2026 by decoding it); the update is
+  not part of this change.
+- `meedya-lyrics::embed_synced` also saves in place through `lofty`.
 - `meedya-tags-extended::TagFile::save` still edits files in place through
   `lofty` (issue #121), with none of the safety above. It must move to this
   save before an app uses it on people's files. It can drop values of
@@ -710,7 +772,7 @@ runs and tests.
 | song_link_yandex | `MeedyaMeta:SongLinkYandexUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YandexUrl` → `MeedyaMeta:SongLinkYandexUrl` | - |
 | song_link_youtube | `MeedyaMeta:SongLinkYouTubeUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeUrl` → `MeedyaMeta:SongLinkYouTubeUrl` | - |
 | song_link_youtube_music | `MeedyaMeta:SongLinkYouTubeMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeMusicUrl` → `MeedyaMeta:SongLinkYouTubeMusicUrl` | - |
-| source_store | `com.apple.iTunes:SourceStore`<br>`MeedyaMeta:SourceStore` | name of the platform the file came from, for example Apple Music | app | - | - |
+| source_store | `com.apple.iTunes:SourceStore`<br>`MeedyaMeta:SourceStore` | Apple Music (written only for an Apple Music answer) | app | - | - |
 | spatial_audio_codec | `MeedyaMeta:SpatialAudioCodec` | atmos, ac3 or aac-binaural | codec | - | - |
 | spatial_type | `com.apple.iTunes:SpatialType`<br>`MeedyaMeta:SpatialType` | Dolby Atmos or Dolby Digital | codec | - | - |
 | stem_collection_id | `MeedyaMeta:StemCollectionId` | text or number | stems | - | - |

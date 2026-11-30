@@ -15,6 +15,7 @@ use mp4ameta::{Data, FreeformIdent, Tag};
 
 const ROOT: &str = "MEEDYA_TEST_ROOT";
 const WRITER: &str = "MEEDYA_TEST_WRITER";
+const OWN_STORE: &str = "MEEDYA_TEST_OWN_STORE";
 const GROUP: &str = "MeedyaTest";
 const WRITERS: usize = 4;
 const SAVES: usize = 6;
@@ -72,7 +73,14 @@ fn writer_process() {
         1
     };
     let names = names(&root, count);
-    let journal = FolderJournal(root.join("journal"));
+    let journal = match std::env::var(OWN_STORE) {
+        Ok(_) => {
+            let own = root.join("journal").join(writer.to_string());
+            std::fs::create_dir_all(&own).unwrap();
+            FolderJournal(own)
+        }
+        Err(_) => FolderJournal(root.join("journal")),
+    };
     let settings = SaveSettings {
         link_folders: vec![root.join("library")],
         journal: Some(&journal),
@@ -94,7 +102,7 @@ fn writer_process() {
     }
 }
 
-fn race(count: usize) {
+fn race(count: usize, own_stores: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     for folder in ["library", "journal"] {
@@ -120,6 +128,7 @@ fn race(count: usize) {
                 ])
                 .env(ROOT, &root)
                 .env(WRITER, writer.to_string())
+                .envs(own_stores.then_some((OWN_STORE, "1")))
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap()
@@ -153,7 +162,12 @@ fn race(count: usize) {
             assert_eq!(m.ino(), std::fs::metadata(&names[0]).unwrap().ino());
         }
     }
-    assert_eq!(std::fs::read_dir(root.join("journal")).unwrap().count(), 0);
+    // No record is left in any store.
+    for entry in std::fs::read_dir(root.join("journal")).unwrap() {
+        let entry = entry.unwrap().path();
+        assert!(own_stores && entry.is_dir(), "{entry:?}");
+        assert_eq!(std::fs::read_dir(entry).unwrap().count(), 0);
+    }
     for name in &names {
         for entry in std::fs::read_dir(name.parent().unwrap()).unwrap() {
             let file = entry.unwrap().file_name();
@@ -165,13 +179,22 @@ fn race(count: usize) {
 #[test]
 fn processes_saving_one_file_lose_nothing() {
     for _ in 0..3 {
-        race(1);
+        race(1, false);
     }
 }
 
 #[test]
 fn processes_saving_a_file_through_its_names_never_split_it() {
     for _ in 0..3 {
-        race(3);
+        race(3, false);
+    }
+}
+
+/// Apps with a record store each: the locks alone keep them apart, and none is
+/// taken for an unfinished save of another.
+#[test]
+fn processes_with_their_own_stores_never_split_or_refuse() {
+    for _ in 0..3 {
+        race(3, true);
     }
 }

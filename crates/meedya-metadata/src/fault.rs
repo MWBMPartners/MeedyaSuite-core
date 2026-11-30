@@ -17,6 +17,8 @@ pub(crate) enum Step {
     Copied,
     /// The copy is changed.
     Changed,
+    /// About to give the copy the original's details.
+    Details,
     /// The copy is verified and flushed.
     Verified,
     /// All names of a hard-linked file are found.
@@ -56,8 +58,21 @@ pub(crate) fn links_unknown() -> bool {
     false
 }
 
+#[cfg(not(test))]
+pub(crate) fn locks_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn drive_tag() -> String {
+    String::new()
+}
+
 #[cfg(test)]
-pub(crate) use test::{at, crash, crashed, hide_link_counts, links_unknown, with};
+pub(crate) use test::{
+    at, crash, crashed, drive_tag, hide_link_counts, links_unknown, locks_unsupported,
+    refuse_locks, with,
+};
 
 #[cfg(test)]
 mod test {
@@ -71,6 +86,7 @@ mod test {
         static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static CRASHED: Cell<bool> = const { Cell::new(false) };
         static HIDDEN: Cell<bool> = const { Cell::new(false) };
+        static NO_LOCKS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The payload of a simulated crash.
@@ -90,6 +106,20 @@ mod test {
     /// Whether to behave as a drive that cannot count a file's names.
     pub(crate) fn links_unknown() -> bool {
         HIDDEN.with(Cell::get)
+    }
+
+    /// Whether to behave as a drive that cannot lock files.
+    pub(crate) fn locks_unsupported() -> bool {
+        NO_LOCKS.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_locks(refuse: bool) {
+        NO_LOCKS.with(|c| c.set(refuse));
+    }
+
+    /// Keeps "once per drive" apart between tests.
+    pub(crate) fn drive_tag() -> String {
+        format!("{:?}", std::thread::current().id())
     }
 
     pub(crate) fn hide_link_counts(hide: bool) {

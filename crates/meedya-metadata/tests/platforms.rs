@@ -378,15 +378,22 @@ fn local_tags_name_the_confirmed_platform_and_call_only_songs_music() {
             "Apple Music",
         ),
         (PlatformItem::apple_music_album(&a).unwrap(), "Apple Music"),
-        (
-            PlatformItem::itunes_store_track(&video).unwrap(),
-            "iTunes Store",
-        ),
     ] {
         let mut tag = TestFile::new(&[]).tag();
         write_local_tags(&mut tag, &item);
         assert_eq!(values(&tag, IT, "SourceStore"), [store]);
         assert!(values(&tag, IT, "iTunesMediaType").is_empty(), "{store}");
+    }
+    // An iTunes Store answer does not show where the file came from: what is
+    // there stays.
+    for result in [&found, &video] {
+        let item = PlatformItem::itunes_store_track(result).unwrap();
+        let mut tag = song.clone();
+        write_local_tags(&mut tag, &item);
+        assert_eq!(values(&tag, IT, "SourceStore"), ["Apple Music"]);
+        let mut tag = TestFile::new(&[]).tag();
+        write_local_tags(&mut tag, &item);
+        assert!(values(&tag, MM, "SourceStore").is_empty());
     }
 }
 
