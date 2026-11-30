@@ -17,6 +17,100 @@ a standard MP4 atom and `generic:` a free-text field with no group.
 3. **Never write an old name.**
 4. **Move old names when you write a file anyway** (the rule below). This is
    binding for every MeedyaSuite app.
+5. **Write a platform's tags only for an item that platform returned** (see
+   [Platforms](#platforms)).
+
+## Names
+
+Everything of ours is in one group, `MeedyaMeta`.
+
+- A value that belongs to one platform, or came from it, has a name that
+  begins with that platform's spelling: `MeedyaMeta:AppleMusicSongId`,
+  `MeedyaMeta:iTunesCountry`.
+- A value that means the same everywhere keeps a neutral name:
+  `MeedyaMeta:LastModified`, `MeedyaMeta:SpatialType`, the subtitle labels,
+  play counts and so on.
+- Names we invented that sit in `com.apple.iTunes` (for example
+  `com.apple.iTunes:AlbumLastModified` or `com.apple.iTunes:Country`) stay there
+  as well as in `MeedyaMeta`. Their spelling is not changed by the platform rule.
+
+### Platforms
+
+| Platform | `platform` key in `tags.toml` | Names begin with | Tags listed today |
+|---|---|---|---|
+| Apple Music | `apple_music` | `AppleMusic` | the catalogue album and track tags; the song.link address |
+| iTunes Store | `itunes_store` | `iTunes` | the lookup tags; the song.link address |
+| Spotify | `spotify` | `Spotify` | the song.link address |
+| YouTube | `youtube` | `YouTube` | the song.link address |
+| YouTube Music | `youtube_music` | `YouTubeMusic` | the song.link address |
+| BBC iPlayer | `bbc_iplayer` | `BBCiPlayer` | none yet |
+
+The vocabulary is `[platforms]` in `tags.toml`, mirrored by
+`meedya_metadata::Platform`. Every entry with a `MeedyaMeta` name says its
+platform (or "neutral", or "by_name" for the song.link family), and a test
+fails when a name does not follow it. A new platform tag goes under that
+platform's prefix.
+
+**Only for an item the platform returned.** The writers take a `PlatformItem`,
+which can only be made from the platform's own answer:
+
+- `PlatformItem::apple_music_album(&album)` and
+  `PlatformItem::apple_music_track(&album, &track)`: catalogue objects with an
+  `id` (and the right `type`, when it says one);
+- `PlatformItem::itunes_store_track(&result)`: one lookup result with
+  `wrapperType` "track" and a `trackId`.
+
+Anything else, such as an empty result list or one platform's answer offered as
+another's, gives `None`, so nothing of that platform is written. When Apple
+Music and the iTunes Store both confirm an item, write once with each: the file
+gets both sets (`MeedyaMeta:AppleMusicSongId` and `MeedyaMeta:iTunesSongId`).
+The library cannot tell where JSON really came from, and cannot stop an app
+writing a name by hand: pass only what the platform sent. Matching an iTunes
+result to the right file is the app's job.
+
+The Apple Music IDs are written by the app (only into files the current
+download saved): take them from `item.app_written_tags(&TAG_REGISTRY)`.
+
+song.link addresses (`service_link_name("youtubeMusic")` is
+`YouTubeMusicUrl`) are what a third party reports, not the platform's own
+answer.
+
+### Standard atoms of a platform
+
+Where a platform has a standard MP4 atom for a value, the writers give it the
+same value **when the file has none**. A value already there (usually the
+download tool's) is never replaced, even if it differs.
+
+| Atom | From Apple Music | From the iTunes Store |
+|---|---|---|
+| `cnID` (song) | app, with `AppleMusicSongId` | `trackId` |
+| `plID` (album) | app, with `AppleMusicAlbumId` | `collectionId` |
+| `atID` (artist) | track artist ID | `artistId` |
+| `cprt`, `©wrt`, `©gen`, `©day`, `cpil` | copyright, composer, album genre, track release date, compilation | - |
+| `disk` (disc total only) | - | `discCount` |
+
+`aART` is still set from the album artist name, replacing what was there. Not
+written: `rtng` (published descriptions disagree on the number for "explicit"),
+`trkn` (its total counts one disc, the catalogue's the whole release) and `sfID`
+(a number the lookup does not give). For an app-written entry call
+`writer::fill_standard_atom`.
+
+### Do the platforms publish tag names of their own?
+
+Looked up on 30 November 2026, in public pages only; no files from these
+services were inspected. "None found" means this search found none, not that
+none exists.
+
+| Platform | Published embedded tag names or group | What was seen |
+|---|---|---|
+| Apple Music / iTunes Store | No Apple document defining these was found | The four-letter atoms `cnID`, `plID`, `atID`, `sfID` and others are documented by third-party libraries ([Mutagen](https://mutagen.readthedocs.io/en/latest/api/mp4.html), [libmp4v2 wiki](https://github.com/sergiomb2/libmp4v2/wiki/iTunesMetadata)). Apple's [item list page](https://developer.apple.com/documentation/quicktime-file-format/metadata_item_list_atom) could not be read by the tool used. |
+| Spotify | None found | The [Web API track reference](https://developer.spotify.com/documentation/web-api/reference/get-track) describes response fields (`id`, `uri`, `external_ids`), not file tags. The download tool votify writes [ordinary tags](https://github.com/glomatico/votify/blob/main/votify/interface/types.py), with no Spotify group. |
+| YouTube | None found | The [Data API video reference](https://developers.google.com/youtube/v3/docs/videos) describes response fields, not file tags. yt-dlp writes [generic tags](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/postprocessor/ffmpeg.py) such as `purl` and `comment`. |
+| YouTube Music | None found | No specification turned up for exported or downloaded files. |
+| BBC iPlayer | None found from the BBC | The community tool get_iplayer writes [standard atoms](https://github.com/get-iplayer/get_iplayer/wiki/tagging) such as `tvsh`, `tven` and `stik`, with no group of its own. |
+
+So no platform group other than the standard atoms above is written, and no
+"official" name is invented for any platform.
 
 ## Moving old names (binding)
 
@@ -38,6 +132,13 @@ writing is never touched, and no app may open files only to rename their tags.
 | A date moved to a date tag (`MeedyaMeta:AppleLastModifiedDate`) | Converted to UTC `YYYY-MM-DDTHH:MM:SSZ` and compared in that form. |
 | A value that is empty, not text, or not a readable date | Left where it is. No empty tag is ever created. |
 | Standard atoms such as the album artist | A migration never creates or changes one. |
+
+The names that began with `Apple` alone now begin with `AppleMusic`, and the
+animated cover addresses gained that prefix. Their former names move by the
+same rule. The proof asked of a `com.apple.iTunes` name has not changed: it is
+still the `MeedyaMeta` name that existed when the old name was written, so
+`MeedyaMeta:AppleUPC` proves `com.apple.iTunes:Barcode` and
+`MeedyaMeta:AppleMusicUPC` alone does not.
 
 ### Other programs' names
 
@@ -86,9 +187,16 @@ change in a single closure:
 use meedya_metadata::{edit_tags, set_common_tag, CommonTag};
 use meedya_metadata::registry::TAG_REGISTRY;
 use meedya_metadata::writer::{write_last_modified, write_local_tags, write_tags_from_registry};
+use meedya_metadata::PlatformItem;
+
+// Each is `None` when that platform did not return the item.
+let apple = PlatformItem::apple_music_track(&album_json, &track_json);
+let store = PlatformItem::itunes_store_track(&lookup_result);
 
 let report = edit_tags(path, |tag| {
-    write_tags_from_registry(tag, &TAG_REGISTRY, &album_json, Some(&track_json));
+    for item in apple.iter().chain(&store) {
+        write_tags_from_registry(tag, &TAG_REGISTRY, item);
+    }
     write_local_tags(tag);
     meedya_metadata::codec_tags::write_lossless_tags(tag);
     write_last_modified(tag, last_modified);
@@ -197,50 +305,61 @@ and `plan_migration` are pure functions, for dry runs and tests.
 
 <!-- generated from tags.toml: do not edit below this line -->
 
-## Album tags
+## Album tags (Apple Music)
 
-| id | Written | JSON source | Written by | Standard atom | Old names → new |
-|---|---|---|---|---|---|
-| apple_music_album_id | `MeedyaMeta:AppleMusicAlbumId` | `id` | app | `plID` | - |
-| apple_music_former_album_ids | `MeedyaMeta:AppleMusicFormerAlbumIds` | `meta.formerIds` | app | - | - |
-| artist_id | `com.apple.iTunes:AlbumArtistID`<br>`MeedyaMeta:AppleMusicAlbumArtistId` | `relationships.artists.data[0].id` | library | - | `com.apple.iTunes:ArtistID` → `com.apple.iTunes:AlbumArtistID`. Proof needed: `MeedyaMeta:AppleArtistID`<br>`MeedyaMeta:AppleArtistID` → `MeedyaMeta:AppleMusicAlbumArtistId` |
-| artist_name | `MeedyaMeta:AppleAlbumArtistName` | `attributes.artistName` | library | `aART` | `com.apple.iTunes:AlbumArtistSort`: recognised only, never moved or removed<br>`com.apple.iTunes:ArtistName` → `MeedyaMeta:AppleAlbumArtistName`. Proof needed: `MeedyaMeta:AlbumArtistName`<br>`MeedyaMeta:AlbumArtistName` → `MeedyaMeta:AppleAlbumArtistName` |
-| artwork_square_url | `com.apple.iTunes:MotionArtURL`<br>`MeedyaMeta:MotionArtURL` | `attributes.editorialVideo.motionSquareVideo1x1.video`<br>`attributes.editorialVideo.motionSquareVideo1x1.video.url`<br>`attributes.editorialVideo.motionDetailSquare.video`<br>`attributes.editorialVideo.motionDetailSquare.video.url` | library | - | `MeedyaMeta:MotionArtworkSquareURL` → `com.apple.iTunes:MotionArtURL` + `MeedyaMeta:MotionArtURL` |
-| artwork_tall_url | `com.apple.iTunes:MotionArtPortraitURL`<br>`MeedyaMeta:MotionArtPortraitURL` | `attributes.editorialVideo.motionTallVideo3x4.video`<br>`attributes.editorialVideo.motionTallVideo3x4.video.url`<br>`attributes.editorialVideo.motionDetailTall.video`<br>`attributes.editorialVideo.motionDetailTall.video.url` | library | - | `MeedyaMeta:MotionArtworkTallURL` → `com.apple.iTunes:MotionArtPortraitURL` + `MeedyaMeta:MotionArtPortraitURL` |
-| content_rating | `com.apple.iTunes:AlbumAdvisory`<br>`MeedyaMeta:AppleAlbumContentRating` | `attributes.contentRating` | library | `rtng` | `MeedyaMeta:AlbumContentRating` → `MeedyaMeta:AppleAlbumContentRating` |
-| copyright | `com.apple.iTunes:COPYRIGHT`<br>`MeedyaMeta:AppleCopyright` | `attributes.copyright` | library | `cprt` | `com.apple.iTunes:Copyright` → `com.apple.iTunes:COPYRIGHT`. Proof needed: `MeedyaMeta:Copyright`<br>`MeedyaMeta:Copyright` → `MeedyaMeta:AppleCopyright` |
-| editorial_notes | `com.apple.iTunes:AlbumEditorialNote`<br>`MeedyaMeta:AppleEditorialNote` | `attributes.editorialNotes.short` | library | - | `com.apple.iTunes:EditorialNotes`: recognised only, never moved or removed<br>`MeedyaMeta:EditorialNotes`: recognised only, never moved or removed |
-| genre | `com.apple.iTunes:AlbumGenre`<br>`MeedyaMeta:AppleAlbumGenre` | `attributes.genreNames` | library | `©gen` | `MeedyaMeta:AlbumGenre` → `MeedyaMeta:AppleAlbumGenre` |
-| is_compilation | `com.apple.iTunes:COMPILATION`<br>`MeedyaMeta:AppleIsCompilation` | `attributes.isCompilation` | library | `cpil` | `com.apple.iTunes:IsCompilation` → `com.apple.iTunes:COMPILATION`. Proof needed: `MeedyaMeta:IsCompilation`<br>`MeedyaMeta:IsCompilation` → `MeedyaMeta:AppleIsCompilation` |
-| is_complete | `com.apple.iTunes:AlbumIsComplete`<br>`MeedyaMeta:AppleIsComplete` | `attributes.isComplete` | library | - | `com.apple.iTunes:IsComplete` → `com.apple.iTunes:AlbumIsComplete`. Proof needed: `MeedyaMeta:IsComplete`<br>`MeedyaMeta:IsComplete` → `MeedyaMeta:AppleIsComplete` |
-| is_mastered_for_itunes | `com.apple.iTunes:AlbumMasteredForItunes`<br>`MeedyaMeta:AppleMasteredForItunes` | `attributes.isMasteredForItunes` | library | - | `com.apple.iTunes:IsAppleDigitalMaster` → `com.apple.iTunes:AlbumMasteredForItunes`. Proof needed: `MeedyaMeta:IsAppleDigitalMaster`<br>`MeedyaMeta:IsAppleDigitalMaster` → `MeedyaMeta:AppleMasteredForItunes` |
-| is_single | `com.apple.iTunes:AlbumIsSingle`<br>`MeedyaMeta:AppleIsSingle` | `attributes.isSingle` | library | - | `com.apple.iTunes:IsSingle` → `com.apple.iTunes:AlbumIsSingle`. Proof needed: `MeedyaMeta:IsSingle`<br>`MeedyaMeta:IsSingle` → `MeedyaMeta:AppleIsSingle` |
-| last_modified_date | `com.apple.iTunes:AlbumLastModified`<br>`MeedyaMeta:LastModified` | `attributes.lastModifiedDate` | app | - | `MeedyaMeta:AppleLastModifiedDate` → `MeedyaMeta:LastModified`<br>`MeedyaMeta:AppleLastModified` → removed, value known wrong |
-| record_label | `com.apple.iTunes:LABEL`<br>`MeedyaMeta:AppleRecordLabel` | `attributes.recordLabel` | library | - | `com.apple.iTunes:Label` → `com.apple.iTunes:LABEL`. Proof needed: `MeedyaMeta:RecordLabel`<br>`MeedyaMeta:RecordLabel` → `MeedyaMeta:AppleRecordLabel` |
-| release_date | `com.apple.iTunes:AlbumReleaseDate`<br>`MeedyaMeta:AppleAlbumReleaseDate` | `attributes.releaseDate` | library | `©day` | `MeedyaMeta:AlbumReleaseDate` → `MeedyaMeta:AppleAlbumReleaseDate` |
-| track_count | `com.apple.iTunes:AlbumTrackCount`<br>`com.apple.iTunes:TOTALTRACKS`<br>`MeedyaMeta:AppleTrackCount` | `attributes.trackCount` | library | `trkn` | `com.apple.iTunes:TrackCount` → `com.apple.iTunes:AlbumTrackCount` + `com.apple.iTunes:TOTALTRACKS`. Proof needed: `MeedyaMeta:TrackCount`<br>`MeedyaMeta:TrackCount` → `MeedyaMeta:AppleTrackCount` |
-| upc | `com.apple.iTunes:UPC`<br>`com.apple.iTunes:BARCODE`<br>`MeedyaMeta:AppleUPC` | `attributes.upc` | library | - | `com.apple.iTunes:Barcode` → `com.apple.iTunes:BARCODE`. Proof needed: `MeedyaMeta:AppleUPC` |
+| id | Platform | Written | JSON source | Written by | Standard atom | Old names → new |
+|---|---|---|---|---|---|---|
+| apple_music_album_id | apple_music | `MeedyaMeta:AppleMusicAlbumId` | `id` | app | `plID` (filled when empty) | - |
+| apple_music_former_album_ids | apple_music | `MeedyaMeta:AppleMusicFormerAlbumIds` | `meta.formerIds` | app | - | - |
+| artist_id | apple_music | `com.apple.iTunes:AlbumArtistID`<br>`MeedyaMeta:AppleMusicAlbumArtistId` | `relationships.artists.data[0].id` | library | - | `com.apple.iTunes:ArtistID` → `com.apple.iTunes:AlbumArtistID`. Proof needed: `MeedyaMeta:AppleArtistID`<br>`MeedyaMeta:AppleArtistID` → `MeedyaMeta:AppleMusicAlbumArtistId` |
+| artist_name | apple_music | `MeedyaMeta:AppleMusicAlbumArtistName` | `attributes.artistName` | library | `aART` (set) | `MeedyaMeta:AppleAlbumArtistName` → `MeedyaMeta:AppleMusicAlbumArtistName`<br>`com.apple.iTunes:AlbumArtistSort`: recognised only, never moved or removed<br>`com.apple.iTunes:ArtistName` → `MeedyaMeta:AppleMusicAlbumArtistName`. Proof needed: `MeedyaMeta:AlbumArtistName`<br>`MeedyaMeta:AlbumArtistName` → `MeedyaMeta:AppleMusicAlbumArtistName` |
+| artwork_square_url | apple_music | `com.apple.iTunes:MotionArtURL`<br>`MeedyaMeta:AppleMusicMotionArtURL` | `attributes.editorialVideo.motionSquareVideo1x1.video`<br>`attributes.editorialVideo.motionSquareVideo1x1.video.url`<br>`attributes.editorialVideo.motionDetailSquare.video`<br>`attributes.editorialVideo.motionDetailSquare.video.url` | library | - | `MeedyaMeta:MotionArtURL` → `MeedyaMeta:AppleMusicMotionArtURL`<br>`MeedyaMeta:MotionArtworkSquareURL` → `com.apple.iTunes:MotionArtURL` + `MeedyaMeta:AppleMusicMotionArtURL` |
+| artwork_tall_url | apple_music | `com.apple.iTunes:MotionArtPortraitURL`<br>`MeedyaMeta:AppleMusicMotionArtPortraitURL` | `attributes.editorialVideo.motionTallVideo3x4.video`<br>`attributes.editorialVideo.motionTallVideo3x4.video.url`<br>`attributes.editorialVideo.motionDetailTall.video`<br>`attributes.editorialVideo.motionDetailTall.video.url` | library | - | `MeedyaMeta:MotionArtPortraitURL` → `MeedyaMeta:AppleMusicMotionArtPortraitURL`<br>`MeedyaMeta:MotionArtworkTallURL` → `com.apple.iTunes:MotionArtPortraitURL` + `MeedyaMeta:AppleMusicMotionArtPortraitURL` |
+| content_rating | apple_music | `com.apple.iTunes:AlbumAdvisory`<br>`MeedyaMeta:AppleMusicAlbumContentRating` | `attributes.contentRating` | library | `rtng` (not written) | `MeedyaMeta:AppleAlbumContentRating` → `MeedyaMeta:AppleMusicAlbumContentRating`<br>`MeedyaMeta:AlbumContentRating` → `MeedyaMeta:AppleMusicAlbumContentRating` |
+| copyright | apple_music | `com.apple.iTunes:COPYRIGHT`<br>`MeedyaMeta:AppleMusicCopyright` | `attributes.copyright` | library | `cprt` (filled when empty) | `MeedyaMeta:AppleCopyright` → `MeedyaMeta:AppleMusicCopyright`<br>`com.apple.iTunes:Copyright` → `com.apple.iTunes:COPYRIGHT`. Proof needed: `MeedyaMeta:Copyright`<br>`MeedyaMeta:Copyright` → `MeedyaMeta:AppleMusicCopyright` |
+| editorial_notes | apple_music | `com.apple.iTunes:AlbumEditorialNote`<br>`MeedyaMeta:AppleMusicEditorialNote` | `attributes.editorialNotes.short` | library | - | `MeedyaMeta:AppleEditorialNote` → `MeedyaMeta:AppleMusicEditorialNote`<br>`com.apple.iTunes:EditorialNotes`: recognised only, never moved or removed<br>`MeedyaMeta:EditorialNotes`: recognised only, never moved or removed |
+| genre | apple_music | `com.apple.iTunes:AlbumGenre`<br>`MeedyaMeta:AppleMusicAlbumGenre` | `attributes.genreNames` | library | `©gen` (filled when empty) | `MeedyaMeta:AppleAlbumGenre` → `MeedyaMeta:AppleMusicAlbumGenre`<br>`MeedyaMeta:AlbumGenre` → `MeedyaMeta:AppleMusicAlbumGenre` |
+| is_compilation | apple_music | `com.apple.iTunes:COMPILATION`<br>`MeedyaMeta:AppleMusicIsCompilation` | `attributes.isCompilation` | library | `cpil` (filled when empty) | `MeedyaMeta:AppleIsCompilation` → `MeedyaMeta:AppleMusicIsCompilation`<br>`com.apple.iTunes:IsCompilation` → `com.apple.iTunes:COMPILATION`. Proof needed: `MeedyaMeta:IsCompilation`<br>`MeedyaMeta:IsCompilation` → `MeedyaMeta:AppleMusicIsCompilation` |
+| is_complete | apple_music | `com.apple.iTunes:AlbumIsComplete`<br>`MeedyaMeta:AppleMusicIsComplete` | `attributes.isComplete` | library | - | `MeedyaMeta:AppleIsComplete` → `MeedyaMeta:AppleMusicIsComplete`<br>`com.apple.iTunes:IsComplete` → `com.apple.iTunes:AlbumIsComplete`. Proof needed: `MeedyaMeta:IsComplete`<br>`MeedyaMeta:IsComplete` → `MeedyaMeta:AppleMusicIsComplete` |
+| is_mastered_for_itunes | apple_music | `com.apple.iTunes:AlbumMasteredForItunes`<br>`MeedyaMeta:AppleMusicMasteredForItunes` | `attributes.isMasteredForItunes` | library | - | `MeedyaMeta:AppleMasteredForItunes` → `MeedyaMeta:AppleMusicMasteredForItunes`<br>`com.apple.iTunes:IsAppleDigitalMaster` → `com.apple.iTunes:AlbumMasteredForItunes`. Proof needed: `MeedyaMeta:IsAppleDigitalMaster`<br>`MeedyaMeta:IsAppleDigitalMaster` → `MeedyaMeta:AppleMusicMasteredForItunes` |
+| is_single | apple_music | `com.apple.iTunes:AlbumIsSingle`<br>`MeedyaMeta:AppleMusicIsSingle` | `attributes.isSingle` | library | - | `MeedyaMeta:AppleIsSingle` → `MeedyaMeta:AppleMusicIsSingle`<br>`com.apple.iTunes:IsSingle` → `com.apple.iTunes:AlbumIsSingle`. Proof needed: `MeedyaMeta:IsSingle`<br>`MeedyaMeta:IsSingle` → `MeedyaMeta:AppleMusicIsSingle` |
+| last_modified_date | neutral | `com.apple.iTunes:AlbumLastModified`<br>`MeedyaMeta:LastModified` | `attributes.lastModifiedDate` | app | - | `MeedyaMeta:AppleLastModifiedDate` → `MeedyaMeta:LastModified`<br>`MeedyaMeta:AppleLastModified` → removed, value known wrong |
+| record_label | apple_music | `com.apple.iTunes:LABEL`<br>`MeedyaMeta:AppleMusicRecordLabel` | `attributes.recordLabel` | library | - | `MeedyaMeta:AppleRecordLabel` → `MeedyaMeta:AppleMusicRecordLabel`<br>`com.apple.iTunes:Label` → `com.apple.iTunes:LABEL`. Proof needed: `MeedyaMeta:RecordLabel`<br>`MeedyaMeta:RecordLabel` → `MeedyaMeta:AppleMusicRecordLabel` |
+| release_date | apple_music | `com.apple.iTunes:AlbumReleaseDate`<br>`MeedyaMeta:AppleMusicAlbumReleaseDate` | `attributes.releaseDate` | library | `©day` (not written) | `MeedyaMeta:AppleAlbumReleaseDate` → `MeedyaMeta:AppleMusicAlbumReleaseDate`<br>`MeedyaMeta:AlbumReleaseDate` → `MeedyaMeta:AppleMusicAlbumReleaseDate` |
+| track_count | apple_music | `com.apple.iTunes:AlbumTrackCount`<br>`com.apple.iTunes:TOTALTRACKS`<br>`MeedyaMeta:AppleMusicTrackCount` | `attributes.trackCount` | library | `trkn` (not written) | `MeedyaMeta:AppleTrackCount` → `MeedyaMeta:AppleMusicTrackCount`<br>`com.apple.iTunes:TrackCount` → `com.apple.iTunes:AlbumTrackCount` + `com.apple.iTunes:TOTALTRACKS`. Proof needed: `MeedyaMeta:TrackCount`<br>`MeedyaMeta:TrackCount` → `MeedyaMeta:AppleMusicTrackCount` |
+| upc | apple_music | `com.apple.iTunes:UPC`<br>`com.apple.iTunes:BARCODE`<br>`MeedyaMeta:AppleMusicUPC` | `attributes.upc` | library | - | `MeedyaMeta:AppleUPC` → `MeedyaMeta:AppleMusicUPC`<br>`com.apple.iTunes:Barcode` → `com.apple.iTunes:BARCODE`. Proof needed: `MeedyaMeta:AppleUPC` |
 
-## Track tags
+## Track tags (Apple Music)
 
-| id | Written | JSON source | Written by | Standard atom | Old names → new |
-|---|---|---|---|---|---|
-| apple_music_former_song_ids | `MeedyaMeta:AppleMusicFormerSongIds` | `meta.formerIds` | app | - | - |
-| apple_music_song_id | `MeedyaMeta:AppleMusicSongId` | `id` | app | `cnID` | `MeedyaMeta:AppleSongID` → `MeedyaMeta:AppleMusicSongId` (added to `MeedyaMeta:AppleMusicFormerSongIds` if a different ID is already there) |
-| artist_id | `com.apple.iTunes:iTunesArtistID`<br>`MeedyaMeta:AppleMusicArtistId` | `relationships.artists.data[0].id` | library | `atID` | `com.apple.iTunes:ArtistID` → `com.apple.iTunes:iTunesArtistID`. Proof needed: `MeedyaMeta:AppleArtistID`<br>`MeedyaMeta:AppleArtistID` → `MeedyaMeta:AppleMusicArtistId` |
-| audio_traits | `MeedyaMeta:AppleAudioTraits` | `attributes.audioTraits` | library | - | `MeedyaMeta:AudioTraits` → `MeedyaMeta:AppleAudioTraits` |
-| composer_name | `com.apple.iTunes:Composer`<br>`MeedyaMeta:AppleComposerName` | `attributes.composerName` | library | `©wrt` | `MeedyaMeta:Composer` → `MeedyaMeta:AppleComposerName` |
-| content_rating | `com.apple.iTunes:iTunesAdvisory`<br>`MeedyaMeta:AppleContentRating` | `attributes.contentRating` | library | `rtng` | `MeedyaMeta:ContentRating` → `MeedyaMeta:AppleContentRating` |
-| duration_in_millis | `com.apple.iTunes:DurationMs`<br>`MeedyaMeta:AppleDurationMs` | `attributes.durationInMillis` | library | - | `MeedyaMeta:DurationMs` → `MeedyaMeta:AppleDurationMs` |
-| genres | `com.apple.iTunes:Genre`<br>`MeedyaMeta:AppleGenres` | `attributes.genreNames` | library | `©gen` | `MeedyaMeta:Genres` → `MeedyaMeta:AppleGenres` |
-| has_lyrics | `com.apple.iTunes:HasLyrics`<br>`MeedyaMeta:AppleHasLyrics` | `attributes.hasLyrics` | library | - | `MeedyaMeta:HasLyrics` → `MeedyaMeta:AppleHasLyrics` |
-| is_apple_digital_master | `com.apple.iTunes:AppleDigitalMaster`<br>`MeedyaMeta:AppleDigitalMaster` | `attributes.isAppleDigitalMaster` | library | - | `com.apple.iTunes:IsAppleDigitalMaster` → `com.apple.iTunes:AppleDigitalMaster`. Proof needed: `MeedyaMeta:IsAppleDigitalMaster`<br>`MeedyaMeta:IsAppleDigitalMaster` → `MeedyaMeta:AppleDigitalMaster` |
-| isrc | `com.apple.iTunes:ISRC` | `attributes.isrc` | library | - | `MeedyaMeta:ISRC` → `com.apple.iTunes:ISRC` |
-| play_params_id | `com.apple.iTunes:PlayParamsId`<br>`MeedyaMeta:ApplePlayParamsId` | `attributes.playParams.id` | library | - | `MeedyaMeta:PlayParamsID` → `MeedyaMeta:ApplePlayParamsId` |
-| preview_url | `com.apple.iTunes:PreviewUrl`<br>`MeedyaMeta:ApplePreviewUrl` | `attributes.previews[0].url` | library | - | `MeedyaMeta:PreviewURL` → `MeedyaMeta:ApplePreviewUrl` |
-| release_date | `com.apple.iTunes:ReleaseDate`<br>`MeedyaMeta:AppleReleaseDate` | `attributes.releaseDate` | library | `©day` | `MeedyaMeta:TrackReleaseDate` → `MeedyaMeta:AppleReleaseDate` |
-| song_id | `com.apple.iTunes:iTunesCatalogID`<br>`com.apple.iTunes:StoreID/AppleMusic` | `id` | library | `cnID` | `com.apple.iTunes:CatalogID` → `com.apple.iTunes:iTunesCatalogID` + `com.apple.iTunes:StoreID/AppleMusic`. Proof needed: `MeedyaMeta:AppleSongID` |
-| url | `com.apple.iTunes:TrackUrl`<br>`MeedyaMeta:AppleTrackUrl` | `attributes.url` | library | - | `MeedyaMeta:AppleMusicURL` → `MeedyaMeta:AppleTrackUrl` |
+| id | Platform | Written | JSON source | Written by | Standard atom | Old names → new |
+|---|---|---|---|---|---|---|
+| apple_music_former_song_ids | apple_music | `MeedyaMeta:AppleMusicFormerSongIds` | `meta.formerIds` | app | - | - |
+| apple_music_song_id | apple_music | `MeedyaMeta:AppleMusicSongId` | `id` | app | `cnID` (filled when empty) | `MeedyaMeta:AppleSongID` → `MeedyaMeta:AppleMusicSongId` (added to `MeedyaMeta:AppleMusicFormerSongIds` if a different ID is already there) |
+| artist_id | apple_music | `com.apple.iTunes:iTunesArtistID`<br>`MeedyaMeta:AppleMusicArtistId` | `relationships.artists.data[0].id` | library | `atID` (filled when empty) | `com.apple.iTunes:ArtistID` → `com.apple.iTunes:iTunesArtistID`. Proof needed: `MeedyaMeta:AppleArtistID`<br>`MeedyaMeta:AppleArtistID` → `MeedyaMeta:AppleMusicArtistId` |
+| audio_traits | apple_music | `MeedyaMeta:AppleMusicAudioTraits` | `attributes.audioTraits` | library | - | `MeedyaMeta:AppleAudioTraits` → `MeedyaMeta:AppleMusicAudioTraits`<br>`MeedyaMeta:AudioTraits` → `MeedyaMeta:AppleMusicAudioTraits` |
+| composer_name | apple_music | `com.apple.iTunes:Composer`<br>`MeedyaMeta:AppleMusicComposerName` | `attributes.composerName` | library | `©wrt` (filled when empty) | `MeedyaMeta:AppleComposerName` → `MeedyaMeta:AppleMusicComposerName`<br>`MeedyaMeta:Composer` → `MeedyaMeta:AppleMusicComposerName` |
+| content_rating | apple_music | `com.apple.iTunes:iTunesAdvisory`<br>`MeedyaMeta:AppleMusicContentRating` | `attributes.contentRating` | library | `rtng` (not written) | `MeedyaMeta:AppleContentRating` → `MeedyaMeta:AppleMusicContentRating`<br>`MeedyaMeta:ContentRating` → `MeedyaMeta:AppleMusicContentRating` |
+| duration_in_millis | apple_music | `com.apple.iTunes:DurationMs`<br>`MeedyaMeta:AppleMusicDurationMs` | `attributes.durationInMillis` | library | - | `MeedyaMeta:AppleDurationMs` → `MeedyaMeta:AppleMusicDurationMs`<br>`MeedyaMeta:DurationMs` → `MeedyaMeta:AppleMusicDurationMs` |
+| genres | apple_music | `com.apple.iTunes:Genre`<br>`MeedyaMeta:AppleMusicGenres` | `attributes.genreNames` | library | `©gen` (not written) | `MeedyaMeta:AppleGenres` → `MeedyaMeta:AppleMusicGenres`<br>`MeedyaMeta:Genres` → `MeedyaMeta:AppleMusicGenres` |
+| has_lyrics | apple_music | `com.apple.iTunes:HasLyrics`<br>`MeedyaMeta:AppleMusicHasLyrics` | `attributes.hasLyrics` | library | - | `MeedyaMeta:AppleHasLyrics` → `MeedyaMeta:AppleMusicHasLyrics`<br>`MeedyaMeta:HasLyrics` → `MeedyaMeta:AppleMusicHasLyrics` |
+| is_apple_digital_master | apple_music | `com.apple.iTunes:AppleDigitalMaster`<br>`MeedyaMeta:AppleMusicDigitalMaster` | `attributes.isAppleDigitalMaster` | library | - | `MeedyaMeta:AppleDigitalMaster` → `MeedyaMeta:AppleMusicDigitalMaster`<br>`com.apple.iTunes:IsAppleDigitalMaster` → `com.apple.iTunes:AppleDigitalMaster`. Proof needed: `MeedyaMeta:IsAppleDigitalMaster`<br>`MeedyaMeta:IsAppleDigitalMaster` → `MeedyaMeta:AppleMusicDigitalMaster` |
+| isrc | neutral | `com.apple.iTunes:ISRC` | `attributes.isrc` | library | - | `MeedyaMeta:ISRC` → `com.apple.iTunes:ISRC` |
+| play_params_id | apple_music | `com.apple.iTunes:PlayParamsId`<br>`MeedyaMeta:AppleMusicPlayParamsId` | `attributes.playParams.id` | library | - | `MeedyaMeta:ApplePlayParamsId` → `MeedyaMeta:AppleMusicPlayParamsId`<br>`MeedyaMeta:PlayParamsID` → `MeedyaMeta:AppleMusicPlayParamsId` |
+| preview_url | apple_music | `com.apple.iTunes:PreviewUrl`<br>`MeedyaMeta:AppleMusicPreviewUrl` | `attributes.previews[0].url` | library | - | `MeedyaMeta:ApplePreviewUrl` → `MeedyaMeta:AppleMusicPreviewUrl`<br>`MeedyaMeta:PreviewURL` → `MeedyaMeta:AppleMusicPreviewUrl` |
+| release_date | apple_music | `com.apple.iTunes:ReleaseDate`<br>`MeedyaMeta:AppleMusicReleaseDate` | `attributes.releaseDate` | library | `©day` (filled when empty) | `MeedyaMeta:AppleReleaseDate` → `MeedyaMeta:AppleMusicReleaseDate`<br>`MeedyaMeta:TrackReleaseDate` → `MeedyaMeta:AppleMusicReleaseDate` |
+| song_id | apple_music | `com.apple.iTunes:iTunesCatalogID`<br>`com.apple.iTunes:StoreID/AppleMusic` | `id` | library | `cnID` (not written) | `com.apple.iTunes:CatalogID` → `com.apple.iTunes:iTunesCatalogID` + `com.apple.iTunes:StoreID/AppleMusic`. Proof needed: `MeedyaMeta:AppleSongID` |
+| url | apple_music | `com.apple.iTunes:TrackUrl`<br>`MeedyaMeta:AppleMusicTrackUrl` | `attributes.url` | library | - | `MeedyaMeta:AppleTrackUrl` → `MeedyaMeta:AppleMusicTrackUrl`<br>`MeedyaMeta:AppleMusicURL` → `MeedyaMeta:AppleMusicTrackUrl` |
+
+## Track tags (iTunes Store lookup)
+
+| id | Platform | Written | JSON source | Written by | Standard atom | Old names → new |
+|---|---|---|---|---|---|---|
+| itunes_album_id | itunes_store | `MeedyaMeta:iTunesAlbumId` | `collectionId` | library | `plID` (filled when empty) | - |
+| itunes_artist_id | itunes_store | `MeedyaMeta:iTunesArtistId` | `artistId` | library | `atID` (filled when empty) | - |
+| itunes_country | itunes_store | `com.apple.iTunes:Country`<br>`MeedyaMeta:iTunesCountry` | `country` | library | - | - |
+| itunes_disc_count | itunes_store | `com.apple.iTunes:DiscCount`<br>`MeedyaMeta:iTunesDiscCount` | `discCount` | library | `disk` (filled when empty) | - |
+| itunes_song_id | itunes_store | `MeedyaMeta:iTunesSongId` | `trackId` | library | `cnID` (filled when empty) | - |
+| itunes_track_url | itunes_store | `com.apple.iTunes:iTunesTrackURL`<br>`MeedyaMeta:iTunesTrackUrl` | `trackViewUrl` | library | - | - |
 
 ## Tags not read from the API JSON
 
@@ -252,6 +371,7 @@ and `plan_migration` are pure functions, for dry runs and tests.
 | ai_enhanced | `MeedyaMeta:AIEnhanced`<br>`generic:AI_ENHANCED` | flag or text | AI content | - | - |
 | ai_used | `MeedyaMeta:AIUsed`<br>`generic:AI_USED` | flag or text | AI content | - | - |
 | album_artist | `standard:aART` | full album artist | Apple Music: attributes.artistName | - | - |
+| apple_music_link | `MeedyaMeta:AppleMusicUrl` | web address of the release | song.link (Odesli) | - | - |
 | bpm | `standard:tmpo` | beats per minute | audio analysis | - | Listed for completeness; MeedyaDL does not write it yet. |
 | catalog_number | `com.apple.iTunes:CATALOGNUMBER` | text | app | - | - |
 | channel_config | `com.apple.iTunes:ChannelConfig` | 2.0, 5.1 or 7.1 | ffprobe | - | - |
@@ -270,10 +390,8 @@ and `plan_migration` are pure functions, for dry runs and tests.
 | is_downmix | `com.apple.iTunes:isDownmix`<br>`MeedyaMeta:isDownmix` | Y; removed for other codecs | codec | - | - |
 | is_lossless | `com.apple.iTunes:isLossless` | Y (ALAC only) | codec | - | - |
 | is_medley | `com.apple.iTunes:isMedley` | Y (title contains Medley) | app | - | - |
-| itunes_country | `com.apple.iTunes:Country` | country | iTunes Search API: country | - | - |
-| itunes_disc_count | `com.apple.iTunes:DiscCount` | number of discs | iTunes Search API: discCount | - | The disk total is the standard place. |
+| itunes_link | `MeedyaMeta:iTunesUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:ItunesUrl` → `MeedyaMeta:iTunesUrl` | - |
 | itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music | app | - | - |
-| itunes_track_url | `com.apple.iTunes:iTunesTrackURL` | web address | iTunes Search API: trackViewUrl | - | - |
 | itunes_vendor | `com.apple.iTunes:Vendor` | Label:isrc:CODE | download source | - | Written by the download engine; MeedyaSuite apps only read it. |
 | last_played | `MeedyaMeta:LastPlayed` | number or date | play history | - | - |
 | lyrics | `standard:©lyr` | lyrics, Enhanced LRC when word timed | lyrics file | - | - |
@@ -292,11 +410,12 @@ and `plan_migration` are pure functions, for dry runs and tests.
 | replaygain_reference_loudness | `com.apple.iTunes:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
 | replaygain_track_gain | `com.apple.iTunes:replaygain_track_gain` | gain in dB | loudness analysis | `com.apple.iTunes:REPLAYGAIN_TRACK_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_GAIN. |
 | replaygain_track_peak | `com.apple.iTunes:replaygain_track_peak` | peak | loudness analysis | `com.apple.iTunes:REPLAYGAIN_TRACK_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_TRACK_PEAK. |
-| service_links | `MeedyaMeta:{Platform}Url` | web address of the release on another service | song.link (Odesli) | - | Platform is the service key with a capital first letter, for example SpotifyUrl, YoutubeMusicUrl, AppleMusicUrl. |
+| service_links | `MeedyaMeta:{Platform}Url` | web address of the release on another service | song.link (Odesli) | - | Platform is the platform spelling in [platforms], or for any other service its song.link key with a capital first letter, for example TidalUrl (service_link_name). |
 | skip_count | `MeedyaMeta:SkipCount` | number or date | play history | - | - |
 | source_store | `com.apple.iTunes:SourceStore`<br>`MeedyaMeta:SourceStore` | Apple Music | app | - | - |
 | spatial_audio_codec | `MeedyaMeta:SpatialAudioCodec` | atmos, ac3 or aac-binaural | codec | - | - |
 | spatial_type | `com.apple.iTunes:SpatialType`<br>`MeedyaMeta:SpatialType` | Dolby Atmos or Dolby Digital | codec | - | - |
+| spotify_link | `MeedyaMeta:SpotifyUrl` | web address of the release | song.link (Odesli) | - | - |
 | stem_collection_id | `MeedyaMeta:StemCollectionId` | text or number | stems | - | - |
 | stem_index | `MeedyaMeta:StemIndex` | text or number | stems | - | - |
 | stem_instruments | `MeedyaMeta:StemInstruments` | text or number | stems | - | - |
@@ -311,3 +430,5 @@ and `plan_migration` are pure functions, for dry runs and tests.
 | subtitles_vtt | `com.apple.iTunes:subtitles-vtt` | subtitle text | lyrics file | - | - |
 | subtitles_vtt_language | `MeedyaMeta:SubtitlesVttLanguage` | BCP 47 tag (rules in meedya-lang); und when unknown | lyrics file | - | - |
 | subtitles_vtt_purpose | `MeedyaMeta:SubtitlesVttPurpose` | lyrics | app | - | - |
+| youtube_link | `MeedyaMeta:YouTubeUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeUrl` → `MeedyaMeta:YouTubeUrl` | - |
+| youtube_music_link | `MeedyaMeta:YouTubeMusicUrl` | web address of the release | song.link (Odesli) | `MeedyaMeta:YoutubeMusicUrl` → `MeedyaMeta:YouTubeMusicUrl` | - |

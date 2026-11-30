@@ -28,8 +28,10 @@ use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
 use crate::migration::edit_tags;
 use crate::names::ITUNES_NAMESPACE;
+use crate::platform::PlatformItem;
 use crate::safe_save::{save, StepError, Target};
 use crate::tag_registry::{TagRegistry, TagScope};
+use crate::writer::fill_standard_atom;
 
 /// A map of common tags to their values (supports multi-value fields).
 pub type TagMap = HashMap<CommonTag, Vec<String>>;
@@ -281,39 +283,48 @@ pub fn write_acoustid_tags(
     write_tags(path, &tags)
 }
 
-/// Write tags driven by a TagRegistry and a JSON source document.
+/// Write one platform's tags, driven by a TagRegistry, to a file.
 ///
-/// Iterates tag definitions in the given scope, extracts values from
-/// the JSON source using each definition's paths, and writes the converted
-/// values to the file's freeform atoms. Entries with `auto_write = false`
-/// are skipped.
+/// `item` is what the platform returned (see [`PlatformItem`]). Iterates its
+/// tag definitions in the given scope (an iTunes Store item has only track
+/// scope), extracts values using each definition's paths, and writes the
+/// converted values to the file's freeform atoms. Entries with
+/// `auto_write = false` are skipped.
 ///
 /// The freeform names are meant for MP4 files, which are written with
-/// `mp4ameta` as [`write_tags`] describes; only there does an entry's
-/// `writes_standard` set the album artist. No naming has been agreed for
-/// other formats: they get what they got before.
+/// `mp4ameta` as [`write_tags`] describes; only there are an entry's
+/// `writes_standard` and `fills_standard` atoms written. No naming has been
+/// agreed for other formats: they get what they got before.
 ///
 /// Returns the number of entries that had a value.
 pub fn write_registry_tags(
     path: &Path,
     registry: &TagRegistry,
-    json_source: &serde_json::Value,
+    item: &PlatformItem<'_>,
     scope: TagScope,
 ) -> Result<usize, MetadataError> {
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
     }
 
-    let defs = match scope {
-        TagScope::Album => &registry.album_tags,
-        TagScope::Track => &registry.track_tags,
+    let defs = item.definitions(
+        scope,
+        &registry.album_tags,
+        &registry.track_tags,
+        &registry.itunes_tags,
+    );
+    let values: Vec<_> = match (defs, item.json(scope)) {
+        (Some(defs), Some(json)) => defs
+            .iter()
+            .filter(|d| d.auto_write)
+            .filter_map(|d| d.value_from(json).map(|v| (d, v)))
+            .collect(),
+        _ => Vec::new(),
     };
-    let values: Vec<_> = defs
-        .iter()
-        .filter(|d| d.auto_write)
-        .filter_map(|d| d.value_from(json_source).map(|v| (d, v)))
-        .collect();
     let count = values.len();
+    if count == 0 {
+        return Ok(0);
+    }
 
     if is_mp4(path)? {
         edit_tags(path, |tag| {
@@ -323,6 +334,9 @@ pub fn write_registry_tags(
                         FreeformIdent::new_borrowed(&atom.namespace, &atom.name),
                         Data::Utf8(value.clone()),
                     );
+                }
+                for standard in &def.fills_standard {
+                    fill_standard_atom(tag, standard, &value);
                 }
                 if def.writes_standard.is_some() {
                     tag.set_album_artist(value);

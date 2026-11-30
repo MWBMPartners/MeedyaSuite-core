@@ -34,6 +34,7 @@ pub mod json_path;
 mod media_check;
 pub mod migration;
 pub mod names;
+mod platform;
 pub mod playback_bounds;
 pub mod registry;
 mod safe_save;
@@ -50,6 +51,7 @@ pub use migration::{
     write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey,
     TagSnapshot, TagValues,
 };
+pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
 pub use tag_io::{
     read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_replaygain_tags,

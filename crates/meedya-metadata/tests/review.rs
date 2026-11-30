@@ -6,12 +6,9 @@
 
 mod common;
 
-use common::{TestFile, IT, MM};
-use meedya_metadata::registry::TAG_REGISTRY;
-use meedya_metadata::writer::{tag_single_file, write_tags_from_registry};
-use meedya_metadata::{
-    migrate_old_names_in_file, write_registry_tags, write_tags, CommonTag, TagRegistry, TagScope,
-};
+use common::{write_apple_music, write_apple_music_album, TestFile, IT, MM};
+use meedya_metadata::writer::tag_single_file;
+use meedya_metadata::{migrate_old_names_in_file, write_tags, CommonTag, TagRegistry};
 use mp4ameta::{Data, DataIdent, FreeformIdent, Tag};
 use serde_json::json;
 
@@ -106,12 +103,9 @@ fn repeated_runs_make_no_duplicate_values() {
     let f = TestFile::new(&[(IT, "LABEL", "Warp")]);
     let album = json!({"attributes": {"recordLabel": "Warp", "upc": "0123"}});
     for _ in 0..3 {
-        write_registry_tags(&f.path, TagRegistry::bundled(), &album, TagScope::Album).unwrap();
+        write_apple_music_album(&f.path, &album);
         comment(&f);
-        tag_single_file(&f.path, &|t: &mut Tag| {
-            write_tags_from_registry(t, &TAG_REGISTRY, &album, None)
-        })
-        .unwrap();
+        tag_single_file(&f.path, &|t: &mut Tag| write_apple_music(t, &album, None)).unwrap();
     }
     for name in ["LABEL", "UPC", "BARCODE"] {
         assert_eq!(f.values(IT, name).len(), 1, "{name}");
@@ -153,10 +147,7 @@ fn the_apps_own_new_value_is_not_proof() {
     // Another program's Barcode; this save adds AppleUPC for the first time.
     let f = TestFile::new(&[(IT, "Barcode", "0123")]);
     let album = json!({"attributes": {"upc": "0123"}});
-    tag_single_file(&f.path, &|t: &mut Tag| {
-        write_tags_from_registry(t, &TAG_REGISTRY, &album, None)
-    })
-    .unwrap();
+    tag_single_file(&f.path, &|t: &mut Tag| write_apple_music(t, &album, None)).unwrap();
     assert_eq!(f.values(IT, "Barcode"), ["0123"]);
 }
 
@@ -181,14 +172,11 @@ fn the_long_editorial_note_stays_where_it_is() {
     ]);
     unrelated_save(&f);
     let short = json!({"attributes": {"editorialNotes": {"short": "short"}}});
-    tag_single_file(&f.path, &|t: &mut Tag| {
-        write_tags_from_registry(t, &TAG_REGISTRY, &short, None)
-    })
-    .unwrap();
+    tag_single_file(&f.path, &|t: &mut Tag| write_apple_music(t, &short, None)).unwrap();
     assert_eq!(f.values(IT, "EditorialNotes"), ["LONG standard note"]);
     assert_eq!(f.values(MM, "EditorialNotes"), ["LONG standard note"]);
     assert_eq!(f.values(IT, "AlbumEditorialNote"), ["short"]);
-    assert_eq!(f.values(MM, "AppleEditorialNote"), ["short"]);
+    assert_eq!(f.values(MM, "AppleMusicEditorialNote"), ["short"]);
 }
 
 #[test]
@@ -200,7 +188,7 @@ fn migration_never_creates_the_standard_album_artist() {
     ]);
     unrelated_save(&f);
     assert_eq!(f.tag().album_artist(), None);
-    assert_eq!(f.values(MM, "AppleAlbumArtistName"), ["A"]);
+    assert_eq!(f.values(MM, "AppleMusicAlbumArtistName"), ["A"]);
     assert!(f.values(IT, "ArtistName").is_empty());
     assert_eq!(f.values(IT, "AlbumArtistSort"), ["A"], "no proof exists");
 }
@@ -235,11 +223,8 @@ fn empty_values_never_create_atoms() {
     let f = TestFile::new(&[(MM, "RecordLabel", "")]);
     let album = json!({"attributes": {"upc": "", "recordLabel": "", "artistName": "",
         "genreNames": [""], "copyright": ""}});
-    tag_single_file(&f.path, &|t: &mut Tag| {
-        write_tags_from_registry(t, &TAG_REGISTRY, &album, None)
-    })
-    .unwrap();
-    write_registry_tags(&f.path, TagRegistry::bundled(), &album, TagScope::Album).unwrap();
+    tag_single_file(&f.path, &|t: &mut Tag| write_apple_music(t, &album, None)).unwrap();
+    write_apple_music_album(&f.path, &album);
     write_tags(
         &f.path,
         &[
@@ -268,8 +253,8 @@ fn multi_value_and_mixed_type_old_values() {
     );
     tag.write_to_path(&f.path).unwrap();
     unrelated_save(&f);
-    assert_eq!(f.values(MM, "AppleGenres"), ["Pop", "Rock"]);
-    assert!(f.values(MM, "AppleCopyright").is_empty());
+    assert_eq!(f.values(MM, "AppleMusicGenres"), ["Pop", "Rock"]);
+    assert!(f.values(MM, "AppleMusicCopyright").is_empty());
     assert_eq!(
         f.tag()
             .data_of(&FreeformIdent::new_borrowed(MM, "Copyright"))
@@ -282,11 +267,11 @@ fn multi_value_and_mixed_type_old_values() {
 fn values_differing_only_in_letter_case_are_different() {
     let f = TestFile::new(&[
         (MM, "RecordLabel", "warp"),
-        (MM, "AppleRecordLabel", "Warp"),
+        (MM, "AppleMusicRecordLabel", "Warp"),
     ]);
     unrelated_save(&f);
     assert_eq!(f.values(MM, "RecordLabel"), ["warp"]);
-    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
 }
 
 #[test]
@@ -300,7 +285,7 @@ fn flac_and_mp3_keep_their_album_artist() {
         std::fs::write(&path, bytes).unwrap();
         write_tags(&path, &[(CommonTag::AlbumArtist, "Mine".into())]).unwrap();
         let album = json!({"attributes": {"artistName": "Other", "upc": "0123"}});
-        write_registry_tags(&path, TagRegistry::bundled(), &album, TagScope::Album).unwrap();
+        write_apple_music_album(&path, &album);
         let read = meedya_metadata::read_tags(&path).unwrap();
         assert_eq!(read[&CommonTag::AlbumArtist], ["Mine"], "{ext}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{ext}");
@@ -389,7 +374,7 @@ fn saving_keeps_permissions_follows_links_and_respects_read_only() {
         .unwrap()
         .file_type()
         .is_symlink());
-    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
 
     set(0o444);
     let before = f.bytes();
@@ -415,5 +400,5 @@ fn chapters_survive_a_save() {
         .map(|c| c.title.clone())
         .collect();
     assert_eq!(titles, ["one"]);
-    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
 }

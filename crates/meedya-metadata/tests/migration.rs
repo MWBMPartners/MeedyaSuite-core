@@ -45,7 +45,7 @@ fn created(key: TagKey, values: &[&str]) -> PlannedWrite {
 #[test]
 fn absent_new_name_is_written_then_old_removed() {
     let r = plan(&[(mm("RecordLabel"), &["Warp"])]);
-    assert_eq!(r.written, [created(mm("AppleRecordLabel"), &["Warp"])]);
+    assert_eq!(r.written, [created(mm("AppleMusicRecordLabel"), &["Warp"])]);
     assert_eq!(r.removed, [mm("RecordLabel")]);
     assert!(r.kept.is_empty());
 }
@@ -65,7 +65,7 @@ fn same_value_already_there_just_removes_the_old() {
         (it("Label"), &["Warp"]),
         (it("LABEL"), &["Warp"]),
         (mm("RecordLabel"), &["Warp"]),
-        (mm("AppleRecordLabel"), &["Warp"]),
+        (mm("AppleMusicRecordLabel"), &["Warp"]),
     ]);
     assert!(r.written.is_empty());
     assert_eq!(r.removed, [mm("RecordLabel"), it("Label")]);
@@ -78,7 +78,7 @@ fn a_different_new_value_keeps_the_old_name() {
         (mm("RecordLabel"), &["Warp"]),
         (it("LABEL"), &["Ninja Tune"]),
     ]);
-    assert_eq!(r.written, [created(mm("AppleRecordLabel"), &["Warp"])]);
+    assert_eq!(r.written, [created(mm("AppleMusicRecordLabel"), &["Warp"])]);
     assert_eq!(r.removed, [mm("RecordLabel")]);
     assert_eq!(r.kept, [(it("Label"), KeptReason::NewHoldsDifferentValue)]);
 }
@@ -103,7 +103,7 @@ fn an_itunes_name_needs_the_same_value_in_our_namespace() {
 fn proof_comes_from_the_file_as_found_not_from_this_save() {
     let rules = MigrationRules::bundled();
     let found = snap(&[(it("Barcode"), &["1"])]);
-    let saving = snap(&[(it("Barcode"), &["1"]), (mm("AppleUPC"), &["1"])]);
+    let saving = snap(&[(it("Barcode"), &["1"]), (mm("AppleMusicUPC"), &["1"])]);
     let r = plan_migration(rules, &found, &saving);
     assert!(r.written.is_empty() && r.removed.is_empty());
 }
@@ -129,7 +129,7 @@ fn recognised_only_names_never_move() {
 fn comparison_is_exact_including_case() {
     let r = plan(&[
         (mm("Composer"), &["A. Person"]),
-        (mm("AppleComposerName"), &["a. person"]),
+        (mm("AppleMusicComposerName"), &["a. person"]),
     ]);
     assert!(r.removed.is_empty());
 }
@@ -140,7 +140,7 @@ fn one_old_name_to_two_new_names() {
     assert_eq!(
         r.written,
         [
-            created(mm("MotionArtURL"), &["u"]),
+            created(mm("AppleMusicMotionArtURL"), &["u"]),
             created(it("MotionArtURL"), &["u"]),
         ]
     );
@@ -166,7 +166,10 @@ fn several_old_names_to_one_new_name_when_they_agree() {
         (it("ArtistName"), &["A & B"]),
         (mm("AlbumArtistName"), &["A & B"]),
     ]);
-    assert_eq!(r.written, [created(mm("AppleAlbumArtistName"), &["A & B"])]);
+    assert_eq!(
+        r.written,
+        [created(mm("AppleMusicAlbumArtistName"), &["A & B"])]
+    );
     assert_eq!(r.removed, [mm("AlbumArtistName"), it("ArtistName")]);
 }
 
@@ -182,7 +185,7 @@ fn several_old_names_that_disagree_write_nothing() {
     // The unproven ArtistName proposes nothing, so AlbumArtistName moves.
     assert!(r
         .written
-        .contains(&created(mm("AppleAlbumArtistName"), &["C"])));
+        .contains(&created(mm("AppleMusicAlbumArtistName"), &["C"])));
     assert!(r.kept.contains(&(it("ArtistName"), KeptReason::NoProof)));
 
     let rules = TagRegistry::from_toml(
@@ -209,7 +212,7 @@ fn several_old_names_with_the_new_one_present_remove_only_the_matches() {
     let r = plan(&[
         (it("ArtistName"), &["A"]),
         (mm("AlbumArtistName"), &["A"]),
-        (mm("AppleAlbumArtistName"), &["A & B"]),
+        (mm("AppleMusicAlbumArtistName"), &["A & B"]),
     ]);
     assert!(r.written.is_empty() && r.removed.is_empty());
     assert_eq!(r.kept.len(), 2);
@@ -352,13 +355,13 @@ fn lists_keep_all_values_and_must_match_exactly() {
     let r = plan(&[(mm("RecordLabel"), &["A", "B", "A"])]);
     assert_eq!(
         r.written,
-        [created(mm("AppleRecordLabel"), &["A", "B", "A"])]
+        [created(mm("AppleMusicRecordLabel"), &["A", "B", "A"])]
     );
 
     for partial in [&["A"][..], &["B", "A"][..], &["A", "B", "C"][..]] {
         let r = plan(&[
             (mm("RecordLabel"), &["A", "B"]),
-            (mm("AppleRecordLabel"), partial),
+            (mm("AppleMusicRecordLabel"), partial),
         ]);
         assert!(r.removed.is_empty(), "{partial:?}");
     }
@@ -369,7 +372,7 @@ fn non_text_data_is_left_alone() {
     let mut s = TagSnapshot::new();
     s.insert(mm("RecordLabel"), TagValues::Other);
     s.insert(mm("Composer"), text(&["x"]));
-    s.insert(mm("AppleComposerName"), TagValues::Other);
+    s.insert(mm("AppleMusicComposerName"), TagValues::Other);
     let r = plan_migration(MigrationRules::bundled(), &s, &s);
     assert!(r.written.is_empty() && r.removed.is_empty());
     assert_eq!(r.kept.len(), 2);
@@ -459,11 +462,11 @@ fn file_old_names_move_and_other_tags_survive() {
 
     assert_eq!(f.values(IT, "LABEL"), ["Warp"]);
     assert!(f.values(IT, "Label").is_empty());
-    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
     assert!(f.values(MM, "RecordLabel").is_empty());
     assert!(f.values(MM, "AppleLastModified").is_empty());
     assert!(f.values(MM, "LastModified").is_empty(), "not carried over");
-    assert_eq!(f.values(MM, "AppleAudioTraits"), ["lossless", "atmos"]);
+    assert_eq!(f.values(MM, "AppleMusicAudioTraits"), ["lossless", "atmos"]);
     assert_eq!(f.values(MM, "AppleMusicFormerAlbumIds"), ["1", "2"]);
     assert_eq!(f.values(IT, "SomeoneElses"), ["keep me"]);
     assert_eq!(f.tag().title(), Some("Song"));
@@ -475,7 +478,7 @@ fn file_with_nothing_to_move_is_not_rewritten() {
         &[(IT, "LABEL", "Warp")][..],
         // old names that must be kept
         &[(IT, "Label", "A"), (IT, "LABEL", "B")][..],
-        &[(MM, "RecordLabel", "A"), (MM, "AppleRecordLabel", "B")][..],
+        &[(MM, "RecordLabel", "A"), (MM, "AppleMusicRecordLabel", "B")][..],
     ] {
         let f = TestFile::new(tags);
         let before = f.bytes();
@@ -496,17 +499,17 @@ fn writer_hook_saves_the_apps_tags_and_migrates() {
     let mut tag = f.tag();
     // The app writes new values: composer the same, genres changed.
     tag.set_data(
-        FreeformIdent::new_static(MM, "AppleComposerName"),
+        FreeformIdent::new_static(MM, "AppleMusicComposerName"),
         Data::Utf8("A".into()),
     );
     tag.set_data(
-        FreeformIdent::new_static(MM, "AppleGenres"),
+        FreeformIdent::new_static(MM, "AppleMusicGenres"),
         Data::Utf8("New".into()),
     );
     let r = write_migrating(&mut tag, &f.path).unwrap();
     assert_eq!(r.removed, [mm("Composer")]);
     assert!(f.values(MM, "Composer").is_empty());
-    assert_eq!(f.values(MM, "AppleGenres"), ["New"]);
+    assert_eq!(f.values(MM, "AppleMusicGenres"), ["New"]);
     assert_eq!(f.values(MM, "Genres"), ["Old, Genres"], "differs: kept");
     assert!(values(&tag, MM, "Composer").is_empty(), "caller's copy too");
 }
@@ -560,13 +563,13 @@ fn library_tag_writers_apply_the_rule_to_the_files_they_write_only() {
     )
     .unwrap();
     assert!(written.values(MM, "RecordLabel").is_empty());
-    assert_eq!(written.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(written.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
     assert_eq!(written.values(IT, "isLossless"), ["Y"]);
     assert_eq!(untouched.bytes(), before);
 
     let again = TestFile::new(&[(MM, "Composer", "A")]);
     writer::tag_single_file(&again.path, &|_| {}).unwrap();
-    assert_eq!(again.values(MM, "AppleComposerName"), ["A"]);
+    assert_eq!(again.values(MM, "AppleMusicComposerName"), ["A"]);
 }
 
 /// A file as a MeedyaDL release wrote it, re-tagged with the new list.
@@ -601,12 +604,7 @@ fn a_released_meedyadl_file_ends_up_on_the_new_names() {
         "isAppleDigitalMaster": true},
         "relationships": {"artists": {"data": [{"id": "7"}]}}});
     let mut tag = f.tag();
-    writer::write_tags_from_registry(
-        &mut tag,
-        &meedya_metadata::registry::TAG_REGISTRY,
-        &album,
-        Some(&track),
-    );
+    common::write_apple_music(&mut tag, &album, Some(&track));
     let r = write_migrating(&mut tag, &f.path).unwrap();
     assert_eq!(r.kept, [], "everything old was accounted for");
     for (ns, name) in [

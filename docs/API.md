@@ -331,6 +331,7 @@ pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string}
 pub use migration::{edit_tags, migrate_old_names_in_file, plan_migration, plan_removals,
                     plan_writes, write_migrating, KeptReason, MigrationReport,
                     MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
+pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
 pub use tag_io::{read_tags, set_common_tag, write_acoustid_tags, write_registry_tags,
                  write_replaygain_tags, write_tags, TagMap};
@@ -349,6 +350,7 @@ old name in it to its new name (`write_migrating`, or
 
 - **`names`** — constants for the namespaces and tag names. Use them.
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
+- **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
 - **Safe saving** — a temporary copy beside the file is changed, checked (tags, media data, chunk offsets, no change by another program) and swapped in. A file with more than one hard link is checked against the original, then saved in place, without crash protection. `SaveError` says what happened; only `SaveError::InPlace` can mean the file changed. `tag_io` writes MP4 with `mp4ameta` and saves every format this way.
 
 #### Surface 1: `lofty`-backed (multi-format)
@@ -359,7 +361,7 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
   - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>` (MP4: `mp4ameta`; empty values skipped)
-  - `write_registry_tags(path, json: &Value, registry: &TagRegistry) -> Result<()>`
+  - `write_registry_tags(path, registry: &TagRegistry, item: &PlatformItem, scope: TagScope) -> Result<usize>`
   - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>`
   - `write_replaygain_tags(path, result: &ReplayGainResult) -> Result<()>`
 - **`tag_registry`** — The one parser of the tag list. `TagRegistry::bundled()`, `from_toml`, `all_atoms()` (old names included, for readers), `local_tags`, `TagDefinition::value_from(json)`. `TagValueType` includes `UtcDateTime`.
@@ -371,7 +373,8 @@ For the App Store distribution path. No subprocess spawning, no `lofty` dependen
 
 - **`registry`** — The same list in `mp4ameta`-friendly types. `TAG_REGISTRY` static; functions `extract_json_value`, `value_to_string`, `all_known_paths`, `all_atoms`.
 - **`writer`** — Apple Music JSON → freeform atoms:
-  - `write_tags_from_registry(tag, registry, album_json, track_json)` — skips `auto_write = false` entries; also sets `aART` from the album artist name
+  - `write_tags_from_registry(tag, registry, item: &PlatformItem)` — one platform's tags; skips `auto_write = false` entries; sets `aART` from the album artist name and fills the platform's standard atoms when absent
+  - `fill_standard_atom(tag, atom, value) -> bool` — never replaces a value; `FILLABLE_ATOMS` lists the atoms
   - `write_last_modified(tag, date) -> bool` — `MeedyaMeta:LastModified` + `AlbumLastModified`, only for files the current download saved
   - `write_local_tags(tag)` — SourceStore / EncodeSource / iTunesMediaType / isMedley
   - `extract_isrc_from_vendor(tag)` — reconciles Apple's Vendor tag with the standard ISRC atom
@@ -607,7 +610,8 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 
 ```text
 1. Download via MeedyaDL pipeline (out of scope here)
-2. meedya_metadata::writer::write_tags_from_registry(tag, &TAG_REGISTRY, album_json, track_json)
+2. item = meedya_metadata::PlatformItem::apple_music_track(album_json, track_json)?
+   meedya_metadata::writer::write_tags_from_registry(tag, &TAG_REGISTRY, &item)
 3. meedya_metadata::writer::write_local_tags(tag)        // SourceStore etc.
 4. meedya_metadata::codec_tags::apply_codec_metadata_tags(path, &codec)
 5. meedya_metadata::writer::extract_isrc_from_vendor(tag)

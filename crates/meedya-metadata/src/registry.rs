@@ -31,6 +31,8 @@ pub struct TagRegistry {
     pub album_tags: Vec<TagDefinition>,
     /// Tags written per-track (matched by track/disc number).
     pub track_tags: Vec<TagDefinition>,
+    /// Per-track tags from an iTunes Store lookup result.
+    pub itunes_tags: Vec<TagDefinition>,
     /// Tags not read from the API JSON.
     pub local_tags: Vec<LocalTagDefinition>,
 }
@@ -58,6 +60,10 @@ pub struct TagDefinition {
     pub auto_write: bool,
     /// A standard atom the writer also sets (only `aART` is supported).
     pub writes_standard: Option<String>,
+    /// Standard atoms given the same value when the file has none.
+    pub fills_standard: Vec<String>,
+    /// Whose names these are: a platform key, "neutral" or "by_name".
+    pub platform: Option<String>,
     /// Old names: accepted when reading, never written.
     pub read_aliases: Vec<ReadAlias>,
     /// Standard atoms with the same meaning (documentation only).
@@ -83,7 +89,7 @@ impl TagDefinition {
 pub struct AtomTarget {
     /// Full namespace string (e.g., "com.apple.iTunes" or "MeedyaMeta").
     pub namespace: &'static str,
-    /// Atom name (e.g., "ISRC", "AppleReleaseDate").
+    /// Atom name (e.g., "ISRC", "AppleMusicReleaseDate").
     pub name: String,
 }
 
@@ -99,6 +105,7 @@ pub fn load_tag_registry() -> TagRegistry {
     TagRegistry {
         album_tags: bundled.album_tags.iter().map(convert_definition).collect(),
         track_tags: bundled.track_tags.iter().map(convert_definition).collect(),
+        itunes_tags: bundled.itunes_tags.iter().map(convert_definition).collect(),
         local_tags: bundled.local_tags.clone(),
     }
 }
@@ -129,6 +136,8 @@ fn convert_definition(def: &tag_registry::TagDefinition) -> TagDefinition {
         fallback_paths: def.fallback_paths.clone(),
         auto_write: def.auto_write,
         writes_standard: def.writes_standard.clone(),
+        fills_standard: def.fills_standard.clone(),
+        platform: def.platform.clone(),
         read_aliases: def.read_aliases.clone(),
         standard: def.standard.clone(),
         description: def.description.clone(),

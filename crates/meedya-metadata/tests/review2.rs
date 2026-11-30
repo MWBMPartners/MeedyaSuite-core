@@ -6,11 +6,8 @@
 
 mod common;
 
-use common::{TestFile, IT, MM};
-use meedya_metadata::registry::TAG_REGISTRY;
-use meedya_metadata::writer::{
-    tag_single_file, write_last_modified, write_local_tags, write_tags_from_registry,
-};
+use common::{write_apple_music, TestFile, IT, MM};
+use meedya_metadata::writer::{tag_single_file, write_last_modified, write_local_tags};
 use meedya_metadata::{
     codec_tags, edit_tags, set_common_tag, write_migrating, write_tags, CommonTag, SaveError,
 };
@@ -145,7 +142,7 @@ fn every_kind_of_change_fits_in_one_save() {
     let f = with_artwork();
     let album = serde_json::json!({"attributes": {"upc": "0123", "recordLabel": "Warp"}});
     let report = edit_tags(&f.path, |tag| {
-        write_tags_from_registry(tag, &TAG_REGISTRY, &album, None);
+        write_apple_music(tag, &album, None);
         write_local_tags(tag);
         codec_tags::write_lossless_tags(tag);
         write_last_modified(tag, Some("2024-03-01"));
@@ -156,7 +153,7 @@ fn every_kind_of_change_fits_in_one_save() {
     assert_eq!(report.removed.len(), 1);
     for (ns, name, value) in [
         (IT, "BARCODE", "0123"),
-        (MM, "AppleRecordLabel", "Warp"),
+        (MM, "AppleMusicRecordLabel", "Warp"),
         (IT, "isLossless", "Y"),
         (MM, "LastModified", "2024-03-01T00:00:00Z"),
         (IT, "replaygain_track_gain", "-4.00 dB"),

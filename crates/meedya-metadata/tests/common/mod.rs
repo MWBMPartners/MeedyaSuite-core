@@ -7,6 +7,9 @@
 
 use std::path::PathBuf;
 
+use meedya_metadata::registry::TAG_REGISTRY;
+use meedya_metadata::writer::write_tags_from_registry;
+use meedya_metadata::{write_registry_tags, PlatformItem, TagRegistry, TagScope};
 use mp4ameta::{Data, FreeformIdent, Tag};
 
 pub const IT: &str = "com.apple.iTunes";
@@ -59,4 +62,34 @@ pub fn values(tag: &Tag, namespace: &str, name: &str) -> Vec<String> {
     tag.strings_of(&FreeformIdent::new_borrowed(namespace, name))
         .map(str::to_owned)
         .collect()
+}
+
+/// `value` with the `id` an Apple Music answer always carries.
+pub fn identified(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.entry("id").or_insert_with(|| "1".into());
+    }
+    value
+}
+
+/// The registry writer, as an app calls it for an Apple Music answer.
+pub fn write_apple_music(
+    tag: &mut Tag,
+    album: &serde_json::Value,
+    track: Option<&serde_json::Value>,
+) {
+    let (album, track) = (identified(album), track.map(identified));
+    let item = match &track {
+        Some(track) => PlatformItem::apple_music_track(&album, track),
+        None => PlatformItem::apple_music_album(&album),
+    };
+    write_tags_from_registry(tag, &TAG_REGISTRY, &item.expect("an Apple Music answer"));
+}
+
+/// The path writer, for an Apple Music album.
+pub fn write_apple_music_album(path: &std::path::Path, album: &serde_json::Value) {
+    let album = identified(album);
+    let item = PlatformItem::apple_music_album(&album).expect("an Apple Music answer");
+    write_registry_tags(path, TagRegistry::bundled(), &item, TagScope::Album).unwrap();
 }

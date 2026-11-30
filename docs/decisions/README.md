@@ -22,3 +22,8 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-007 | 2026-11-30 | [Names shared with other programs move only with proof](007-other-programs-names.md) | Current |
 | D-008 | 2026-11-30 | [Files with several hard links are saved in place](008-hard-links-in-place.md) | Current |
 | D-009 | 2026-11-30 | [Apps save each file once, with all changes together](009-one-save-per-file.md) | Current |
+| D-010 | 2026-11-30 | [Tag group names are written in full](010-group-names-in-full.md) | Current |
+| D-011 | 2026-11-30 | [Our names begin with the platform they belong to](011-platform-names.md) | Current |
+| D-012 | 2026-11-30 | [iTunes Store information has its own names, beside Apple Music's](012-itunes-store-tags.md) | Current |
+| D-013 | 2026-11-30 | [A platform's official tags are written as well as ours](013-platform-official-tags.md) | Current |
+| D-014 | 2026-11-30 | [Our invented names stay in com.apple.iTunes as well](014-invented-itunes-names-stay.md) | Current |

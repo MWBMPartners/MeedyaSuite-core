@@ -5,12 +5,10 @@
 
 mod common;
 
-use common::{TestFile, IT, MM};
-use meedya_metadata::registry::TAG_REGISTRY;
-use meedya_metadata::writer::{write_last_modified, write_tags_from_registry};
+use common::{write_apple_music, write_apple_music_album, TestFile, IT, MM};
+use meedya_metadata::writer::write_last_modified;
 use meedya_metadata::{
-    read_tags, write_acoustid_tags, write_registry_tags, write_replaygain_tags, write_tags,
-    CommonTag, TagRegistry, TagScope,
+    read_tags, write_acoustid_tags, write_replaygain_tags, write_tags, CommonTag, TagRegistry,
 };
 use serde_json::{json, Value};
 
@@ -34,7 +32,7 @@ fn track() -> Value {
 
 fn tagged(album: &Value, track: Option<&Value>) -> mp4ameta::Tag {
     let mut tag = TestFile::new(&[]).tag();
-    write_tags_from_registry(&mut tag, &TAG_REGISTRY, album, track);
+    write_apple_music(&mut tag, album, track);
     tag
 }
 
@@ -105,7 +103,10 @@ fn player_names_are_written() {
     }
     assert!(common::values(&tag, IT, "Barcode").is_empty());
     assert_eq!(tag.album_artist(), Some("A & B"));
-    assert_eq!(common::values(&tag, MM, "AppleAlbumArtistName"), ["A & B"]);
+    assert_eq!(
+        common::values(&tag, MM, "AppleMusicAlbumArtistName"),
+        ["A & B"]
+    );
     assert!(common::values(&tag, IT, "AlbumArtistSort").is_empty());
 }
 
@@ -130,11 +131,12 @@ fn animated_cover_paths_take_both_keys_and_both_shapes() {
             for video in [json!(url), json!({ "url": url })] {
                 let a = json!({"attributes": {"editorialVideo": {(key): {"video": video}}}});
                 let tag = tagged(&a, None);
-                for ns in [IT, MM] {
-                    assert_eq!(common::values(&tag, ns, name), [url], "{id} {key}");
-                }
+                assert_eq!(common::values(&tag, IT, name), [url], "{id} {key}");
+                let ours = format!("AppleMusic{name}");
+                assert_eq!(common::values(&tag, MM, &ours), [url], "{id} {key}");
             }
         }
+        let name = &format!("AppleMusic{name}");
         // The first key wins; an unusable first key falls through.
         let a = json!({"attributes": {"editorialVideo": {
             (first): {"video": "https://first"}, (second): {"video": "https://second"}}}});
@@ -157,9 +159,9 @@ fn animated_cover_paths_take_both_keys_and_both_shapes() {
 #[test]
 fn lofty_registry_writer_writes_master_names_and_skips_app_entries() {
     let f = TestFile::new(&[]);
-    write_registry_tags(&f.path, TagRegistry::bundled(), &album(), TagScope::Album).unwrap();
+    write_apple_music_album(&f.path, &album());
     assert_eq!(f.values(IT, "LABEL"), ["Warp"]);
-    assert_eq!(f.values(MM, "AppleRecordLabel"), ["Warp"]);
+    assert_eq!(f.values(MM, "AppleMusicRecordLabel"), ["Warp"]);
     assert_eq!(f.values(IT, "BARCODE"), ["0123"]);
     assert_eq!(f.tag().album_artist(), Some("A & B"));
     assert!(f.values(MM, "LastModified").is_empty());
@@ -171,7 +173,7 @@ fn lofty_writers_apply_the_migration_rule() {
     let f = TestFile::new(&[(MM, "AudioTraits", "lossless")]);
     write_tags(&f.path, &[(CommonTag::Title, "T".into())]).unwrap();
     assert!(f.values(MM, "AudioTraits").is_empty());
-    assert_eq!(f.values(MM, "AppleAudioTraits"), ["lossless"]);
+    assert_eq!(f.values(MM, "AppleMusicAudioTraits"), ["lossless"]);
 }
 
 #[test]

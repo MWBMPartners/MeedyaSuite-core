@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use meedya_metadata::registry;
-use meedya_metadata::{AtomTarget, ReadAlias, TagRegistry};
+use meedya_metadata::{AtomTarget, Platform, ReadAlias, TagRegistry};
 
 fn manifest(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -79,6 +79,7 @@ fn every_old_name_moves_to_a_live_name() {
         .album_tags
         .iter()
         .chain(&bundled().track_tags)
+        .chain(&bundled().itunes_tags)
         .flat_map(|d| &d.read_aliases)
         .chain(bundled().local_tags.iter().flat_map(|d| &d.read_aliases))
         .collect();
@@ -120,6 +121,7 @@ fn every_itunes_old_name_says_what_proves_it_or_never_moves() {
         .album_tags
         .iter()
         .chain(&r.track_tags)
+        .chain(&r.itunes_tags)
         .flat_map(|d| &d.read_aliases)
         .chain(r.local_tags.iter().flat_map(|d| &d.read_aliases))
         .collect();
@@ -242,6 +244,7 @@ fn both_loaders_load_the_bundled_file_and_agree() {
     let pairs = [
         (&a.album_tags, &b.album_tags),
         (&a.track_tags, &b.track_tags),
+        (&a.itunes_tags, &b.itunes_tags),
     ];
     for (lofty, mp4) in pairs {
         assert_eq!(lofty.len(), mp4.len());
@@ -255,6 +258,8 @@ fn both_loaders_load_the_bundled_file_and_agree() {
             assert_eq!(x.read_aliases, y.read_aliases);
             assert_eq!(x.standard, y.standard);
             assert_eq!(x.description, y.description);
+            assert_eq!(x.platform, y.platform);
+            assert_eq!(x.fills_standard, y.fills_standard);
             let xa: Vec<String> = x.atoms.iter().map(full).collect();
             let ya: Vec<String> = y
                 .atoms
@@ -287,6 +292,121 @@ fn only_these_entries_are_left_to_the_app() {
             "apple_music_song_id",
         ]
     );
+}
+
+// ------------------------------------------------------------
+// Platform names (D-011)
+// ------------------------------------------------------------
+
+/// The platform whose prefix a name starts with, longest prefix first
+/// (`YouTubeMusic` before `YouTube`). Capitals are ignored.
+fn platform_of_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    bundled()
+        .platforms
+        .iter()
+        .filter(|(_, prefix)| lower.starts_with(&prefix.to_lowercase()))
+        .max_by_key(|(_, prefix)| prefix.len())
+        .map(|(key, _)| Platform::from_key(key).expect("a known platform").key())
+}
+
+/// (section, id, platform, `MeedyaMeta` names and patterns) of every entry.
+fn entries() -> Vec<(&'static str, String, Option<String>, Vec<String>)> {
+    let r = bundled();
+    let ours = |atoms: &[AtomTarget]| {
+        atoms
+            .iter()
+            .filter(|a| a.namespace == "MeedyaMeta")
+            .map(|a| a.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    for (section, defs) in [
+        ("album", &r.album_tags),
+        ("track", &r.track_tags),
+        ("itunes", &r.itunes_tags),
+    ] {
+        for d in defs {
+            out.push((section, d.id.clone(), d.platform.clone(), ours(&d.atoms)));
+        }
+    }
+    for d in &r.local_tags {
+        let mut atoms = d.atoms.clone();
+        atoms.extend(d.name_pattern.clone());
+        out.push(("local", d.id.clone(), d.platform.clone(), ours(&atoms)));
+    }
+    out
+}
+
+#[test]
+fn every_platform_specific_name_begins_with_its_platform() {
+    for (section, id, platform, names) in entries() {
+        let entry = format!("{section}.{id}");
+        if section == "local" && names.is_empty() {
+            continue;
+        }
+        let platform = platform.unwrap_or_else(|| panic!("{entry} does not say its platform"));
+        match platform.as_str() {
+            "neutral" => {
+                for name in &names {
+                    assert!(
+                        platform_of_name(name).is_none()
+                            && !name.to_lowercase().starts_with("apple"),
+                        "{entry}: {name} names a platform but is marked neutral"
+                    );
+                }
+            }
+            "by_name" => {
+                for name in &names {
+                    assert!(name.starts_with("{Platform}"), "{entry}: {name}");
+                }
+            }
+            key => {
+                let prefix = Platform::from_key(key)
+                    .unwrap_or_else(|| panic!("{entry}: unknown platform {key}"))
+                    .prefix();
+                for name in &names {
+                    let field = name.strip_prefix(prefix);
+                    assert!(
+                        field.is_some_and(|f| f.starts_with(|c: char| c.is_ascii_uppercase()))
+                            && platform_of_name(name) == Some(key),
+                        "{entry}: {name} must be {prefix}<Field>"
+                    );
+                }
+                // The one entry whose MeedyaMeta equivalent is another entry.
+                assert!(
+                    !names.is_empty() || entry == "track.song_id",
+                    "{entry} writes no MeedyaMeta name"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn what_a_platform_returns_is_marked_with_it_unless_known_neutral() {
+    for (section, id, platform, _) in entries() {
+        let platform = platform.unwrap_or_default();
+        match section {
+            "album" | "track" => {
+                let neutral = ["last_modified_date", "isrc"].contains(&id.as_str());
+                let wanted = if neutral { "neutral" } else { "apple_music" };
+                assert_eq!(platform, wanted, "{section}.{id}");
+            }
+            "itunes" => assert_eq!(platform, "itunes_store", "{section}.{id}"),
+            _ => {}
+        }
+    }
+    assert!(!bundled().itunes_tags.is_empty());
+}
+
+#[test]
+fn no_live_name_of_ours_begins_with_a_bare_apple() {
+    for atom in bundled().all_atoms() {
+        if !atom.is_alias && atom.namespace == "MeedyaMeta" && atom.name.starts_with("Apple") {
+            assert!(atom.name.starts_with("AppleMusic"), "{}", atom.name);
+        }
+    }
 }
 
 // ------------------------------------------------------------
@@ -326,10 +446,23 @@ fn golden() -> String {
     for d in &r.track_tags {
         add(format!("track.{}", d.id), &d.atoms, &d.read_aliases);
     }
+    for d in &r.itunes_tags {
+        add(format!("itunes.{}", d.id), &d.atoms, &d.read_aliases);
+    }
     for d in &r.local_tags {
         let mut atoms = d.atoms.clone();
         atoms.extend(d.name_pattern.clone());
         add(format!("local.{}", d.id), &atoms, &d.read_aliases);
+    }
+    for d in r
+        .album_tags
+        .iter()
+        .chain(&r.track_tags)
+        .chain(&r.itunes_tags)
+    {
+        for standard in &d.fills_standard {
+            lines.push(format!("{} fills {standard} when empty", d.id));
+        }
     }
     lines.join("\n") + "\n"
 }
@@ -419,14 +552,18 @@ fn tables() -> String {
         }))
     };
     let mut out = String::new();
-    for (title, defs) in [("Album tags", &r.album_tags), ("Track tags", &r.track_tags)] {
+    for (title, defs) in [
+        ("Album tags (Apple Music)", &r.album_tags),
+        ("Track tags (Apple Music)", &r.track_tags),
+        ("Track tags (iTunes Store lookup)", &r.itunes_tags),
+    ] {
         writeln!(out, "## {title}\n").unwrap();
         writeln!(
             out,
-            "| id | Written | JSON source | Written by | Standard atom | Old names → new |"
+            "| id | Platform | Written | JSON source | Written by | Standard atom | Old names → new |"
         )
         .unwrap();
-        writeln!(out, "|---|---|---|---|---|---|").unwrap();
+        writeln!(out, "|---|---|---|---|---|---|---|").unwrap();
         for d in defs {
             let source = list(
                 std::iter::once(&d.json_path)
@@ -435,11 +572,28 @@ fn tables() -> String {
             );
             writeln!(
                 out,
-                "| {} | {} | {source} | {} | {} | {} |",
+                "| {} | {} | {} | {source} | {} | {} | {} |",
                 d.id,
+                d.platform.as_deref().unwrap_or("-"),
                 names(&d.atoms),
                 if d.auto_write { "library" } else { "app" },
-                list(d.standard.iter().map(|s| format!("`{s}`"))),
+                list(
+                    d.writes_standard
+                        .iter()
+                        .map(|s| format!("`{s}` (set)"))
+                        .chain(
+                            d.fills_standard
+                                .iter()
+                                .map(|s| format!("`{s}` (filled when empty)"))
+                        )
+                        .chain(
+                            d.standard
+                                .iter()
+                                .filter(|s| !d.fills_standard.contains(s)
+                                    && d.writes_standard.as_ref() != Some(s))
+                                .map(|s| format!("`{s}` (not written)"))
+                        )
+                ),
                 olds(&d.read_aliases),
             )
             .unwrap();

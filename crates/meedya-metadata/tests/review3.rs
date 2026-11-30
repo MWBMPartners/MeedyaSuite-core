@@ -63,7 +63,7 @@ fn a_fragmented_file_with_relative_positions_is_saved_either_way() {
             link(&f);
         }
         grow(&f.path).unwrap();
-        assert_eq!(f.values(MM, "AppleRecordLabel").len(), 1);
+        assert_eq!(f.values(MM, "AppleMusicRecordLabel").len(), 1);
     }
 }
 
@@ -92,7 +92,7 @@ fn an_in_place_save_moves_old_names_in_its_one_write() {
     link(&f);
     let report = edit_tags(&f.path, |_| {}).unwrap();
     assert_eq!(report.removed.len(), 1);
-    assert_eq!(f.values(MM, "AppleComposerName"), ["A"]);
+    assert_eq!(f.values(MM, "AppleMusicComposerName"), ["A"]);
     assert!(f.values(MM, "Composer").is_empty());
 }
 

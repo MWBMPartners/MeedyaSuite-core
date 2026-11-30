@@ -13,6 +13,7 @@ Add a new tag to crates/meedya-metadata/tags.toml:
 - API JSON path: [e.g., attributes.someField]
 - Value type: [string | bool | u32 | u64 | array | first_of_array]
 - Atom targets: [list of (namespace, atom name) pairs]
+- Platform: [a key of [platforms] in tags.toml, or neutral]. A platform's MeedyaMeta name begins with its spelling (AppleMusicSomething); the registry_guard tests enforce it
 
 After editing, bump the test count in registry.rs (album_tags_count or track_tags_count), run `UPDATE_GOLDEN=1 cargo test -p meedya-metadata --test registry_guard`, review the golden file and docs/tags.md, then run `cargo test -p meedya-metadata`. No other Rust code should need to change — the registry is config-driven. A renamed tag keeps its old name under `read_aliases`.
 ```

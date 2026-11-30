@@ -10,7 +10,7 @@
 // This is the one parser of `tags.toml`; `registry.rs` (the mp4ameta surface)
 // builds its types from [`TagRegistry::bundled`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use crate::names::{
     ALBUM_ARTIST_ATOM, BPM_ATOM, GENERIC_NAMESPACE, ITUNES_NAMESPACE, LYRICS_ATOM,
     MEEDYA_NAMESPACE, STANDARD_NAMESPACE,
 };
+use crate::platform::{Platform, BY_NAME, NEUTRAL};
 
 /// The master tag list compiled into the library.
 const BUNDLED_TAGS_TOML: &str = include_str!("../tags.toml");
@@ -48,6 +49,10 @@ pub struct TagRegistry {
     pub album_tags: Vec<TagDefinition>,
     /// Tags written per-track.
     pub track_tags: Vec<TagDefinition>,
+    /// `[itunes.*]`: per-track tags from an iTunes Store lookup result.
+    pub itunes_tags: Vec<TagDefinition>,
+    /// `[platforms]`: platform key → the spelling its tag names begin with.
+    pub platforms: BTreeMap<String, String>,
     /// Namespace aliases (e.g., "itunes" -> "com.apple.iTunes").
     pub namespaces: HashMap<String, String>,
     /// `[local.*]` entries: tags not read from the source JSON.
@@ -73,6 +78,10 @@ pub struct TagDefinition {
     pub auto_write: bool,
     /// A standard atom the writer also sets (only `aART` is supported).
     pub writes_standard: Option<String>,
+    /// Standard atoms given the same value when the file has none.
+    pub fills_standard: Vec<String>,
+    /// Whose names these are: a `[platforms]` key, "neutral" or "by_name".
+    pub platform: Option<String>,
     /// Old names: accepted when reading, never written.
     pub read_aliases: Vec<ReadAlias>,
     /// Standard atoms with the same meaning (documentation only).
@@ -143,6 +152,8 @@ pub struct LocalTagDefinition {
     /// Where the value comes from.
     pub source: String,
     pub description: Option<String>,
+    /// Whose names these are: a `[platforms]` key, "neutral" or "by_name".
+    pub platform: Option<String>,
     /// Old names: accepted when reading, never written.
     pub read_aliases: Vec<ReadAlias>,
 }
@@ -199,6 +210,10 @@ struct RawTagsToml {
     #[serde(default)]
     namespaces: HashMap<String, String>,
     #[serde(default)]
+    platforms: BTreeMap<String, String>,
+    #[serde(default)]
+    itunes: HashMap<String, RawTagDefinition>,
+    #[serde(default)]
     album: HashMap<String, RawTagDefinition>,
     #[serde(default)]
     track: HashMap<String, RawTagDefinition>,
@@ -221,6 +236,9 @@ struct RawTagDefinition {
     auto_write: Option<bool>,
     writes_standard: Option<String>,
     #[serde(default)]
+    fills_standard: Vec<String>,
+    platform: Option<String>,
+    #[serde(default)]
     read_aliases: Vec<RawAlias>,
     #[serde(default)]
     standard: Vec<String>,
@@ -236,6 +254,7 @@ struct RawLocalDefinition {
     value: String,
     source: String,
     description: Option<String>,
+    platform: Option<String>,
     #[serde(default)]
     read_aliases: Vec<RawAlias>,
 }
@@ -290,7 +309,12 @@ impl TagRegistry {
             .album_tags
             .iter()
             .map(|d| (TagScope::Album, d))
-            .chain(self.track_tags.iter().map(|d| (TagScope::Track, d)))
+            .chain(
+                self.track_tags
+                    .iter()
+                    .chain(&self.itunes_tags)
+                    .map(|d| (TagScope::Track, d)),
+            )
             .map(|(scope, d)| (d.id.as_str(), scope, &d.atoms, &d.read_aliases));
         let local = self
             .local_tags
@@ -346,6 +370,13 @@ impl TagRegistry {
             .collect::<Result<_, _>>()?;
         track_tags.sort_by(|a, b| a.id.cmp(&b.id));
 
+        let mut itunes_tags: Vec<TagDefinition> = raw
+            .itunes
+            .into_iter()
+            .map(|(id, def)| convert_definition(id, def, &namespaces))
+            .collect::<Result<_, _>>()?;
+        itunes_tags.sort_by(|a, b| a.id.cmp(&b.id));
+
         let mut local_tags: Vec<LocalTagDefinition> = raw
             .local
             .into_iter()
@@ -356,6 +387,8 @@ impl TagRegistry {
         Ok(TagRegistry {
             album_tags,
             track_tags,
+            itunes_tags,
+            platforms: raw.platforms,
             namespaces,
             local_tags,
             schema_version: raw.registry.schema_version.unwrap_or(1),
@@ -439,7 +472,17 @@ fn convert_definition(
         }
     }
 
+    if let Some(bad) = raw
+        .fills_standard
+        .iter()
+        .find(|a| !crate::writer::FILLABLE_ATOMS.contains(&a.as_str()))
+    {
+        return Err(invalid(&id, format!("fills_standard cannot be '{bad}'")));
+    }
+
     Ok(TagDefinition {
+        platform: check_platform(&id, raw.platform)?,
+        fills_standard: raw.fills_standard,
         atoms: convert_atoms(raw.atoms, namespaces),
         read_aliases: convert_aliases(&id, raw.read_aliases, namespaces)?,
         id,
@@ -478,6 +521,7 @@ fn convert_local(
         }
     }
     Ok(LocalTagDefinition {
+        platform: check_platform(&id, raw.platform)?,
         read_aliases: convert_aliases(&id, raw.read_aliases, namespaces)?,
         id,
         scope,
@@ -487,6 +531,14 @@ fn convert_local(
         source: raw.source,
         description: raw.description,
     })
+}
+
+fn check_platform(id: &str, value: Option<String>) -> Result<Option<String>, MetadataError> {
+    match value.as_deref() {
+        None | Some(NEUTRAL) | Some(BY_NAME) => Ok(value),
+        Some(key) if Platform::from_key(key).is_some() => Ok(value),
+        Some(other) => Err(invalid(id, format!("unknown platform '{other}'"))),
+    }
 }
 
 fn convert_atom(raw: RawAtom, namespaces: &HashMap<String, String>) -> AtomTarget {
