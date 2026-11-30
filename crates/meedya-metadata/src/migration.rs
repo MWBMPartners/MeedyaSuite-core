@@ -44,6 +44,7 @@ use mp4ameta::{Data, DataIdent, FreeformIdent, Tag, WriteConfig};
 use crate::json_path::normalise_utc_datetime;
 use crate::media_check::MediaMap;
 use crate::safe_save::{guarded, save, SaveError, StepError, Target};
+use crate::save_settings::{with_retries, PendingRetry, SaveFailure, SaveSettings};
 use crate::tag_registry::{AtomTarget, KnownWrong, ReadAlias, TagRegistry, TagValueType};
 
 // ============================================================
@@ -609,20 +610,6 @@ fn empty_images(tag: &Tag) -> usize {
         .count()
 }
 
-/// Roughly how much room the tags take: never less than their change in size
-/// by more than the allowance added to it.
-fn tag_bytes(tag: &Tag) -> u64 {
-    tag.data()
-        .map(|(ident, data)| {
-            let names = match ident {
-                DataIdent::Freeform { mean, name } => mean.len() + name.len() + 40,
-                DataIdent::Fourcc(_) => 8,
-            };
-            data.len() + names as u64
-        })
-        .sum()
-}
-
 /// Refuse a tag that would erase what the caller never read.
 fn check_nothing_unread(found: &Tag, next: &Tag) -> Result<(), &'static str> {
     // `ReadConfig::read_image_data = false` leaves every picture empty.
@@ -643,8 +630,13 @@ fn read_found(target: &Target) -> Result<Tag, SaveError> {
     guarded(|| Tag::read_from_path(target.path())).map_err(|e| target.error(e))
 }
 
-/// Save `next` over the file `found` was read from, in one save.
-fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationReport, SaveError> {
+/// Save `next` in place of the file `found` was read from, in one save.
+fn commit(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    found: &Tag,
+    next: &mut Tag,
+) -> Result<MigrationReport, SaveError> {
     check_nothing_unread(found, next).map_err(|reason| target.refusal(reason))?;
     let rules = MigrationRules::bundled();
     let before = snapshot_of(rules, found);
@@ -656,23 +648,11 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
 
     let mut removed = Vec::new();
     let mut kept = Vec::new();
-    if target.in_place() {
-        // There is no copy to check first, so every question the original can
-        // answer is asked before the one write.
-        let growth = tag_bytes(&new).saturating_sub(tag_bytes(found)) + 4096;
-        media
-            .check_before_writing(growth)
-            .map_err(|e| target.refused(e))?;
-        (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &new));
-        apply_removals(&mut new, &removed);
-    }
     save(
         target,
+        settings,
         |file| {
             let saved = write_and_read_back(&new, file)?;
-            if target.in_place() {
-                return Ok(());
-            }
             // Decided from what was read back, not from what we meant to write.
             (removed, kept) = plan_removals(rules, &before, &snapshot_of(rules, &saved));
             if !removed.is_empty() {
@@ -692,8 +672,20 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
     })
 }
 
+pub(crate) fn edit_once(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    edit: impl FnOnce(&mut Tag),
+) -> Result<MigrationReport, SaveError> {
+    let target = Target::open(path)?;
+    let found = read_found(&target)?;
+    let mut tag = found.clone();
+    edit(&mut tag);
+    commit(&target, settings, &found, &mut tag)
+}
+
 /// Make any number of tag changes to a file in **one save**. This is the
-/// writer hook every app should use.
+/// writer hook every app should use, through [`edit_tags_with`].
 ///
 /// The file is read (artwork included), `edit` changes the tag as much as it
 /// likes (the registry writer, local tags, codec tags, ReplayGain, the
@@ -701,13 +693,14 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
 /// is saved once. Do slow work such as network requests and analysis before
 /// calling this.
 ///
-/// The file is saved through a temporary copy beside it: the tags and then
-/// the old-name removals go into the copy, which is read back; the media data
-/// and every chunk offset are checked; then one rename swaps the copy in. If
-/// another program changed the file meanwhile, the save is refused. A file
-/// with more than one hard link is changed in place instead, without crash
-/// protection: it is checked as far as the original allows, written once, and
-/// read back. See [`SaveError`] for what each failure leaves behind.
+/// **The file is never edited in place.** The changes and then the old-name
+/// removals go into a temporary copy beside it, which is read back; the media
+/// data and every chunk offset are checked; then the copy takes the file's
+/// place. If another program changed the file meanwhile, the save is refused.
+/// See [`SaveError`] for what each failure leaves behind.
+///
+/// This form has no settings: it tries once, and a file with more than one
+/// name (hard links) is refused.
 ///
 /// Permissions are kept; the modification time becomes now. Only tags are
 /// saved, not chapter changes. The caller must hold any per-file write lock.
@@ -716,11 +709,25 @@ fn commit(target: &Target, found: &Tag, next: &mut Tag) -> Result<MigrationRepor
 /// all is refused, because that is also what a tag read without its tags looks
 /// like.
 pub fn edit_tags(path: &Path, edit: impl FnOnce(&mut Tag)) -> Result<MigrationReport, SaveError> {
-    let target = Target::open(path)?;
-    let found = read_found(&target)?;
-    let mut tag = found.clone();
-    edit(&mut tag);
-    commit(&target, &found, &mut tag)
+    edit_once(path, &SaveSettings::default(), edit)
+}
+
+/// [`edit_tags`] with the app's folders, record store and retry limits.
+///
+/// A file with several names is replaced under all of them, or under none
+/// (see [`crate::finish_interrupted_save`]). A temporary failure is tried
+/// again at once, `edit` being applied to a fresh read each time.
+/// `previous` is the pending record the app holds for this file, if this is a
+/// later run's try.
+pub fn edit_tags_with(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+    mut edit: impl FnMut(&mut Tag),
+) -> Result<MigrationReport, SaveFailure> {
+    with_retries(path, settings, previous, || {
+        edit_once(path, settings, &mut edit)
+    })
 }
 
 /// [`edit_tags`] for a tag the caller read and changed itself.
@@ -732,7 +739,7 @@ pub fn edit_tags(path: &Path, edit: impl FnOnce(&mut Tag)) -> Result<MigrationRe
 pub fn write_migrating(tag: &mut Tag, path: &Path) -> Result<MigrationReport, SaveError> {
     let target = Target::open(path)?;
     let found = read_found(&target)?;
-    commit(&target, &found, tag)
+    commit(&target, &SaveSettings::default(), &found, tag)
 }
 
 /// Apply the rule to a file the app has **just written** by another route. Do

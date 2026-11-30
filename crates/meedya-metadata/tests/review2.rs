@@ -63,20 +63,33 @@ fn artwork_can_still_be_replaced_or_removed_on_purpose() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use meedya_metadata::write_tags_with;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
-    fn every_hard_link_sees_the_save() {
+    fn every_hard_link_gets_the_new_file() {
         let f = TestFile::new(&[(MM, "RecordLabel", "Warp"), (IT, "Label", "Warp")]);
         let folder = f.path.parent().unwrap();
         let other = folder.join("other.m4a");
         std::fs::hard_link(&f.path, &other).unwrap();
         let inode = std::fs::metadata(&f.path).unwrap().ino();
 
-        write_tags(&f.path, &[(CommonTag::Comment, "x".into())]).unwrap();
+        let tags = [(CommonTag::Comment, "x".into())];
+        // Without the app's folders nothing is changed.
+        let before = f.bytes();
+        assert!(write_tags(&f.path, &tags).is_err());
+        assert_eq!(f.bytes(), before);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+
+        let journal = common::Journal::default();
+        let settings = common::linked_settings(&f.path, &journal);
+        write_tags_with(&f.path, &tags, &settings, None).unwrap();
 
         let after = std::fs::metadata(&other).unwrap();
-        assert_eq!((after.ino(), after.nlink()), (inode, 2));
+        assert_eq!(after.nlink(), 2);
+        assert_eq!(after.ino(), std::fs::metadata(&f.path).unwrap().ino());
+        // A new file under both names, not the old one edited.
+        assert_ne!(after.ino(), inode);
         let tag = Tag::read_from_path(&other).unwrap();
         assert_eq!(tag.comment(), Some("x"));
         assert_eq!(common::values(&tag, IT, "LABEL"), ["Warp"]);
@@ -175,7 +188,7 @@ fn a_change_made_while_editing_is_not_overwritten() {
         other.write_to_path(&f.path).unwrap();
     })
     .unwrap_err();
-    assert!(matches!(error, SaveError::NotConfirmed { .. }), "{error}");
+    assert!(matches!(error, SaveError::Changed { .. }), "{error}");
     assert_eq!(f.tag().title(), Some("theirs, and longer"));
     assert_eq!(
         std::fs::read_dir(f.path.parent().unwrap()).unwrap().count(),

@@ -27,10 +27,17 @@
 // - `playback_bounds` — User-supplied soft playback start/stop atoms,
 //   honored by MeedyaSuite tools only.
 
+// A failed save carries everything the app needs to report it; failures are
+// rare, so their size does not matter.
+#![allow(clippy::result_large_err)]
+
 pub mod codec_tags;
 pub mod common_tags;
 mod error;
+mod fault;
+mod hard_links;
 pub mod json_path;
+mod leftovers;
 mod media_check;
 pub mod migration;
 pub mod names;
@@ -38,6 +45,7 @@ mod platform;
 pub mod playback_bounds;
 pub mod registry;
 mod safe_save;
+mod save_settings;
 pub mod tag_io;
 pub mod tag_registry;
 pub mod template;
@@ -45,17 +53,24 @@ pub mod writer;
 
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
+pub use hard_links::{
+    finish_interrupted_save, finish_interrupted_saves, Finished, LinkJournal, LinkRecord,
+};
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
+pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
 pub use migration::{
-    edit_tags, migrate_old_names_in_file, plan_migration, plan_removals, plan_writes,
-    write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite, TagKey,
-    TagSnapshot, TagValues,
+    edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
+    plan_writes, write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite,
+    TagKey, TagSnapshot, TagValues,
 };
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
+pub use save_settings::{
+    after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure, SaveSettings,
+};
 pub use tag_io::{
     read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_replaygain_tags,
-    write_tags, TagMap,
+    write_tags, write_tags_with, TagMap,
 };
 pub use tag_registry::{
     AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias, TagDefinition, TagRegistry,

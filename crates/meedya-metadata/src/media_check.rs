@@ -40,8 +40,6 @@ struct Offsets {
 pub(crate) struct MediaMap {
     media: Vec<MediaBox>,
     tracks: Vec<Offsets>,
-    /// Positions of the `moov` boxes. A tag change moves what follows one.
-    movies: Vec<u64>,
     /// Positions of the movie fragments (`moof`).
     fragments: Vec<u64>,
     /// Some fragment index holds positions counted from the start of the file
@@ -111,10 +109,8 @@ impl MediaMap {
                 if home != parent {
                     return Err(damaged());
                 }
-                match &kind {
-                    b"moov" => self.movies.push(at),
-                    b"moof" => self.fragments.push(at),
-                    _ => {}
+                if &kind == b"moof" {
+                    self.fragments.push(at);
                 }
                 self.walk(file, content, at + size, Some(&kind))?;
                 at += size;
@@ -162,41 +158,6 @@ impl MediaMap {
                 _ => {}
             }
             at += size;
-        }
-        Ok(())
-    }
-
-    /// Everything that can be answered from the original, asked before a file
-    /// is changed **in place**, where there is no copy to check first.
-    /// `growth` is the most the tags can grow by.
-    pub(crate) fn check_before_writing(&self, growth: u64) -> Result<(), StepError> {
-        // Media present, and every offset pointing into it.
-        self.check_unchanged(self)?;
-        let &[movie] = self.movies.as_slice() else {
-            return Err(refuse("the file does not hold exactly one `moov` box"));
-        };
-        // Only what follows `moov` moves when the tags change size.
-        if self.absolute_fragment_positions && self.fragments.iter().any(|f| *f > movie) {
-            return Err(refuse(FRAGMENTS));
-        }
-        for track in &self.tracks {
-            let moving = |v: &&u64| **v > movie;
-            // The tag writer shifts a table's offsets in one pass, which is
-            // only right if they rise or all lie on the same side.
-            let moved = track.values.iter().filter(moving).count();
-            if moved != 0 && moved != track.values.len() && !track.values.is_sorted() {
-                return Err(refuse(
-                    "the chunk offsets are in an order that cannot be moved",
-                ));
-            }
-            let overflows = track
-                .values
-                .iter()
-                .filter(moving)
-                .any(|v| v.saturating_add(growth) > u64::from(u32::MAX));
-            if !track.wide && overflows {
-                return Err(refuse(TOO_LARGE));
-            }
         }
         Ok(())
     }
@@ -389,67 +350,6 @@ mod tests {
         at(limit - 10, limit - 5, true)
             .check_unchanged(&at(limit + 10, limit + 15, true))
             .unwrap();
-    }
-
-    /// A `moov` at `movie` and one media box at `start` with one offset in it.
-    fn near_limit(movie: u64, start: u64, offset: u64, wide: bool) -> MediaMap {
-        MediaMap {
-            media: vec![MediaBox {
-                start,
-                len: 100,
-                hash: 1,
-            }],
-            tracks: vec![Offsets {
-                wide,
-                values: vec![offset],
-            }],
-            movies: vec![movie],
-            ..MediaMap::default()
-        }
-    }
-
-    #[test]
-    fn room_to_grow_matters_only_for_offsets_that_would_move() {
-        let limit = u64::from(u32::MAX);
-        // Media after `moov`: it moves.
-        let after = near_limit(0, limit - 10, limit - 5, false);
-        assert!(after.check_before_writing(5).is_ok());
-        assert!(after.check_before_writing(6).is_err());
-        assert!(near_limit(0, limit - 10, limit - 5, true)
-            .check_before_writing(1000)
-            .is_ok());
-        // Media before `moov`: nothing moves, however close to the limit.
-        let before = near_limit(limit, limit - 200, limit - 150, false);
-        assert!(before.check_before_writing(1 << 30).is_ok());
-    }
-
-    #[test]
-    fn in_place_checks_are_answered_from_the_original() {
-        let good = near_limit(0, 100, 150, false);
-        good.check_before_writing(10).unwrap();
-        let mut no_moov = good.clone();
-        no_moov.movies.clear();
-        let mut two = good.clone();
-        two.movies.push(500);
-        let mut no_media = good.clone();
-        no_media.media.clear();
-        let mut outside = good.clone();
-        outside.tracks[0].values[0] = 5;
-        let mut absolute = good.clone();
-        absolute.fragments = vec![90];
-        absolute.absolute_fragment_positions = true;
-        let mut unsorted = near_limit(120, 100, 150, false);
-        unsorted.tracks[0].values = vec![150, 110];
-        for (name, map) in [
-            ("no moov", no_moov),
-            ("two moov", two),
-            ("no media", no_media),
-            ("outside", outside),
-            ("absolute", absolute),
-            ("unsorted", unsorted),
-        ] {
-            assert!(map.check_before_writing(10).is_err(), "{name}");
-        }
     }
 
     #[test]

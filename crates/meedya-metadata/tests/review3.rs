@@ -2,14 +2,14 @@
 // Licensed under the MIT License. See LICENSE file in the project root.
 //
 // Regression tests from the third review of PR #123: files that are
-// fragmented, damaged or hostile, and files saved in place.
+// fragmented, damaged or hostile, and files with more than one name.
 
 mod common;
 
 use std::path::Path;
 
-use common::{TestFile, MM};
-use meedya_metadata::{edit_tags, SaveError};
+use common::{linked_settings, Journal, TestFile, MM};
+use meedya_metadata::{edit_tags_with, SaveError, SaveFailure};
 use mp4ameta::{Data, FreeformIdent, Tag};
 
 /// `ffmpeg ... -movflags +frag_every_frame`: every fragment records its
@@ -30,13 +30,18 @@ fn link(f: &TestFile) {
 }
 
 fn grow(path: &Path) -> Result<(), SaveError> {
-    edit_tags(path, |tag: &mut Tag| {
+    let journal = Journal::default();
+    let settings = linked_settings(path, &journal);
+    match edit_tags_with(path, &settings, None, |tag: &mut Tag| {
         tag.set_data(
             FreeformIdent::new_static(MM, "RecordLabel"),
             Data::Utf8("x".repeat(3000)),
         );
-    })
-    .map(|_| ())
+    }) {
+        Ok(_) => Ok(()),
+        Err(SaveFailure::RetryLater { error, .. } | SaveFailure::Final { error, .. }) => Err(error),
+        Err(other) => panic!("{other}"),
+    }
 }
 
 /// Refused before anything was written.
@@ -72,7 +77,7 @@ fn position(bytes: &[u8], kind: &[u8]) -> usize {
 }
 
 #[test]
-fn an_in_place_file_with_unusable_offsets_is_refused_before_writing() {
+fn a_file_with_unusable_offsets_is_refused_whatever_its_names() {
     let mut bytes = TestFile::new(&[]).bytes();
     // The first chunk offset now points outside the media.
     let at = position(&bytes, b"stco") + 12;
@@ -87,10 +92,12 @@ fn an_in_place_file_with_unusable_offsets_is_refused_before_writing() {
 }
 
 #[test]
-fn an_in_place_save_moves_old_names_in_its_one_write() {
+fn a_save_of_a_file_with_two_names_moves_old_names() {
     let f = TestFile::new(&[(MM, "Composer", "A")]);
     link(&f);
-    let report = edit_tags(&f.path, |_| {}).unwrap();
+    let journal = Journal::default();
+    let settings = linked_settings(&f.path, &journal);
+    let report = edit_tags_with(&f.path, &settings, None, |_| {}).unwrap();
     assert_eq!(report.removed.len(), 1);
     assert_eq!(f.values(MM, "AppleMusicComposerName"), ["A"]);
     assert!(f.values(MM, "Composer").is_empty());
@@ -132,7 +139,8 @@ impl Random {
 }
 
 /// Damaged sizes and bytes anywhere in a file: a save may succeed or fail,
-/// but it never crashes, and a failure leaves the file as it was.
+/// but it never crashes, and a failure leaves the file as it was, under every
+/// name.
 #[test]
 fn damaged_files_never_crash_a_save_or_lose_the_original() {
     let seeds = [
@@ -176,12 +184,23 @@ fn damaged_files_never_crash_a_save_or_lose_the_original() {
                 _ => bytes.truncate((at + 8).min(bytes.len())),
             }
         }
+        // Every other round the file has a second name.
+        let other = f.path.with_file_name("other.m4a");
+        let _ = std::fs::remove_file(&f.path);
+        let _ = std::fs::remove_file(&other);
         std::fs::write(&f.path, &bytes).unwrap();
+        let names = 1 + round % 2;
+        if names == 2 {
+            link(&f);
+        }
         let result = std::panic::catch_unwind(|| grow(&f.path));
         match result {
             Ok(Ok(())) => saved += 1,
             Ok(Err(error)) => {
                 assert_eq!(f.bytes(), bytes, "round {round}: {error}");
+                if names == 2 {
+                    assert_eq!(std::fs::read(&other).unwrap(), bytes, "round {round}");
+                }
                 refused += 1;
             }
             Err(_) => panic!("round {round}: the save panicked"),
@@ -189,7 +208,7 @@ fn damaged_files_never_crash_a_save_or_lose_the_original() {
         let folder = f.path.parent().unwrap();
         assert_eq!(
             std::fs::read_dir(folder).unwrap().count(),
-            1,
+            names,
             "round {round}"
         );
     }

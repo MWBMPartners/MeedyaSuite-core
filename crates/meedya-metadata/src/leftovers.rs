@@ -1,0 +1,606 @@
+// Copyright (c) 2026 MeedyaSuite
+// Licensed under the MIT License. See LICENSE file in the project root.
+//
+// Our temporary names, and the clean-up of ones left behind.
+//
+// A temporary is `.meedya-save-<hash>-<random>.tmp` (a copy this library made)
+// or `.meedya-link-<hash>-<random>.tmp` (a further name for a file that also
+// has another), beside the file it belongs to. `<hash>` says which name in the
+// folder that is. While a temporary is in use, a `.lock` file of the same name
+// is held locked; a process that dies releases the lock.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
+
+use crate::hard_links::LinkJournal;
+use crate::safe_save::stamp;
+
+const PREFIX: &str = ".meedya-";
+const HASH_DIGITS: usize = 16;
+const RANDOM_CHARS: usize = 6;
+const DATA: &str = "tmp";
+const LOCK: &str = "lock";
+
+/// What a temporary name stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    /// A copy this library made, to become the new file.
+    Copy,
+    /// A further name for a file, made while hard-linked names are replaced.
+    Link,
+}
+
+impl Kind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Copy => "save",
+            Self::Link => "link",
+        }
+    }
+}
+
+/// A stable hash (FNV-1a) of a file name, exactly as stored in its folder.
+fn name_hash(name: &OsStr) -> u64 {
+    name.as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// The parts of one of our temporary names; `None` for any other name.
+fn parse(name: &OsStr) -> Option<(Kind, u64, &str, bool)> {
+    let rest = name.to_str()?.strip_prefix(PREFIX)?;
+    let (stem, extension) = rest.rsplit_once('.')?;
+    let lock = match extension {
+        DATA => false,
+        LOCK => true,
+        _ => return None,
+    };
+    let mut parts = stem.split('-');
+    let kind = match parts.next()? {
+        "save" => Kind::Copy,
+        "link" => Kind::Link,
+        _ => return None,
+    };
+    let (hash, random) = (parts.next()?, parts.next()?);
+    let exact = parts.next().is_none()
+        && hash.len() == HASH_DIGITS
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && random.len() == RANDOM_CHARS
+        && random.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !exact {
+        return None;
+    }
+    Some((kind, u64::from_str_radix(hash, 16).ok()?, random, lock))
+}
+
+/// Whether `path` is named like one of our temporaries of this kind.
+pub(crate) fn is_temporary(path: &Path, kind: Kind) -> bool {
+    path.file_name()
+        .and_then(parse)
+        .is_some_and(|(k, _, _, lock)| k == kind && !lock)
+}
+
+/// Whether a name is any of our temporary or lock names.
+pub(crate) fn is_ours(name: &OsStr) -> bool {
+    parse(name).is_some()
+}
+
+/// Lock names held by this process. A file lock alone does not stop the same
+/// process on every file system.
+static LIVE: LazyLock<Mutex<HashSet<OsString>>> = LazyLock::new(Mutex::default);
+
+fn live() -> std::sync::MutexGuard<'static, HashSet<OsString>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Take the lock on a lock file. `Ok(false)`: someone holds it. A file system
+/// that cannot lock gives an error.
+fn lock(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// One temporary name that is in use. Dropping it removes the temporary,
+/// unless [`Scratch::keep`] was called, and always the lock file.
+#[derive(Debug)]
+pub(crate) struct Scratch {
+    path: PathBuf,
+    lock_path: PathBuf,
+    keep: bool,
+    _lock: File,
+}
+
+impl Scratch {
+    /// Reserve a new name in `folder` for the file called `original` there.
+    /// The temporary itself is not created.
+    pub(crate) fn new(folder: &Path, kind: Kind, original: &OsStr) -> io::Result<Self> {
+        let prefix = format!("{PREFIX}{}-{:016x}-", kind.word(), name_hash(original));
+        for _ in 0..16 {
+            let (file, lock_path) = tempfile::Builder::new()
+                .prefix(&prefix)
+                .suffix(".lock")
+                .rand_bytes(RANDOM_CHARS)
+                .tempfile_in(folder)?
+                .keep()
+                .map_err(|e| e.error)?;
+            let path = lock_path.with_extension(DATA);
+            // A file system without locks still saves; clean-up then keeps
+            // everything it cannot lock.
+            let held = lock(&file).unwrap_or(true);
+            if !held || path.symlink_metadata().is_ok() {
+                continue;
+            }
+            live().extend(lock_path.file_name().map(OsStr::to_owned));
+            return Ok(Self {
+                path,
+                lock_path,
+                keep: false,
+                _lock: file,
+            });
+        }
+        Err(io::Error::other("could not reserve a temporary name"))
+    }
+
+    /// Take over a temporary name recorded earlier (it need not exist).
+    /// `None`: it is in use.
+    pub(crate) fn adopt(path: &Path) -> io::Result<Option<Self>> {
+        let lock_path = path.with_extension(LOCK);
+        let Some(name) = lock_path.file_name() else {
+            return Ok(None);
+        };
+        if live().contains(name) {
+            return Ok(None);
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        if !lock(&file).unwrap_or(true) {
+            return Ok(None);
+        }
+        live().insert(name.to_owned());
+        Ok(Some(Self {
+            path: path.into(),
+            lock_path,
+            keep: true,
+            _lock: file,
+        }))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Leave the temporary where it is when dropped.
+    pub(crate) fn keep(&mut self) {
+        self.keep = true;
+    }
+
+    /// Remove the temporary when dropped.
+    pub(crate) fn discard(&mut self) {
+        self.keep = false;
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(name) = self.lock_path.file_name() {
+            live().remove(name);
+        }
+        // A simulated crash leaves everything behind, as a real one would.
+        if crate::fault::crashed() {
+            return;
+        }
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+/// The name of a file as its folder stores it, which can differ in capitals or
+/// Unicode form from the path used to open it.
+pub(crate) fn stored_name(path: &Path) -> io::Result<OsString> {
+    let given = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("the path names no file"))?;
+    let (wanted, _) = stamp(path)?;
+    let mut others = Vec::new();
+    for entry in std::fs::read_dir(folder_of(path))? {
+        let name = entry?.file_name();
+        if name == given {
+            return Ok(name);
+        }
+        others.push(name);
+    }
+    // Spelled differently here: find it by identity.
+    let same = others.into_iter().find(|name| {
+        !is_ours(name)
+            && stamp(&folder_of(path).join(name)).is_ok_and(|(s, _)| s.identity == wanted.identity)
+    });
+    Ok(same.unwrap_or_else(|| given.to_owned()))
+}
+
+pub(crate) fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+// ============================================================
+// Clean-up
+// ============================================================
+
+/// Why one of our temporary names was left in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftoverKept {
+    /// Younger than the threshold.
+    TooNew,
+    /// A save is using it, or the file system cannot say that none is.
+    InUse,
+    /// A link, a folder or something else that is not a regular file.
+    NotARegularFile,
+    /// An unfinished save recorded in the app's store needs it.
+    PartOfUnfinishedSave,
+    /// The file it belongs to is not in the folder: this may be the only copy.
+    OriginalMissing,
+    /// It is the only name of its content.
+    OnlyName,
+    /// A further name for content its file does not hold: a hard-link save
+    /// that did not finish and has no record.
+    UnfinishedWithoutRecord,
+    /// It could not be examined or removed.
+    Failed(String),
+}
+
+/// What a clean-up did.
+#[derive(Debug, Clone, Default)]
+pub struct LeftoverReport {
+    pub removed: Vec<PathBuf>,
+    pub kept: Vec<(PathBuf, LeftoverKept)>,
+    /// Folders that could not be read, or the app's store.
+    pub unreadable: Vec<(PathBuf, String)>,
+}
+
+/// Remove temporary names this library left behind in `folders` (only those
+/// folders, not their subfolders).
+///
+/// A name is removed only if it is exactly one of ours, is a regular file, is
+/// older than `older_than`, is not in use, is not needed by an unfinished save
+/// in `journal`, belongs to a file still in the folder, and is not the only
+/// name of content other than an unfinished copy of that file. No other name
+/// is ever touched. Pass the app's `journal` whenever it has one; if it cannot
+/// be read, nothing is removed.
+pub fn remove_leftover_save_files(
+    folders: &[PathBuf],
+    older_than: Duration,
+    journal: Option<&dyn LinkJournal>,
+) -> LeftoverReport {
+    let mut report = LeftoverReport::default();
+    let mut recorded: HashSet<OsString> = HashSet::new();
+    if let Some(journal) = journal {
+        match journal.records() {
+            Ok(records) => {
+                for record in records {
+                    recorded.extend(
+                        record
+                            .temporaries()
+                            .filter_map(|p| p.file_name().map(OsStr::to_owned)),
+                    );
+                }
+            }
+            Err(e) => {
+                report.unreadable.push((PathBuf::new(), e.to_string()));
+                return report;
+            }
+        }
+    }
+    for folder in folders {
+        if let Err(e) = clean(folder, older_than, &recorded, &mut report) {
+            report.unreadable.push((folder.clone(), e.to_string()));
+        }
+    }
+    report
+}
+
+fn clean(
+    folder: &Path,
+    older_than: Duration,
+    recorded: &HashSet<OsString>,
+    report: &mut LeftoverReport,
+) -> io::Result<()> {
+    // (kind, hash, random) -> (temporary, lock file)
+    type Pair = (Option<PathBuf>, Option<PathBuf>);
+    let mut ours: BTreeMap<(Kind, u64, String), Pair> = BTreeMap::new();
+    let mut originals: BTreeMap<u64, PathBuf> = BTreeMap::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        match parse(&name) {
+            Some((kind, hash, random, lock)) => {
+                let pair = ours.entry((kind, hash, random.to_owned())).or_default();
+                let slot = if lock { &mut pair.1 } else { &mut pair.0 };
+                *slot = Some(entry.path());
+            }
+            None => {
+                if entry.file_type().is_ok_and(|t| t.is_file()) {
+                    originals.insert(name_hash(&name), entry.path());
+                }
+            }
+        }
+    }
+
+    // Further names first, so a copy is judged after them.
+    let mut order: Vec<_> = ours.into_iter().collect();
+    order.sort_by_key(|((kind, ..), _)| std::cmp::Reverse(*kind));
+    for ((kind, hash, _), (data, lock_file)) in order {
+        let shown = data.clone().or_else(|| lock_file.clone()).expect("a name");
+        match judge(
+            kind,
+            data.as_deref(),
+            lock_file.as_deref(),
+            originals.get(&hash).map(PathBuf::as_path),
+            older_than,
+            recorded,
+        ) {
+            Ok(held) => {
+                // `held` keeps others out while the names are removed.
+                for path in data.iter().chain(&lock_file) {
+                    match std::fs::remove_file(path) {
+                        Ok(()) => report.removed.push(path.clone()),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => report
+                            .kept
+                            .push((path.clone(), LeftoverKept::Failed(e.to_string()))),
+                    }
+                }
+                drop(held);
+            }
+            Err(why) => report.kept.push((shown, why)),
+        }
+    }
+    Ok(())
+}
+
+/// Whether one temporary may be removed. Returns the held lock if so.
+fn judge(
+    kind: Kind,
+    data: Option<&Path>,
+    lock_file: Option<&Path>,
+    original: Option<&Path>,
+    older_than: Duration,
+    recorded: &HashSet<OsString>,
+) -> Result<Option<File>, LeftoverKept> {
+    let failed = |e: io::Error| LeftoverKept::Failed(e.to_string());
+    let now = SystemTime::now();
+    for path in data.iter().chain(&lock_file) {
+        let metadata = path.symlink_metadata().map_err(failed)?;
+        if !metadata.is_file() {
+            return Err(LeftoverKept::NotARegularFile);
+        }
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok());
+        if age.is_none_or(|age| age < older_than) {
+            return Err(LeftoverKept::TooNew);
+        }
+    }
+    let held = match lock_file {
+        None => None,
+        Some(path) => {
+            if path.file_name().is_some_and(|n| live().contains(n)) {
+                return Err(LeftoverKept::InUse);
+            }
+            let file = OpenOptions::new().write(true).open(path).map_err(failed)?;
+            if !lock(&file).unwrap_or(false) {
+                return Err(LeftoverKept::InUse);
+            }
+            // Our lock files are empty.
+            if file.metadata().map_err(failed)?.len() != 0 {
+                return Err(LeftoverKept::NotARegularFile);
+            }
+            Some(file)
+        }
+    };
+    let Some(data) = data else {
+        return Ok(held);
+    };
+    if data.file_name().is_some_and(|n| recorded.contains(n)) {
+        return Err(LeftoverKept::PartOfUnfinishedSave);
+    }
+    let Some(original) = original else {
+        return Err(LeftoverKept::OriginalMissing);
+    };
+    let (own, names) = stamp(data).map_err(failed)?;
+    if kind == Kind::Link {
+        if names < 2 {
+            return Err(LeftoverKept::OnlyName);
+        }
+        let (theirs, _) = stamp(original).map_err(failed)?;
+        if theirs.identity != own.identity {
+            return Err(LeftoverKept::UnfinishedWithoutRecord);
+        }
+    }
+    Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Duration = Duration::ZERO;
+
+    struct Folder(tempfile::TempDir);
+
+    impl Folder {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("track.m4a"), b"original").unwrap();
+            Self(dir)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.path().join(name)
+        }
+
+        fn temporary(&self, kind: Kind, of: &str) -> PathBuf {
+            let mut scratch = Scratch::new(self.0.path(), kind, OsStr::new(of)).unwrap();
+            scratch.keep();
+            scratch.path().to_owned()
+        }
+
+        fn clean(&self, older_than: Duration) -> LeftoverReport {
+            remove_leftover_save_files(&[self.0.path().to_owned()], older_than, None)
+        }
+
+        fn names(&self) -> usize {
+            std::fs::read_dir(self.0.path()).unwrap().count()
+        }
+    }
+
+    fn kept(report: &LeftoverReport) -> Vec<LeftoverKept> {
+        report.kept.iter().map(|(_, why)| why.clone()).collect()
+    }
+
+    #[test]
+    fn only_the_exact_pattern_is_ours() {
+        let good = ".meedya-save-0123456789abcdef-Ab3dE9.tmp";
+        assert!(is_ours(OsStr::new(good)));
+        assert!(is_ours(OsStr::new(
+            ".meedya-link-0123456789abcdef-Ab3dE9.lock"
+        )));
+        for other in [
+            ".meedya-save-Ab3dE9.tmp",
+            "meedya-save-0123456789abcdef-Ab3dE9.tmp",
+            ".meedya-save-0123456789abcdef-Ab3dE9.tmp.bak",
+            ".meedya-save-0123456789ABCDEF-Ab3dE9.tmp",
+            ".meedya-save-0123456789abcdef-Ab3dE.tmp",
+            ".meedya-save-0123456789abcdef-Ab3dE!.tmp",
+            ".meedya-copy-0123456789abcdef-Ab3dE9.tmp",
+            ".meedya-save-0123456789abcdef-Ab3dE9-x.tmp",
+            ".meedya-save-0123456789abcdef-Ab3dE9.m4a",
+        ] {
+            assert!(!is_ours(OsStr::new(other)), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_old_unfinished_copy_of_a_file_that_is_there_is_removed() {
+        let f = Folder::new();
+        let temporary = f.temporary(Kind::Copy, "track.m4a");
+        std::fs::write(&temporary, b"half").unwrap();
+        let report = f.clean(Duration::from_secs(3600));
+        assert_eq!(kept(&report), [LeftoverKept::TooNew]);
+        let report = f.clean(NOW);
+        assert_eq!(report.removed, [temporary]);
+        assert_eq!(f.names(), 1);
+        assert_eq!(std::fs::read(f.path("track.m4a")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_temporary_in_use_is_left_alone() {
+        let f = Folder::new();
+        let scratch = Scratch::new(f.0.path(), Kind::Copy, OsStr::new("track.m4a")).unwrap();
+        std::fs::write(scratch.path(), b"half").unwrap();
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::InUse]);
+        // Held by file lock alone, as another process would hold it.
+        let name = scratch.lock_path.file_name().unwrap().to_owned();
+        live().remove(&name);
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::InUse]);
+        assert!(Scratch::adopt(scratch.path()).unwrap().is_none());
+        drop(scratch);
+        assert_eq!(f.names(), 1);
+    }
+
+    #[test]
+    fn the_only_copy_is_never_removed() {
+        let f = Folder::new();
+        let temporary = f.temporary(Kind::Copy, "track.m4a");
+        std::fs::rename(f.path("track.m4a"), &temporary).unwrap();
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::OriginalMissing]);
+        assert_eq!(std::fs::read(&temporary).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_further_name_goes_only_while_the_content_keeps_another() {
+        let f = Folder::new();
+        let only = f.temporary(Kind::Link, "track.m4a");
+        std::fs::write(&only, b"only here").unwrap();
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::OnlyName]);
+        std::fs::remove_file(&only).unwrap();
+
+        let spare = f.temporary(Kind::Link, "track.m4a");
+        std::fs::hard_link(f.path("track.m4a"), &spare).unwrap();
+        assert_eq!(f.clean(NOW).removed, [spare]);
+
+        // Content the file does not hold, and no record of why.
+        let other = f.path("other");
+        std::fs::write(&other, b"new").unwrap();
+        let stray = f.temporary(Kind::Link, "track.m4a");
+        std::fs::hard_link(&other, &stray).unwrap();
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::UnfinishedWithoutRecord]);
+    }
+
+    #[test]
+    fn other_names_links_and_folders_are_never_touched() {
+        let f = Folder::new();
+        std::fs::write(f.path(".meedya-save-notours.tmp"), b"x").unwrap();
+        let folder = f.temporary(Kind::Copy, "track.m4a");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::NotARegularFile]);
+        std::fs::remove_dir(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            let link = f.temporary(Kind::Copy, "track.m4a");
+            std::os::unix::fs::symlink("track.m4a", &link).unwrap();
+            assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::NotARegularFile]);
+            assert!(link.symlink_metadata().is_ok());
+        }
+        assert!(f.path(".meedya-save-notours.tmp").exists());
+        assert!(f.path("track.m4a").exists());
+    }
+
+    #[test]
+    fn only_named_folders_are_cleaned_and_a_missing_one_is_reported() {
+        let f = Folder::new();
+        let inner = f.path("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("track.m4a"), b"x").unwrap();
+        let mut scratch = Scratch::new(&inner, Kind::Copy, OsStr::new("track.m4a")).unwrap();
+        std::fs::write(scratch.path(), b"half").unwrap();
+        scratch.keep();
+        let temporary = scratch.path().to_owned();
+        drop(scratch);
+        let report = remove_leftover_save_files(&[f.0.path().into(), f.path("missing")], NOW, None);
+        assert!(report.removed.is_empty());
+        assert_eq!(report.unreadable.len(), 1);
+        assert!(temporary.exists());
+    }
+
+    #[test]
+    fn names_are_matched_whatever_their_characters() {
+        let f = Folder::new();
+        for name in ["Caf\u{e9} \u{66f2}.m4a", "Cafe\u{301} 2.m4a", "-a-.tmp"] {
+            std::fs::write(f.path(name), b"x").unwrap();
+            let stored = stored_name(&f.path(name)).unwrap();
+            let mut scratch = Scratch::new(f.0.path(), Kind::Copy, &stored).unwrap();
+            std::fs::write(scratch.path(), b"half").unwrap();
+            scratch.keep();
+            drop(scratch);
+            assert_eq!(f.clean(NOW).removed.len(), 1, "{name}");
+        }
+    }
+}

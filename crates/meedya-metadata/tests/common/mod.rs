@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use meedya_metadata::registry::TAG_REGISTRY;
 use meedya_metadata::writer::write_tags_from_registry;
-use meedya_metadata::{write_registry_tags, PlatformItem, TagRegistry, TagScope};
+use meedya_metadata::{
+    write_registry_tags, LinkJournal, LinkRecord, PlatformItem, SaveSettings, TagRegistry, TagScope,
+};
 use mp4ameta::{Data, FreeformIdent, Tag};
 
 pub const IT: &str = "com.apple.iTunes";
@@ -92,4 +94,32 @@ pub fn write_apple_music_album(path: &std::path::Path, album: &serde_json::Value
     let album = identified(album);
     let item = PlatformItem::apple_music_album(&album).expect("an Apple Music answer");
     write_registry_tags(path, TagRegistry::bundled(), &item, TagScope::Album).unwrap();
+}
+
+/// An app's record store, in memory.
+#[derive(Default)]
+pub struct Journal(std::cell::RefCell<Vec<LinkRecord>>);
+
+impl LinkJournal for Journal {
+    fn save(&self, record: &LinkRecord) -> std::io::Result<()> {
+        self.remove(record.id())?;
+        self.0.borrow_mut().push(record.clone());
+        Ok(())
+    }
+    fn remove(&self, id: &str) -> std::io::Result<()> {
+        self.0.borrow_mut().retain(|r| r.id() != id);
+        Ok(())
+    }
+    fn records(&self) -> std::io::Result<Vec<LinkRecord>> {
+        Ok(self.0.borrow().clone())
+    }
+}
+
+/// Settings that find a file's other names in its own folder.
+pub fn linked_settings<'a>(file: &std::path::Path, journal: &'a Journal) -> SaveSettings<'a> {
+    SaveSettings {
+        link_folders: vec![file.parent().unwrap().to_owned()],
+        journal: Some(journal),
+        ..SaveSettings::default()
+    }
 }

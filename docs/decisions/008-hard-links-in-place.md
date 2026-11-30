@@ -7,3 +7,4 @@
 - **Implemented in:** `src/safe_save.rs`, `docs/tags.md`.
 - **Issue:** #115
 - **Supersedes:** in part D-005.
+- **Superseded by:** D-015

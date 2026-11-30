@@ -5,6 +5,8 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+# `std::fs::File::try_lock`, used to tell live temporary files from leftovers.
+rust-version = "1.89"
 description = "Meedya Core — tag schemas, metadata read/write, TOML tag registry"
 
 [dependencies]

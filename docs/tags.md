@@ -184,7 +184,7 @@ first (network requests, fingerprinting, loudness analysis), then make every
 change in a single closure:
 
 ```rust
-use meedya_metadata::{edit_tags, set_common_tag, CommonTag};
+use meedya_metadata::{edit_tags_with, set_common_tag, CommonTag, SaveFailure};
 use meedya_metadata::registry::TAG_REGISTRY;
 use meedya_metadata::writer::{write_last_modified, write_local_tags, write_tags_from_registry};
 use meedya_metadata::PlatformItem;
@@ -193,7 +193,9 @@ use meedya_metadata::PlatformItem;
 let apple = PlatformItem::apple_music_track(&album_json, &track_json);
 let store = PlatformItem::itunes_store_track(&lookup_result);
 
-let report = edit_tags(path, |tag| {
+// `settings` is the app's: see "How saving works". `previous` is the pending
+// record the app holds for this file, if any.
+let result = edit_tags_with(path, &settings, previous, |tag| {
     for item in apple.iter().chain(&store) {
         write_tags_from_registry(tag, &TAG_REGISTRY, item);
     }
@@ -202,51 +204,176 @@ let report = edit_tags(path, |tag| {
     write_last_modified(tag, last_modified);
     set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
     // ...and any mp4ameta change of the app's own
-})?;
+});
+match result {
+    Ok(report) => { /* drop any pending record */ }
+    Err(SaveFailure::RetryLater { pending, .. }) => { /* store `pending` */ }
+    Err(failure @ SaveFailure::Final { .. }) => { /* show it as a warning */ }
+    Err(SaveFailure::Cancelled { .. }) => {}
+}
 ```
 
-Old names are handled inside the same save. `writer::tag_single_file` is the
-same thing with a `String` error. `tag_io::write_tags` also takes a whole list
-in one save. `codec_tags::apply_codec_metadata_tags`, `tag_io`'s other writers
-and `migrate_old_names_in_file` each make their own save, so do not chain them
-on one file.
+The closure may run more than once (each retry reads the file afresh). Old
+names are handled inside the same save.
 
-### How saving works
+## How saving works
 
-`edit_tags` notes the file's length, modification time and identity (inode, or
-the Windows file index), reads it, applies the changes to a temporary copy
-beside it, reads the copy back, checks it, flushes it, looks at the original
-once more and swaps the copy in with one rename.
+**Binding for every MeedyaSuite app** (MeedyaDL, MeedyaConverter,
+MeedyaManager and any later one): files are changed only through this library's
+save, described here. What belongs to the app is: the folders to search, the
+retry limits, and storing the records and the pending list.
 
-The checks on the copy: the tags are exactly what was meant; the audio and
-video data is unchanged; and every track's chunk offsets (`stco`, `co64`) still
-point at the same byte of the same media box. A save that would push a 32-bit
-offset past its limit is refused, and so is a fragmented file that records
-positions which would have to move. A file whose box structure is damaged, or
-that makes the tag library fail, gives an error and is left alone.
+### No file is ever edited in place
 
-A failure or crash before the rename leaves the original intact.
+An existing file's content is never written to, and no backup copy is made.
+`edit_tags_with` notes the file's length, modification time, identity (inode, or
+the Windows volume and file index) and number of names, then:
 
-- **Another program changed the file** while it was being saved: refused
-  (`SaveError::NotConfirmed`), and its change stays. A change in the instant
-  between the last look and the rename, or one that keeps the length, time and
-  identity, cannot be noticed. Apps still need their own per-file lock.
-- **Hard links:** a file with more than one is changed **in place**, so every
-  name keeps seeing it. Everything the original can answer is checked first
-  (media present, offsets pointing into it and able to move, one `moov`, no
-  fragment positions that would move); a refusal then is
-  `SaveError::NotConfirmed` with the file untouched. It is written once and read
-  back. This has **no crash protection**: a crash, a full disk or any failure
-  after writing began can leave it damaged, reported as `SaveError::InPlace`.
+1. copies it to a temporary file beside it (the same volume);
+2. changes the copy and reads it back;
+3. checks the copy against the original: the tags are exactly what was meant,
+   the audio and video data is unchanged, and every track's chunk offsets
+   (`stco`, `co64`) still point at the same byte of the same media box;
+4. flushes it, looks at the original once more and swaps the copy in with one
+   rename.
+
+Any failure removes the copy and leaves the original as it was. A save that
+would push a 32-bit offset past its limit is refused, and so is a fragmented
+file that records positions which would have to move, or a file whose box
+structure is damaged or makes the tag library fail.
+
+**Other formats** (`write_tags_with` on FLAC, MP3 and so on) are saved the same
+way, but step 3 checks only that the copy holds the fields that were written:
+their audio data is not compared. So a value `lofty` cannot store or cannot read
+back (a one-digit year in an MP3, a date given as a track total) fails the save.
+A field a format has no place for at all is still skipped without an error. Disc
+numbers in WavPack are stored by `lofty` under `Disk`, which it does not read
+back as a disc number.
+
+### A file with more than one name (hard links)
+
+The new file takes the old one's place under **every** name, or under none.
+
+1. The copy is made and checked as above.
+2. Every other name is found by file identity, searching only
+   `SaveSettings::link_folders` (the app's output folder and any folders the
+   user lists) and their subfolders. `skip_folders` (working and temporary
+   folders, which the app names) are not entered. Links to folders are not
+   followed, each folder is read once however it is reached (so differently
+   spelled paths do not count a name twice), the search stops at
+   `max_search_entries` and `max_search_depth`, and setting `cancel` stops it.
+3. Unless the number of names found equals the file's number of names, nothing
+   changes: `SaveError::NamesNotAllFound` gives both numbers, the names found
+   and why.
+4. A **record** (`LinkRecord`) is stored in the app's `LinkJournal`. Without a
+   store, nothing changes (`SaveError::NoRecordStore`).
+5. A temporary hard link to the new file is made beside every name. If any
+   cannot be made, those made are removed and nothing changes
+   (`SaveError::Links`).
+6. Each is renamed over its name, after checking again that the name still holds
+   the old file, that the old file has not changed and that it has gained no
+   name. The old content is freed after the last one.
+
+**If a rename or check fails part-way**, the names already replaced are put
+back: a temporary link to the old content, which a name not yet replaced still
+holds, is renamed over each. The save then reports the failure and every name is
+as before (including any change another program made to the old file). A name
+another program has since replaced with its own file is left to that file. A
+name is never removed: a rename replaces it in one step.
+
+If putting back also fails, or no name holds the old content any more, the
+result is `SaveError::Incomplete`, listing which names hold the new file and
+which the old. Every name still opens a whole file. The record stays.
+
+**Finishing later.** At start-up, before saving or cleaning anything, call
+`finish_interrupted_saves(&settings)`. For each record it replaces the remaining
+names with the new file (or, if that fails, puts the old one back, as above).
+It changes nothing and returns `SaveError::RecordMismatch` if any name is
+missing or holds a different or changed file, if the old file has gained or lost
+a name, or if the record is not one the library wrote; the record then stays
+until the app removes it. `Finished::NothingChanged` means no name had been
+replaced and the new copy is gone. Without a record nothing is done. While a
+record names a file, that file is not saved again
+(`SaveError::UnfinishedSave`), provided the app passes the same store. When a
+save is finished, drop its pending retry.
+
+**The app must** give one durable store (`save` must not return before the
+record is on disk; paths that are not valid Unicode cannot be stored by `serde`,
+and such a save is then refused), and hold its per-file lock by file identity,
+not by path: two names are one file.
+
+`edit_tags`, `write_tags`, `write_migrating`, `tag_single_file`,
+`tag_directory_recursive`, `apply_codec_metadata_tags`, `write_registry_tags`
+and the other writers without settings **refuse** a file with more than one name.
+Use `edit_tags_with` or `write_tags_with`. `migrate_old_names_in_file` has no
+settings either: use `edit_tags_with(path, &settings, None, |_| {})`.
+
+### Failures and retries
+
+`SaveError::class()` sorts every failure. `RetrySettings` holds the limits
+(`immediate`, default 2; `later_runs`, default 3).
+
+| Class | Examples | At once | Later runs |
+|---|---|---|---|
+| `Temporary` | file in use, sharing violation, drive or network dropped, file changed by another program | up to `immediate` more tries | remembered, up to `later_runs` |
+| `Permanent` | damaged, unsupported layout, read-only, no permission, links not possible on the drive, no record store | none | none: reported once |
+| `NoSpace` | not enough disk space | none | remembered, up to `later_runs` |
+| `NamesNotFound` | not every name found | none | remembered, up to `later_runs` |
+| `Unfinished` | a part-finished hard-link save | none | finish from the record; remembered, up to `later_runs` |
+| `Cancelled` | the app stopped it | none | an earlier pending record is unchanged |
+
+A system error not known to pass by itself counts as permanent. The limit counts
+runs after the first: with 3, a file is tried in the run where it failed and in
+up to three later runs.
+
+`edit_tags_with` and `write_tags_with` return `SaveFailure`:
+`RetryLater` carries a `PendingRetry` for the app to store (it replaces any
+earlier one for that file); `Final` is the last word, to be shown to the user as
+a warning, and ends any pending record. The pending record does not hold the
+change itself: in the later run the app supplies it again. In every failure but
+`Incomplete`, the file is as it was.
+
+### Left-over temporary files
+
+A killed process can leave temporary names:
+`.meedya-save-<16 hex>-<6>.tmp` (a copy), `.meedya-link-<16 hex>-<6>.tmp` (a
+further name), and a `.lock` file of the same name. Call
+`remove_leftover_save_files(&folders, older_than, journal)` (after finishing
+interrupted saves). It looks only in the folders named (not their subfolders) and
+removes a name only if all of these hold:
+
+- it is exactly one of the names above, and a regular file, not a link;
+- it is older than the threshold;
+- no save holds its lock (if the drive cannot lock, it is kept);
+- no unfinished save in the app's store needs it;
+- the file it belongs to is still in the folder (if not, the temporary may be
+  the only copy: it is kept and reported);
+- a further name (`link`) goes only while its content has another name, and only
+  if its file holds that same content; otherwise it is an unfinished save
+  without a record, kept and reported.
+
+An unfinished copy (`save`) of a file that is still there is removed, although
+nothing else holds those half-written or discarded bytes. No other name is ever
+touched.
+
+### Other limits
+
+- **Another program changing the file:** refused (`SaveError::Changed`), and its
+  change stays. A change in the instant between the last look and the rename, or
+  one that keeps the length, time and identity, cannot be noticed.
+- A drive that cannot report how many names a file has (seen only as a
+  possibility on Windows network drives) is treated as having one, so other
+  names would keep the old content. Not tested.
 - **Artwork:** a tag read without its pictures, or without any tags, is refused.
   Removing or replacing artwork on purpose works.
-- **Permission to write:** the file must be writable by this user, as for an
-  in-place save. A file the owner cannot write is refused even if the group can.
+- **Permission to write:** the file must be writable by this user. A file the
+  owner cannot write is refused even if the group can. The folder, and every
+  folder holding another name, must allow new files.
 - **Cost:** each save needs free space for a second copy and the time to write
   it and read the media twice (five saves of a 50 MB file took about 1.6 s on a
-  Mac's internal drive). macOS shares the unchanged blocks, so it needs less
-  there. Network drives will be much slower. Without enough space the save fails
-  with `SaveError::NotEnoughSpace` and the file is unchanged.
+  Mac's internal drive, measured before the hard-link change). macOS shares the
+  unchanged blocks, so it needs less there. Network drives will be much slower.
+  Without enough space the save fails and the file is unchanged.
 - **Kept:** permissions; owner and group where the system allows an ordinary
   user to set them; extended attributes on Linux and macOS (and on macOS the
   creation time; access lists follow the system's file clone, not tested). A
@@ -254,13 +381,13 @@ A failure or crash before the rename leaves the original intact.
 - **Not kept:** on Windows, the file's own access list, alternate data streams,
   attributes and creation time may be replaced by those of a new file (not
   tested). The modification time becomes now.
-- A killed process can leave a `.meedya-save-*.tmp` file behind; delete it.
 - Only tags are saved. Chapter changes made on the tag object are not.
 - `edit_tags` cannot remove **every** tag: a result with no tags and no
   pictures at all is refused, because a tag read without its tags looks the
   same. Leave at least one tag, or clear the file with another tool.
+- The library needs Rust 1.89 or later.
 
-#### Fragmented MP4
+### Fragmented MP4
 
 A fragmented file keeps its media in many pieces. Where the pieces record their
 positions relative to themselves (the CMAF style, `default-base-is-moof`) and
@@ -282,18 +409,18 @@ disc number.
 
 | The app saves with | Do this |
 |---|---|
-| `mp4ameta` (`Tag::write_to_path`) | Use `edit_tags`. If the app must read the tag itself, `write_migrating(&mut tag, path)`; a change another program makes between its read and that call is overwritten. |
-| This library's writers | Nothing: they apply the rule. |
-| Another writer | After saving, call `meedya_metadata::migrate_old_names_in_file(path)` for that file. |
-| Not Rust | Follow the tables above, using `tags.toml`. |
+| `mp4ameta`'s own `Tag::write_to_path` or any other writer that edits in place | Not allowed ([How saving works](#how-saving-works)). Move to `edit_tags_with`. |
+| This library's writers | Nothing more: they apply the rule. |
+| Not Rust | Follow the tables above using `tags.toml`, and the same saving rules. |
 
-The caller holds whatever per-file lock it uses. `plan_writes`, `plan_removals`
-and `plan_migration` are pure functions, for dry runs and tests.
+`plan_writes`, `plan_removals` and `plan_migration` are pure functions, for dry
+runs and tests.
 
 ## Known limits
 
-- `meedya-tags-extended::TagFile::save` still re-saves MP4 files through `lofty`
-  (issue #121), with none of the safety above. It can drop values of
+- `meedya-tags-extended::TagFile::save` still edits files in place through
+  `lofty` (issue #121), with none of the safety above. It must move to this
+  save before an app uses it on people's files. It can drop values of
   several-value tags such as `MeedyaMeta:AppleMusicFormerAlbumIds`, and nothing can
   restore them afterwards. Do not use it on files MeedyaSuite apps tagged.
 - Reading through `tag_io::read_tags` still uses `lofty`, which shows only part

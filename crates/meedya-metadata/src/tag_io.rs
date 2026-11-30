@@ -26,10 +26,11 @@ use mp4ameta::{Data, Fourcc, FreeformIdent};
 
 use crate::common_tags::CommonTag;
 use crate::error::MetadataError;
-use crate::migration::edit_tags;
+use crate::migration::{edit_once, edit_tags};
 use crate::names::ITUNES_NAMESPACE;
 use crate::platform::PlatformItem;
-use crate::safe_save::{save, StepError, Target};
+use crate::safe_save::{io_error, save, SaveError, StepError, Target};
+use crate::save_settings::{with_retries, PendingRetry, SaveFailure, SaveSettings};
 use crate::tag_registry::{TagRegistry, TagScope};
 use crate::writer::fill_standard_atom;
 
@@ -200,16 +201,60 @@ pub fn read_tags(path: &Path) -> Result<TagMap, MetadataError> {
 /// old tag names are handled by [`edit_tags`]. Every format is saved to
 /// a temporary copy that replaces the file only once it reads back.
 pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), MetadataError> {
+    write_tags_once(path, &SaveSettings::default(), tags)
+}
+
+/// [`write_tags`] with the app's folders, record store and retry limits, as
+/// [`crate::edit_tags_with`]. A file that is missing or cannot be read as
+/// media is a final failure.
+pub fn write_tags_with(
+    path: &Path,
+    tags: &[(CommonTag, String)],
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+) -> Result<(), SaveFailure> {
+    with_retries(path, settings, previous, || {
+        write_tags_once(path, settings, tags).map_err(|e| match e {
+            MetadataError::Save(error) => error,
+            MetadataError::IoError(e) => io_error(path, "read the file", e),
+            MetadataError::FileNotFound(_) => {
+                let missing = std::io::ErrorKind::NotFound.into();
+                io_error(path, "find the file", missing)
+            }
+            MetadataError::LoftyError(e) => match e.kind() {
+                lofty::error::ErrorKind::Io(io) => {
+                    let io = std::io::Error::new(io.kind(), io.to_string());
+                    io_error(path, "read the file", io)
+                }
+                _ => SaveError::Write {
+                    path: path.into(),
+                    reason: e.to_string(),
+                },
+            },
+            other => SaveError::Write {
+                path: path.into(),
+                reason: other.to_string(),
+            },
+        })
+    })
+}
+
+fn write_tags_once(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    tags: &[(CommonTag, String)],
+) -> Result<(), MetadataError> {
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
     }
 
     if is_mp4(path)? {
-        edit_tags(path, |tag| {
+        let change = |tag: &mut mp4ameta::Tag| {
             for (common_tag, value) in tags {
                 set_common_tag(tag, *common_tag, value);
             }
-        })?;
+        };
+        edit_once(path, settings, change)?;
         return Ok(());
     }
 
@@ -238,7 +283,7 @@ pub fn write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<(), Metad
     }
     let intended = intended_items(tag, &before, &named);
 
-    save_lofty_safely(&target, &tagged_file, tag_type, &intended)
+    save_lofty_safely(&target, settings, &tagged_file, tag_type, &intended)
 }
 
 /// Write ReplayGain analysis results to a media file.
@@ -373,7 +418,8 @@ pub fn write_registry_tags(
     }
     let intended = intended_items(tag, &before, &named);
 
-    save_lofty_safely(&target, &tagged_file, tag_type, &intended)?;
+    let settings = SaveSettings::default();
+    save_lofty_safely(&target, &settings, &tagged_file, tag_type, &intended)?;
     Ok(count)
 }
 
@@ -400,12 +446,14 @@ fn intended_items(changed: &Tag, before: &[TagItem], named: &Tag) -> Vec<TagItem
 /// Save a non-MP4 file and check that what was meant to be written is there.
 fn save_lofty_safely(
     target: &Target,
+    settings: &SaveSettings<'_>,
     file: &lofty::file::TaggedFile,
     tag_type: TagType,
     intended: &[TagItem],
 ) -> Result<(), MetadataError> {
     save(
         target,
+        settings,
         |output| {
             file.save_to_path(output, WriteOptions::default())
                 .map_err(|e| StepError::Other(e.to_string()))

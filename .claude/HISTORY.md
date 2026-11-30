@@ -244,3 +244,14 @@ Branch `feat/115-master-tag-list`.
 - After the second review: a save is refused if another program changed the file; chunk offsets are checked (`media_check`); hard-linked files are saved in place (D-008); `edit_tags` is the one-save writer hook (D-009); non-MP4 saves confirm the written fields.
 - After the third review: in-place saves check the original first and write once; the box walk follows only the real nesting; `mp4ameta` panics on damaged files become errors; fragmented files with absolute positions are refused (#124).
 
+
+---
+
+## 2026-11-30 — platform names, and never editing in place (#115)
+
+Maintainer's decisions, recorded as D-010 to D-018.
+
+- Tag group names are written in full. Our group stays `MeedyaMeta`; a platform's value begins with the platform's name, from `[platforms]` in `tags.toml`, enforced by tests. `Apple<Field>` became `AppleMusic<Field>`.
+- iTunes Store lookup tags (`[itunes.*]`); writers take a `PlatformItem`; standard atoms are filled when absent. No other platform's own tag names were found.
+- In-place saving of hard-linked files was removed: every name is replaced through temporary links, with a record in the app's store, retries, and clean-up of leftovers. #121 (`meedya-tags-extended`) must move to the same path.
+- Not independently reviewed.

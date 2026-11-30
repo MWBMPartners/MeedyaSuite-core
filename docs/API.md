@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 201 | Stable (two co-existing surfaces) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 249 | Stable (two co-existing surfaces) |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 712 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
+**Total: 760 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -327,14 +327,19 @@ Tag schemas, metadata read/write, and a config-driven TOML tag registry. Two par
 ```rust
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
+pub use hard_links::{finish_interrupted_save, finish_interrupted_saves, Finished,
+                     LinkJournal, LinkRecord};
+pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
-pub use migration::{edit_tags, migrate_old_names_in_file, plan_migration, plan_removals,
+pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
                     plan_writes, write_migrating, KeptReason, MigrationReport,
                     MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
 pub use safe_save::SaveError;
+pub use save_settings::{after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure,
+                        SaveSettings};
 pub use tag_io::{read_tags, set_common_tag, write_acoustid_tags, write_registry_tags,
-                 write_replaygain_tags, write_tags, TagMap};
+                 write_replaygain_tags, write_tags, write_tags_with, TagMap};
 pub use tag_registry::{AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias,
                        TagDefinition, TagRegistry, TagScope, TagValueType};
 ```
@@ -351,7 +356,7 @@ old name in it to its new name (`write_migrating`, or
 - **`names`** — constants for the namespaces and tag names. Use them.
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
-- **Safe saving** — a temporary copy beside the file is changed, checked (tags, media data, chunk offsets, no change by another program) and swapped in. A file with more than one hard link is checked against the original, then saved in place, without crash protection. `SaveError` says what happened; only `SaveError::InPlace` can mean the file changed. `tag_io` writes MP4 with `mp4ameta` and saves every format this way.
+- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy takes the file's place, under every one of its names or none. `edit_tags_with` / `write_tags_with` take `SaveSettings` (folders to find hard links in, folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`) and return `SaveFailure` (`RetryLater` with a `PendingRetry`, `Final`, `Cancelled`); `finish_interrupted_saves` and `remove_leftover_save_files` are for start-up. The forms without settings refuse a file with more than one name. See [`tags.md`](tags.md#how-saving-works).
 
 #### Surface 1: `lofty`-backed (multi-format)
 
