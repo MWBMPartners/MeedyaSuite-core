@@ -35,6 +35,7 @@ use crate::save_settings::{classify_io, FailureClass, SaveSettings};
 /// [`SaveError::RecordMismatch`], every name of the file is as this library
 /// found it.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SaveError {
     #[error(
         "not enough disk space to save {path} safely (a full temporary copy is \

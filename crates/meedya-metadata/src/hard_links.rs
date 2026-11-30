@@ -104,6 +104,7 @@ impl LinkRecord {
 
 /// What finishing an interrupted save found and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Finished {
     /// The remaining names were replaced.
     Completed,

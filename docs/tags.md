@@ -210,6 +210,7 @@ match result {
     Err(SaveFailure::RetryLater { pending, .. }) => { /* store `pending` */ }
     Err(failure @ SaveFailure::Final { .. }) => { /* show it as a warning */ }
     Err(SaveFailure::Cancelled { .. }) => {}
+    Err(other) => { /* a kind added later: show it as a warning */ }
 }
 ```
 
@@ -307,6 +308,24 @@ not by path: two names are one file.
 and the other writers without settings **refuse** a file with more than one name.
 Use `edit_tags_with` or `write_tags_with`. `migrate_old_names_in_file` has no
 settings either: use `edit_tags_with(path, &settings, None, |_| {})`.
+
+### Writing code that lasts
+
+Build the settings from the default, naming only what the app sets:
+
+```rust
+let settings = SaveSettings {
+    link_folders: vec![output_folder],
+    journal: Some(&journal),
+    ..Default::default()
+};
+```
+
+Do the same with `RetrySettings`. `SaveError`, `FailureClass`, `SaveFailure`,
+`LeftoverKept` and `Finished` are `#[non_exhaustive]`: later releases may add
+cases (for example when publishing new files is added), so every `match` on them
+needs a `_` arm. Treat an unknown failure as a warning to show, never as
+success.
 
 ### Failures and retries
 

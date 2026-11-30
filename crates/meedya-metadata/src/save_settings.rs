@@ -14,6 +14,9 @@ use crate::safe_save::SaveError;
 
 /// The app's part in saving. The default has no folders and no record store, so
 /// a file with more than one name is not changed.
+///
+/// Build it from the default, so that a setting added later does not break the
+/// app: `SaveSettings { link_folders, ..Default::default() }`.
 #[derive(Clone)]
 pub struct SaveSettings<'a> {
     /// Where the other names of a hard-linked file may be: the app's output
@@ -72,6 +75,7 @@ impl Default for RetrySettings {
 
 /// What kind of failure a [`SaveError`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FailureClass {
     /// In use, a sharing violation, a drive or network that dropped, or
     /// another program changing the file. Tried again at once, then later.
@@ -146,6 +150,7 @@ pub struct PendingRetry {
 /// A save that did not happen. Except where the error says otherwise
 /// ([`SaveError::Incomplete`]), the file is as it was.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SaveFailure {
     /// Store `pending` and try again in a later run. If there was an earlier
     /// record for this file, this one replaces it.

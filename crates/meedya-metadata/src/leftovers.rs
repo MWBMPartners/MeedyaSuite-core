@@ -245,6 +245,7 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
 
 /// Why one of our temporary names was left in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LeftoverKept {
     /// Younger than the threshold.
     TooNew,
