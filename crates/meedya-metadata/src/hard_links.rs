@@ -312,6 +312,13 @@ fn recorded_save(
     let path = target.given();
     let old = target.stamp();
     let (new, _) = stamp(copy.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
+    // A record tells the old file from the new one by identity.
+    if old.identity == (0, 0) || new.identity == (0, 0) || old.identity == new.identity {
+        return Err(target.refusal(
+            "its drive cannot swap a file in one step and cannot tell files apart, \
+             so a save in two steps could not be repaired after a crash",
+        ));
+    }
     let Some(journal) = settings.journal else {
         return Err(SaveError::NoRecordStore {
             path: path.into(),

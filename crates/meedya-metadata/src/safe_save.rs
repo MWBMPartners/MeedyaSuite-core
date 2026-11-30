@@ -264,7 +264,11 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
     let stamp = Stamp {
         len: m.len(),
         modified: m.modified().ok(),
-        identity: (m.dev(), m.ino()),
+        identity: match fault::links_unknown() {
+            // As where a drive can give neither (see the Windows form).
+            true => (0, 0),
+            false => (m.dev(), m.ino()),
+        },
     };
     // 0 (some network and virtual drives) means the drive cannot say.
     let links = if fault::links_unknown() { 0 } else { m.nlink() };

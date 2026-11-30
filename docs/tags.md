@@ -312,8 +312,12 @@ covers every name of the file and every process:
 
 A second save waits up to `lock_wait`, then reads the file the first one left,
 so neither change is lost. Programs that do not use this library take no lock:
-the checks before each rename are what notice them. Locks across two computers
-sharing a network drive depend on the drive and are not tested. Do not call a
+the checks before each rename are what notice them.
+
+**Network drives are not tested.** Locks across two computers depend on the
+drive. On Linux NFS in particular, the system may drop such a lock early, as soon
+as the same program closes another handle on the file (which a save does); the
+checks before each rename are then the only protection. Do not call a
 save from inside the closure of another save of the same file.
 
 **Apps that may save the same files must share one record store**, so that each
@@ -388,7 +392,9 @@ settings either: use `edit_tags_with(path, &settings, None, |_| {})`.
 **A drive that cannot say how many names a file has** (seen as a possibility on
 network and virtual drives): the file is saved as one with a single name, and
 `SaveWarning::LinkCountUnknown` is reported once per drive. If it did have other
-names, they keep the old content.
+names, they keep the old content. Where such a drive also gives files no
+identity and cannot swap in one step, the save is refused: two steps could not
+be repaired safely.
 
 **A drive that cannot swap a file in one step** (a rename over an existing file
 fails as unsupported): the one-step swap is always tried first. Otherwise, and

@@ -225,7 +225,10 @@ pub(crate) fn stored_name(path: &Path) -> io::Result<OsString> {
         }
         others.push(name);
     }
-    // Spelled differently here: find it by identity.
+    // Spelled differently here: find it by identity, if the drive gives one.
+    if wanted.identity == (0, 0) {
+        return Ok(given.to_owned());
+    }
     let same = others.into_iter().find(|name| {
         !is_ours(name)
             && stamp(&folder_of(path).join(name)).is_ok_and(|(s, _)| s.identity == wanted.identity)

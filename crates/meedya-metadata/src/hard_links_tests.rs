@@ -1324,3 +1324,37 @@ fn a_name_another_program_deletes_part_way_is_left_deleted() {
     assert!(w.temporaries().is_empty());
     assert!(w.journal.0.borrow().is_empty());
 }
+
+/// A drive that can neither count names nor tell files apart.
+#[test]
+fn a_drive_that_cannot_tell_files_apart_never_claims_a_save_it_did_not_make() {
+    let w = World::with(&["out/track.m4a"]);
+    std::fs::write(w.root.join("out/other.m4a"), SILENCE).unwrap();
+    let settings = w.settings();
+    fault::hide_link_counts(true);
+    // One step works: saved.
+    edit_tags_with(&w.names[0], &settings, None, change).unwrap();
+    assert_eq!(w.states(), [true]);
+    // A path spelled differently never picks some other file.
+    let shouted = w.root.join("out/TRACK.M4A");
+    if shouted.exists() {
+        edit_tags_with(&shouted, &settings, None, |t| t.set_title("again")).unwrap();
+        let other = Tag::read_from_path(w.root.join("out/other.m4a")).unwrap();
+        assert_eq!(other.title(), None);
+    }
+    // No one-step swap either: two steps cannot be recorded safely.
+    let before = std::fs::read(&w.names[0]).unwrap();
+    let result = fault::with(no_one_step, || {
+        edit_tags_with(&w.names[0], &settings, None, |t| t.set_title("two steps"))
+    })
+    .unwrap();
+    fault::hide_link_counts(false);
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error.error(), Some(SaveError::NotConfirmed { .. })),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&w.names[0]).unwrap(), before);
+    assert!(w.temporaries().is_empty());
+    assert!(w.journal.0.borrow().is_empty());
+}

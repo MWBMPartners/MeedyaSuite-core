@@ -79,7 +79,8 @@ fn open_to_lock(path: &Path, identity: (u64, u64), _: Key) -> io::Result<Option<
         Err(e) => return Err(e),
     };
     let m = file.metadata()?;
-    Ok(((m.dev(), m.ino()) == identity).then_some(file))
+    // (0, 0): the drive does not tell files apart.
+    Ok((identity == (0, 0) || (m.dev(), m.ino()) == identity).then_some(file))
 }
 
 #[cfg(not(unix))]
