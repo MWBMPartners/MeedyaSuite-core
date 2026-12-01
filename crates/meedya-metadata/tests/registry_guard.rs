@@ -219,10 +219,26 @@ fn every_name_constant_is_listed() {
     assert!(missing.is_empty(), "not in tags.toml: {missing:?}");
 }
 
+/// Every file under `src`, in folders too.
+fn source_files() -> Vec<std::path::PathBuf> {
+    let mut folders = vec![manifest("src")];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 #[test]
 fn no_source_file_types_a_tag_name_by_hand() {
-    for entry in std::fs::read_dir(manifest("src")).unwrap() {
-        let path = entry.unwrap().path();
+    for path in source_files() {
         let source = std::fs::read_to_string(&path).unwrap();
         // Code before the unit tests only.
         let code = source.split("#[cfg(test)]").next().unwrap();
@@ -697,8 +713,7 @@ fn docs_tables_match_the_list() {
 /// Apps must keep working when a later release adds a case.
 #[test]
 fn every_public_enum_leaves_room_for_new_cases() {
-    for entry in std::fs::read_dir(manifest("src")).unwrap() {
-        let path = entry.unwrap().path();
+    for path in source_files() {
         let source = std::fs::read_to_string(&path).unwrap();
         let mut marked = false;
         for line in source.lines() {
