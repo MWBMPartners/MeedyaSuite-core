@@ -313,3 +313,7 @@ After review of `8196106`:
 - Details are reported as not kept only where the old file had them, except the Windows access list and the creation date.
 - Decision D-034. Not independently reviewed since these changes.
 - Tests only: the kill tests give each test its own file names. Their child processes can produce the same random temporary names, and the names in use are kept by name alone, so one test's temporary looked in use to another. This made a Linux run fail often once abandoned copies stopped blocking.
+
+After review of `2993ba8` (wording only):
+
+- The advice to check a file again and take new facts after `ChangedSinceChecked` was unsafe (it could replace a file somebody else had changed) and is removed: an app leaves such a file as it is. `docs/tags.md` and the comments in `replace.rs` say so. No behaviour changes. Not independently reviewed.

@@ -39,8 +39,9 @@ const CHUNK: usize = 1024 * 1024;
 /// The change time moves with any change to the file, and a program cannot set
 /// it back: an edit that restores the length and the modification time is
 /// seen. So is a rename, a new tag, a changed permission or attribute, or a
-/// further name, including one the app itself makes: take the facts after the
-/// app's own last change.
+/// further name, including one the app itself makes: take the facts only after
+/// the app's own last change (its renames, retagging and hard links all count),
+/// and never in answer to [`SaveError::ChangedSinceChecked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub len: u64,
@@ -85,11 +86,23 @@ pub fn file_facts(path: &Path) -> io::Result<FileFacts> {
 ///
 /// A failed try that had already renamed the file or one of its names, and put
 /// it back, has moved its change time: the next try, an immediate one too,
-/// reports `ChangedSinceChecked`. Check the file again and take new facts.
+/// reports `ChangedSinceChecked`.
 ///
-/// If a run was stopped after the swap, the file no longer matches `expected`
-/// and this reports it as changed: a caller resuming a repair should first
-/// compare the file with the new copy.
+/// **After `ChangedSinceChecked`, do not take new facts.** Treat the file as
+/// changed and leave it as it is. The caller cannot tell a change made by this
+/// function's own undone try from one made by another program or person, and
+/// checking the file again does not help, since a damaged file fails its check
+/// either way: repairing it with new facts could lose somebody's edit.
+///
+/// `ChangedSinceChecked` covers both "the file changed" and "the drive cannot
+/// show whether it changed". For the second, [`file_facts`] gives `changed` as
+/// `None` (or neither a modification time nor an identity), so the caller can
+/// word its message to suit.
+///
+/// The only exception: if a run was stopped after the swap, the file no longer
+/// matches `expected` and this reports it as changed. A caller resuming a
+/// repair should first compare the file with the new copy; if they match byte
+/// for byte, the repair is already done.
 pub fn replace_with_checked(
     path: &Path,
     new_file: &Path,

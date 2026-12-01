@@ -536,13 +536,27 @@ Core does not check media here: the app vouches for `new_file`.
 
 **What counts as a change.** The change time moves with any change to a file and
 a program cannot set it back. So an edit that restores the length and the
-modification time is seen, and so is the app's own rename, new tag, permission or
-attribute change, or new hard link after the facts were taken: take the facts
-after the app's last change. A failed try that renamed the file or one of its
-names and put it back has moved it too, and the next try (an immediate retry as
-well) says `ChangedSinceChecked`: check the file again and take new facts. A
+modification time is seen, and so is the app's own rename, retagging, permission
+or attribute change, or new hard link made after the facts were taken. A failed
+try that renamed the file or one of its names and put it back has moved it too,
+and the next try (an immediate retry as well) says `ChangedSinceChecked`. A
 drive whose change time does not move with every edit (some network and removable
 drives may be such; not tested) leaves only the other facts.
+
+**After `ChangedSinceChecked`, the app must not take new facts.** It treats the
+file as changed and leaves it as it is. It cannot tell a change made by core's
+own undone try from one made by another program or person (with immediate retries
+it sees only the final `ChangedSinceChecked`), and checking the file again does
+not help, since a damaged file fails its check either way: repairing it with new
+facts could lose somebody's edit. The only exception is a resumed repair whose
+file already matches the new copy byte for byte (below). An app takes facts only
+after its **own** last change to the file (its renames, retagging and hard links
+all count as changes), never in answer to `ChangedSinceChecked`.
+
+`ChangedSinceChecked` covers both "the file changed" and "this drive cannot show
+whether it changed". The app can tell the second because
+`file_facts(path)?.changed` is `None` (or, rarely, there is neither a
+modification time nor an identity), and word its message to suit.
 
 After a crash, finish recorded saves and clean up as for any save. Some things
 are worth knowing:
@@ -555,7 +569,7 @@ are worth knowing:
   them against a whole file.
 - A process stopped just after the swap leaves a file that no longer matches
   `expected`. A caller resuming a repair should first compare the file with its
-  new copy.
+  new copy; if they match byte for byte, the repair is already done.
 
 ### Writing code that lasts
 

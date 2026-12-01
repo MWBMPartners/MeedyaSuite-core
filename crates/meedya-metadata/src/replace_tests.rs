@@ -762,8 +762,9 @@ fn recovered(w: &World, context: &str) {
     }
     match w.replace() {
         Ok(()) => {}
-        // Finishing put names back, which moved the change time: the app
-        // checks the file again and takes new facts.
+        // Finishing put names back, which moved the change time. An app must
+        // leave such a file as it is. The test takes new facts only because it
+        // knows nothing else touched the file, to show it can still be saved.
         Err(SaveError::ChangedSinceChecked { .. }) => {
             let facts = file_facts(&w.names[0]).unwrap();
             assert_ne!(facts, w.facts, "{context}");
