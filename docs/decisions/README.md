@@ -44,3 +44,4 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-029 | 2026-11-30 | [The rating atom and track totals wait for real files](029-rating-and-track-totals-later.md) | Current |
 | D-030 | 2026-11-30 | [Saving without settings refuses drives that need two steps](030-no-settings-refuse-two-step.md) | Current |
 | D-031 | 2026-11-30 | [Further points are settled from three principles](031-settled-from-principles.md) | Current |
+| D-032 | 2026-11-30 | [New files are checked by one shared checker that runs FFmpeg](032-new-file-checks.md) | Current |

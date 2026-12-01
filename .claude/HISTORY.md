@@ -274,3 +274,15 @@ Maintainer's decisions, recorded as D-010 to D-018.
 - Decisions D-026 to D-030: drives without locks, names agreed, details not kept are reported, rating and track totals later, forms without settings refuse two-step drives.
 - `lofty` 0.22.4 and 0.21.1 damage FLAC files without padding or seek table; 0.25.5 did not in a test.
 - Not independently reviewed.
+
+---
+
+## 2026-11-30 — checking new files (#125)
+
+Built from the release-one plan, on `feat/125-new-file-checks` from the head of PR #123 (`dfb6fb6`). Decision D-032; rules in [docs/checking.md](../docs/checking.md). Workspace version 0.3.0.
+
+- `meedya-metadata::check`, and `FfmpegChecker` behind the new `ffmpeg` feature (`meedya-core/check-ffmpeg`). CI installs FFmpeg.
+- Found by testing, and handled: FFmpeg 6.1 ends with success on many damaged files, so error messages decide; its estimate of some MP3 and AAC lengths is far too long, so an estimated length never fails a file; the last position reported for a picture is several pictures short, so only sound is held to the length.
+- Not detected: an Ogg file cut short.
+- Tested on files made by FFmpeg only; no real downloads, no run on Windows.
+- Not independently reviewed.
