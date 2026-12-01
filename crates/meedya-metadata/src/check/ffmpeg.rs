@@ -573,23 +573,23 @@ impl FfmpegChecker {
             if short.is_some() && read > 1 {
                 short = None;
                 let quick = sound == Some(Depth::Quick);
-                let mut unknown = false;
+                // The furthest any read got, and whether a track states no
+                // length of its own (usual in Matroska and WebM).
+                let mut furthest = played;
+                let mut unstated = false;
                 for track in &list.sound {
-                    let Some(own) = track
-                        .length_ms
-                        .map(|l| list.length_ms.map_or(l, |file| l.min(file)))
-                    else {
-                        unknown = true;
-                        continue;
-                    };
                     let mut maps = vec!["-map".to_string(), format!("0:{}", track.index)];
                     if quick {
                         maps.extend(["-c:a".to_string(), "copy".to_string()]);
                     }
                     let alone = self.read_again(request, input, list, &[], &maps, part)?;
                     let opus = list.sound.iter().filter(|t| t.codec == "opus").count();
-                    // The Opus line was dealt with above, on the first pass.
-                    if !(opus > 0 && alone.errors.only_opus_header_lines(opus)) {
+                    // The Opus line was dealt with above, on the first pass. As
+                    // there, nothing is passed over for a program that crashed.
+                    let only_opus = opus > 0
+                        && alone.exit != Exit::Crashed
+                        && alone.errors.only_opus_header_lines(opus);
+                    if !only_opus {
                         match output::judge(alone.exit, &alone.errors) {
                             Verdict::Clean => {}
                             Verdict::CouldNot(why) => {
@@ -611,6 +611,14 @@ impl FfmpegChecker {
                             }),
                         ));
                     };
+                    furthest = furthest.max(alone_played);
+                    let Some(own) = track
+                        .length_ms
+                        .map(|l| list.length_ms.map_or(l, |file| l.min(file)))
+                    else {
+                        unstated = true;
+                        continue;
+                    };
                     if output::falls_short(
                         own,
                         alone_played,
@@ -621,12 +629,19 @@ impl FfmpegChecker {
                         break;
                     }
                 }
-                if short.is_none() && unknown {
-                    report.notes.push(
-                        "the length was not compared: the file does not say how long each \
-                         sound track is"
-                            .into(),
-                    );
+                // With a sound length unstated, `end` is the file's length and
+                // no track was left out (`expected_end`): some read must have
+                // come near it.
+                if short.is_none()
+                    && unstated
+                    && output::falls_short(
+                        end,
+                        furthest,
+                        self.limits.shortfall_ms,
+                        self.limits.shortfall_share,
+                    )
+                {
+                    short = Some((furthest, end));
                 }
             }
             if let Some((played, end)) = short {

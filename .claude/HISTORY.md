@@ -329,3 +329,14 @@ The first run of the automatic checks for this branch used Ubuntu 26.04 with FFm
 - Lost detection and limits: `docs/checking.md`, "What a check cannot see".
 - Tested on files made by FFmpeg only: whole workspace on FFmpeg 9 (macOS, 905 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04, 904 pass, 1 ignored); `ffmpeg_check` on 6.1.1 and 7.1.5 (36 pass each). Not run: FFmpeg 8.1, Windows, real downloads.
 - Design by a Claude Opus agent. The change has not been independently reviewed.
+
+---
+
+## 2026-12-01 — damaged Matroska and WebM files passed (#125, PR #135)
+
+An independent review of `3fceb63` found that really damaged Matroska and WebM files passed on every FFmpeg version: reading each sound track alone skipped tracks that state no length, which is usual there, so nothing was compared.
+
+- Now the furthest position of all the reads is compared with the file's stated length when a sound track states none. A crashed per-track read is no longer excused by the Opus line.
+- Known limit (documented): on FFmpeg 7 and 8 a healthy Matroska or WebM file whose picture is over 1 s (or 1 %) longer than every sound track is still called short.
+- Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 908 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5 (39 pass each). The review's four proof files fail on all four. Not run: FFmpeg 8.1, Windows, real downloads.
+- This fix has not been independently reviewed.

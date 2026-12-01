@@ -1193,18 +1193,24 @@ mod stand_ins {
                 reason: "the sound stops at 0:06 of 0:10".into()
             }
         );
-        // A track that states no length is not compared.
+        // A track that states no length: some read must come near the file's
+        // length.
         let bare = AAC_10.replace(r#","duration":"10.0""#, "");
-        let (report, _) = video_with(
-            &bare,
-            &main.replace("$ALONE", "6000000"),
-            CheckDepths::STANDARD,
-        );
+        let run =
+            |alone: &str| video_with(&bare, &main.replace("$ALONE", alone), CheckDepths::STANDARD);
+        for (alone, reached) in [("6000000", "0:10"), ("14000000", "0:14")] {
+            let (report, calls) = run(alone);
+            assert_eq!(
+                report.outcome,
+                Outcome::Failed {
+                    part: Part::Sound,
+                    reason: format!("the sound stops at {reached} of 0:20")
+                }
+            );
+            assert!(calls.contains("-map 0:0 -sn"), "{calls}");
+        }
+        let (report, _) = run("20000000");
         assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
-        assert!(
-            report.notes.iter().any(|n| n.contains("each sound track")),
-            "{report:?}"
-        );
         // The second pass must finish to count.
         let (report, _) = video_with(
             AAC_10,
@@ -1263,6 +1269,26 @@ mod stand_ins {
             matches!(why(&report), CannotRun::ToolFailed { .. }),
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn a_track_read_alone_that_crashes_is_not_passed_over() {
+        let line = "echo '[opus @ 0x1] Error parsing Opus packet header.' >&2";
+        let end = "echo out_time_us=20000000; echo progress=end";
+        let run = |after: &str| {
+            video_with(
+                OPUS,
+                &format!(
+                    "case \"$*\" in *\"-map 0:a -map 0:1\"*) echo out_time_us=10000000; \
+                     echo progress=end;; *) {line}; {end}; {after};; esac"
+                ),
+                CheckDepths::STANDARD,
+            )
+        };
+        let (report, _) = run("true");
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        let (report, _) = run("kill -SEGV $$");
+        assert_eq!(failed_part(&report), Part::Sound);
     }
 
     fn running(pid: &str) -> bool {
@@ -1485,4 +1511,116 @@ fn sound_tracks_of_different_lengths_are_not_a_fault() {
     ]);
     let report = check(&folder.path("two.m4a"));
     assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+}
+
+/// A copy of `from`, a Matroska or WebM file, that states a length of 20 s.
+fn states_20_seconds(folder: &Folder, from: &Path) -> PathBuf {
+    let mut bytes = std::fs::read(from).unwrap();
+    // The segment's Duration: its id, a size of 8, and a number of
+    // milliseconds.
+    let at = bytes
+        .windows(3)
+        .position(|w| w == [0x44, 0x89, 0x88])
+        .unwrap()
+        + 3;
+    bytes[at..at + 8].copy_from_slice(&20_000f64.to_be_bytes());
+    folder.beside(from, "long", &bytes)
+}
+
+#[test]
+fn matroska_sound_that_ends_well_before_the_stated_length_fails() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    let picture = "testsrc=duration=10:size=64x64";
+    let low = "sine=duration=10";
+    let high = "sine=frequency=880:duration=10";
+    let cases: [(&str, [&str; 2], &[&str]); 3] = [
+        (
+            "va.mkv",
+            [picture, low],
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"],
+        ),
+        (
+            "vo.webm",
+            [picture, low],
+            &["-c:v", "libvpx", "-c:a", "libopus"],
+        ),
+        ("aa.mkv", [low, high], &["-c:a", "aac"]),
+    ];
+    for (name, [first, second], codecs) in cases {
+        let mut args = vec![
+            "-f", "lavfi", "-i", first, "-f", "lavfi", "-i", second, "-map", "0", "-map", "1",
+        ];
+        args.extend(codecs);
+        args.push(name);
+        folder.ffmpeg(&args);
+        let good = folder.path(name);
+        let report = check(&good);
+        assert_eq!(report.outcome, Outcome::Passed, "{name}: {report:?}");
+        let long = states_20_seconds(&folder, &good);
+        for depth in [Depth::Full, Depth::Quick] {
+            let depths = CheckDepths {
+                audio: depth,
+                sound_in_video: depth,
+                ..CheckDepths::STANDARD
+            };
+            let report = check_as(&checker(), &long, Expect::default(), depths);
+            assert_eq!(report.length_ms, Some(20_000), "{name}");
+            match &report.outcome {
+                Outcome::Failed {
+                    part: Part::Sound,
+                    reason,
+                } => assert!(reason.starts_with("the sound stops at 0:10"), "{reason}"),
+                other => panic!("{name} {depth:?} should fail, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn matroska_sound_tracks_of_different_lengths_are_not_a_fault() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    let picture = "testsrc=duration=20:size=64x64";
+    let long = "sine=duration=20";
+    let short = "sine=frequency=880:duration=10";
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("two.mka", &[long, short], &["-c:a", "aac"]),
+        ("two.webm", &[short, long], &["-c:a", "libopus"]),
+        (
+            "video.mkv",
+            &[picture, long, short],
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"],
+        ),
+        (
+            "video.webm",
+            &[picture, short, long],
+            &["-c:v", "libvpx", "-c:a", "libopus"],
+        ),
+    ];
+    for (name, inputs, codecs) in cases {
+        let maps: Vec<String> = (0..inputs.len()).map(|i| i.to_string()).collect();
+        let mut args = Vec::new();
+        for input in inputs {
+            args.extend(["-f", "lavfi", "-i", input]);
+        }
+        for map in &maps {
+            args.extend(["-map", map]);
+        }
+        args.extend(codecs);
+        args.push(name);
+        folder.ffmpeg(&args);
+        for depth in [Depth::Full, Depth::Quick] {
+            let depths = CheckDepths {
+                audio: depth,
+                sound_in_video: depth,
+                ..CheckDepths::STANDARD
+            };
+            let report = check_as(&checker(), &folder.path(name), Expect::default(), depths);
+            assert!(
+                matches!(report.outcome, Outcome::Passed | Outcome::BelowStandard),
+                "{name} {depth:?}: {report:?}"
+            );
+        }
+    }
 }

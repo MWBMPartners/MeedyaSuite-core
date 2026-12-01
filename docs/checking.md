@@ -202,18 +202,24 @@ length it should reach: more than `max(1000 ms, 1 %)` short is `failed`, sound:
 "the sound stops at 2:31 of 4:05".
 
 - The length to reach is the longest of the lengths of the tracks that were
-  read, so a video whose sound ends early is not at fault. Where a track states
-  no length (as in Matroska), the file's length is used if no track was left
-  out; otherwise nothing is compared and a note says so.
+  read, so a video whose sound ends early is not at fault (but see the limit
+  for Matroska and WebM below). Where a track states no length (as in
+  Matroska), the file's length is used if no track was left out; otherwise
+  nothing is compared and a note says so.
 - When more than one track was read, a final position that falls short does not
   fail the file by itself: FFmpeg 6.1 and 9 report where the longest track
   ended, 7 and 8 where the shortest did. Each sound track is then read again on
   its own (decoded for `full`, copied for `quick`) and compared with its own
   stated length, never beyond the file's. In these passes the Opus line above is
-  passed over, and other messages are judged as above. A pass that does not
-  report its position and that it finished is "could not check". Only a track
-  that falls short on its own goes on to the check below. A track that states no
-  length is not compared, and a note says so.
+  passed over (unless the program crashed), and other messages are judged as
+  above. A pass that does not report its position and that it finished is "could
+  not check". A track that falls short on its own goes on to the check below.
+  Where a sound track states no length (usual in Matroska and WebM), the
+  furthest position of all these passes, the first one included, is compared
+  with the file's stated length, and a short one goes on to the check below too.
+- Each extra read (the second Opus decode, and each track read on its own) has
+  its own time limit, so a check with extra reads may take several times the
+  limit of one.
 - Where FFmpeg only **estimates** the length from the bit rate (some MP3 files
   and raw AAC), the estimate can be far too long. Before failing a file, the
   stream list is asked for once more with `-v warning`; if FFmpeg says it is
@@ -253,8 +259,11 @@ The 60 s limit on the stream list and on `ffmpeg -version` is fixed.
   longer picture when both are read together, unless FFmpeg reports an error.
   In the same way, one of several sound tracks stopping early is hidden by a
   longer one.
-- In a file with several tracks whose sound states no length, a sound track that
-  ends early without an error may not be noticed (on FFmpeg 7 and 8).
+- Where sound tracks state no length, one of several sound tracks stopping early
+  without an error is hidden by a longer one.
+- **A healthy file can still be called short:** on FFmpeg 7 and 8, a Matroska or
+  WebM file whose picture is genuinely more than 1 s (or 1 %, if more) longer
+  than every sound track fails with "the sound stops at …".
 - A quick check of a picture does not show that it plays.
 - Messages differ between FFmpeg versions and builds. A healthy file for which
   some build prints an error is reported as failed. Tested with FFmpeg 9.0.2
