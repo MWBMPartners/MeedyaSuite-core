@@ -534,11 +534,14 @@ kept**, so it may be used only for a file that is not a good copy.
 
 Core does not check media here: the app vouches for `new_file`.
 
-**What counts as a change.** The change time moves with any change to a file and
-a program cannot set it back. So an edit that restores the length and the
-modification time is seen, and so is the app's own rename, retagging, permission
-or attribute change, or new hard link made after the facts were taken. A failed
-try that renamed the file or one of its names and put it back has moved it too,
+**What counts as a change.** The change time moves with any change to a file,
+and on Unix a program cannot set it back. On Windows it can, with a low-level
+call made for that (`SetFileInformationByHandle`): an edit of the same length by
+a program that then puts every time back is not seen there. Also on Windows,
+setting a permission or attribute to what it already is changes nothing and is
+not counted. Otherwise an edit that restores the length and the modification
+time is seen, and so is the app's own rename, retagging, permission or attribute
+change, or new hard link made after the facts were taken. A failed try that renamed the file or one of its names and put it back has moved it too,
 and the next try (an immediate retry as well) says `ChangedSinceChecked`. A
 drive whose change time does not move with every edit (some network and removable
 drives may be such; not tested) leaves only the other facts.

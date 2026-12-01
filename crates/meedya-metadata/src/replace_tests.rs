@@ -1024,10 +1024,18 @@ fn the_apps_own_rename_or_permission_change_counts_too() {
     refused_as_changed(&w);
     w.untouched_but_for_the_change_time();
 
-    // Permissions set, even to what they were.
+    // Permissions changed. On Unix, even setting them to what they were moves
+    // the change time. Windows records nothing then (nothing changed), so there
+    // the read-only mark is put on and taken off again.
     let w = World::new(&ONE);
     tick();
     let permissions = std::fs::metadata(&w.names[0]).unwrap().permissions();
+    #[cfg(windows)]
+    {
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&w.names[0], read_only).unwrap();
+    }
     std::fs::set_permissions(&w.names[0], permissions).unwrap();
     refused_as_changed(&w);
 
@@ -1039,6 +1047,52 @@ fn the_apps_own_rename_or_permission_change_counts_too() {
     })
     .unwrap();
     refused_as_changed(&w);
+}
+
+/// A known limit, kept here so that the documentation stays true: Windows,
+/// unlike Unix, has a call that sets the change time. A program that uses it to
+/// put every time back after an edit of the same length leaves no sign in the
+/// facts.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_program_can_set_the_change_time_back() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, SetFileInformationByHandle, FILE_BASIC_INFO,
+    };
+    let _no_starts = fault::no_program_starts();
+    let w = World::new(&ONE);
+    tick();
+    edit_quietly(&w.names[0], &w.facts);
+    assert_ne!(file_facts(&w.names[0]).unwrap(), w.facts);
+    let since_1970 = w
+        .facts
+        .changed
+        .unwrap()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    // Zero leaves a time or the attributes as they are.
+    // SAFETY: the structure is plain numbers, for which all zeros is a value.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // 100 ns steps from 1601.
+    info.ChangeTime = 116_444_736_000_000_000 + (since_1970.as_nanos() / 100) as i64;
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&w.names[0])
+        .unwrap();
+    // SAFETY: the handle is open for as long as the call, and the buffer is a
+    // `FILE_BASIC_INFO` of the size given.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as _,
+            FileBasicInfo,
+            std::ptr::addr_of!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    assert_ne!(set, 0, "{}", io::Error::last_os_error());
+    drop(file);
+    assert_eq!(file_facts(&w.names[0]).unwrap(), w.facts);
 }
 
 #[test]
@@ -1318,73 +1372,4 @@ fn a_killed_repair_of_an_unreadable_file_never_locks_it_out() {
         let steps = kill_everywhere_holding(&THREE, cut_short(), two_step);
         assert!(steps > 10, "{steps}");
     }
-}
-
-// TEMPORARY: reports what Windows does to the change time. To be removed.
-#[test]
-fn zz_report_change_time_behaviour() {
-    if !cfg!(windows) {
-        return;
-    }
-    let _no_starts = fault::no_program_starts();
-    let mut report = String::new();
-    let mut case = |name: &str, act: &dyn Fn(&World)| {
-        let w = World::new(&ONE);
-        std::thread::sleep(Duration::from_millis(200));
-        act(&w);
-        let now = file_facts(&w.names[0]).unwrap();
-        report.push_str(&format!(
-            "\n{name}: changed moved={} len/mtime/id same={}",
-            now.changed != w.facts.changed,
-            (now.len, now.modified, now.identity)
-                == (w.facts.len, w.facts.modified, w.facts.identity)
-        ));
-    };
-    case("rename away and back", &|w| {
-        let aside = w.root.join("library/a/aside");
-        std::fs::rename(&w.names[0], &aside).unwrap();
-        std::fs::rename(&aside, &w.names[0]).unwrap();
-    });
-    case("set the same permissions", &|w| {
-        let p = std::fs::metadata(&w.names[0]).unwrap().permissions();
-        std::fs::set_permissions(&w.names[0], p).unwrap();
-    });
-    case("read-only on and off", &|w| {
-        let mut p = std::fs::metadata(&w.names[0]).unwrap().permissions();
-        p.set_readonly(true);
-        std::fs::set_permissions(&w.names[0], p.clone()).unwrap();
-        #[allow(clippy::permissions_set_readonly_false)]
-        p.set_readonly(false);
-        std::fs::set_permissions(&w.names[0], p).unwrap();
-    });
-    case("new hard link", &|w| {
-        std::fs::hard_link(&w.names[0], w.root.join("elsewhere/more")).unwrap();
-    });
-    case("write an extra data stream", &|w| {
-        let mut stream = w.names[0].clone().into_os_string();
-        stream.push(":note");
-        std::fs::write(stream, b"x").unwrap();
-    });
-    case("edit in place, time put back", &|w| {
-        edit_quietly(&w.names[0], &w.facts)
-    });
-    case("read only", &|w| {
-        std::fs::read(&w.names[0]).unwrap();
-    });
-    // A write seen while the writer still has the file open.
-    let w = World::new(&ONE);
-    std::thread::sleep(Duration::from_millis(200));
-    let mut open = std::fs::File::options()
-        .write(true)
-        .open(&w.names[0])
-        .unwrap();
-    std::io::Write::write_all(&mut open, b"Z").unwrap();
-    let now = file_facts(&w.names[0]).unwrap();
-    report.push_str(&format!(
-        "\nwrite, handle still open: changed moved={} mtime moved={}",
-        now.changed != w.facts.changed,
-        now.modified != w.facts.modified
-    ));
-    drop(open);
-    panic!("{report}");
 }

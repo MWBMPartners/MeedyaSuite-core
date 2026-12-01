@@ -281,8 +281,9 @@ impl Stamp {
 }
 
 /// When the file's content or details last changed (Unix `ctime`, Windows
-/// `ChangeTime`), links followed. A program cannot set it back. `None`: the
-/// drive gives none.
+/// `ChangeTime`), links followed. On Unix a program cannot set it back; on
+/// Windows one can, with a low-level call made for that. `None`: the drive
+/// gives none.
 #[cfg(unix)]
 pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
     use std::os::unix::fs::MetadataExt;

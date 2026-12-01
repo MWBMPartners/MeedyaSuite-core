@@ -36,12 +36,17 @@ const CHUNK: usize = 1024 * 1024;
 /// What tells one state of a file from another. Note it when the file is
 /// checked; an app may store it to repair the file in a later run.
 ///
-/// The change time moves with any change to the file, and a program cannot set
-/// it back: an edit that restores the length and the modification time is
-/// seen. So is a rename, a new tag, a changed permission or attribute, or a
-/// further name, including one the app itself makes: take the facts only after
-/// the app's own last change (its renames, retagging and hard links all count),
-/// and never in answer to [`SaveError::ChangedSinceChecked`].
+/// The change time moves with any change to the file, so an edit that restores
+/// the length and the modification time is seen. So is a rename, a new tag, a
+/// changed permission or attribute, or a further name, including one the app
+/// itself makes (on Windows, setting a permission or attribute to what it
+/// already is changes nothing). On Unix a program cannot set the change time
+/// back. On Windows one can, with a low-level call made for that; an edit of the
+/// same length that then puts every time back is not seen.
+///
+/// Take the facts only after the app's own last change (its renames, retagging
+/// and hard links all count), and never in answer to
+/// [`SaveError::ChangedSinceChecked`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub len: u64,
