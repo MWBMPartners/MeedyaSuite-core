@@ -46,7 +46,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 912 tests passing, 1 ignored** (2026-12-01, all features, with FFmpeg present; only the `meedya-metadata` row was recounted).
+**Total: 912 tests passing, 1 ignored** (2026-12-01, all features, with FFmpeg present; only the `meedya-metadata` row was recounted). This is the macOS count; the automatic checks pass 911 on Linux and 889 on Windows, because some tests exist only on some systems.
 
 ---
 

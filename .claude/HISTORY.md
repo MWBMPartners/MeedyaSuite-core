@@ -352,3 +352,16 @@ The re-check of `99fdbd8` confirmed its fix and found its remaining limit seriou
 - Measured: on a picture with one frame every 5 s, FFmpeg 6.1 gives "could not check"; 7.1, 8.0.1 and 9 pass it.
 - Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 912 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5. Not run: FFmpeg 8.1, Windows, real downloads.
 - This fix has not been independently reviewed.
+
+---
+
+## 2026-12-01 — Windows added to the automatic checks (#134, PR #135)
+
+A new CI job builds, tests and lints the whole workspace on Windows with a pinned, checksum-verified FFmpeg 8.0.1 (gyan.dev). Its first run had six failing tests.
+
+- Library faults fixed: a save failed ("in use by another process") while another process was copying the same file, because the may-we-write check ran before the lock; and a folder given as the new copy was reported as an access error. Neither changed a file.
+- Test seam fixed: the "drive cannot tell files apart" switch did not hide the identity on Windows.
+- Windows behaviour measured: setting identical permissions moves no change time; a program can set the change time back with `SetFileInformationByHandle` (pinned by a test and documented; behaviour unchanged).
+- Result: Linux 911 and Windows 889 tests pass, 1 ignored each.
+- Not run on Windows: tests needing symbolic links, Unix permissions, extended attributes or shell-script stand-in programs; FAT32, exFAT, network drives; a desktop (non-server) Windows.
+- Not yet independently reviewed.

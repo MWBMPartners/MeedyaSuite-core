@@ -22,7 +22,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 3 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 912 tests passing** (1 ignored, all features, with FFmpeg present), workspace builds clean.
+**Total: 912 tests passing** on macOS (1 ignored, all features, with FFmpeg present), workspace builds clean. The automatic checks run the whole workspace on Linux (911 pass) and Windows (889 pass), 1 ignored each; some tests exist only on some systems.
 
 ## Quick Start
 

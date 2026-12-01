@@ -317,6 +317,10 @@ A second save waits up to `lock_wait`, then reads the file the first one left,
 so neither change is lost. Programs that do not use this library take no lock:
 the checks before each rename are what notice them.
 
+The automatic checks run the saving and replacing tests on Linux and on Windows
+(the local drive of a Windows Server machine). Tests that need symbolic links,
+Unix permissions or extended attributes do not run on Windows.
+
 **Network drives are not tested.** Locks across two computers depend on the
 drive. On Linux NFS in particular, the system may drop such a lock early, as soon
 as the same program closes another handle on the file (which a save does); the

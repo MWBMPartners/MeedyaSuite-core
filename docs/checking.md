@@ -276,17 +276,20 @@ The 60 s limit on the stream list and on `ffmpeg -version` is fixed.
 - A quick check of a picture does not show that it plays.
 - Messages differ between FFmpeg versions and builds. A healthy file for which
   some build prints an error is reported as failed. Tested with FFmpeg 9.0.2
-  (macOS), 8.0.1 (Ubuntu 26.04), 7.1.5 (Debian 13) and 6.1.1 (Ubuntu 24.04), on
-  files made by FFmpeg itself; FFmpeg 8.1, real downloads and Windows have not
-  been tested.
+  (macOS), 8.0.1 (Ubuntu 26.04, and the gyan.dev "essentials" build on the
+  automatic checks' Windows Server machine), 7.1.5 (Debian 13) and 6.1.1
+  (Ubuntu 24.04), on files made by FFmpeg itself; FFmpeg 8.1 and real downloads
+  have not been tested.
 
 ## Tests
 
 `cargo test -p meedya-metadata --features ffmpeg`. The tests in
 `tests/ffmpeg_check.rs` make their files with FFmpeg (with libx264, libmp3lame
 and libopus). Without FFmpeg they do nothing and say so; with
-`MEEDYA_REQUIRE_FFMPEG=1`, as in CI, its absence fails them. The stand-in
-program tests (misbehaving tools, cancelling) run on Unix only.
+`MEEDYA_REQUIRE_FFMPEG=1`, as in CI, its absence fails them. CI runs them on
+Linux and Windows. The stand-in program tests (misbehaving tools, cancelling)
+are shell scripts and run on Unix only, so those paths are not tested on
+Windows.
 
 ## Licence
 
