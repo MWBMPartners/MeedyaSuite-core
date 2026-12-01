@@ -26,12 +26,17 @@
 //   binaural, downmix) and the `CodecKind` enum.
 // - `playback_bounds` — User-supplied soft playback start/stop atoms,
 //   honored by MeedyaSuite tools only.
+//
+// **Checking new files:** `check` holds the results and retry rule every app
+// shares; with the `ffmpeg` feature it also checks files by running the app's
+// FFmpeg (see `docs/checking.md`).
 
 // A failed save carries everything the app needs to report it; failures are
 // rare, so their size does not matter.
 #![allow(clippy::result_large_err)]
 
 mod audio_check;
+pub mod check;
 pub mod codec_tags;
 pub mod common_tags;
 mod error;

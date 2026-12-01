@@ -24,6 +24,8 @@
 //!   `CuePoint`, `BeatGrid`, multi-format tag I/O via lofty (default)
 //! - `library-import` — Ingest playback bounds + metadata from external
 //!   library databases (iTunes XML, CUE sheets) (default)
+//! - `check-ffmpeg` — check media files by running the app's FFmpeg (pulls in
+//!   `metadata`; not a default)
 //! - `db` — MeedyaDB client scaffolding
 //! - `keyring` — OS keyring credential storage (pulls in `providers`)
 //! - `full` — Everything
