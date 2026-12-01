@@ -55,10 +55,21 @@ impl LinkJournal for Store {
 }
 
 fn names(root: &Path, count: usize) -> Vec<PathBuf> {
-    ["a/x.m4a", "a/b/y.m4a", "c/z.m4a"][..count]
+    ["a/x", "a/b/y", "c/z"][..count]
         .iter()
-        .map(|n| root.join("library").join(n))
+        .map(|n| root.join("library").join(unique(root, &format!("{n}.m4a"))))
         .collect()
+}
+
+/// `name` made unique to the folder `root`.
+///
+/// The processes these tests start can give their temporaries the same random
+/// part. This process then takes one test's temporary for another's, which it
+/// is holding, when both are for files of the same name (the names held are
+/// kept by name alone). So no two tests share a file name.
+fn unique(root: &Path, name: &str) -> String {
+    let folder = root.file_name().unwrap().to_string_lossy();
+    format!("{}-{folder}.m4a", name.strip_suffix(".m4a").unwrap())
 }
 
 fn settings<'a>(root: &Path, store: &'a Store) -> SaveSettings<'a> {
