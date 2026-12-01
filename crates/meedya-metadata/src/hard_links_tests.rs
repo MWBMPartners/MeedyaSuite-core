@@ -56,6 +56,7 @@ struct World {
     root: PathBuf,
     names: Vec<PathBuf>,
     journal: Journal,
+    _no_starts: fault::NoProgramStarts,
 }
 
 const NAMES: [&str; 3] = [
@@ -86,6 +87,7 @@ impl World {
             root,
             names,
             journal: Journal::default(),
+            _no_starts: fault::no_program_starts(),
         }
     }
 

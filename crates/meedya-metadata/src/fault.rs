@@ -71,7 +71,7 @@ pub(crate) fn drive_tag() -> String {
 #[cfg(test)]
 pub(crate) use test::{
     at, crash, crashed, drive_tag, hide_link_counts, links_unknown, locks_unsupported,
-    refuse_locks, with,
+    no_program_starts, refuse_locks, starting_program, with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -79,6 +79,7 @@ mod test {
     use super::Step;
     use std::cell::{Cell, RefCell};
     use std::io;
+    use std::sync::{Condvar, Mutex, MutexGuard};
 
     type Hook = Box<dyn FnMut(Step) -> io::Result<()>>;
 
@@ -87,6 +88,54 @@ mod test {
         static CRASHED: Cell<bool> = const { Cell::new(false) };
         static HIDDEN: Cell<bool> = const { Cell::new(false) };
         static NO_LOCKS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Program starts that are going on, and tests holding them off.
+    static PROGRAMS: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
+
+    fn programs() -> MutexGuard<'static, (usize, bool)> {
+        PROGRAMS.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// While one is held, no test in this process starts a program.
+    ///
+    /// A program being started holds a copy of every open file for a moment,
+    /// file locks included, so a lock a test has just released can still look
+    /// held. A test that depends on that holds one of these.
+    pub(crate) struct NoProgramStarts(());
+
+    pub(crate) fn no_program_starts() -> NoProgramStarts {
+        let mut state = programs();
+        while state.1 {
+            state = PROGRAMS.1.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.0 += 1;
+        NoProgramStarts(())
+    }
+
+    impl Drop for NoProgramStarts {
+        fn drop(&mut self) {
+            programs().0 -= 1;
+            PROGRAMS.1.notify_all();
+        }
+    }
+
+    /// Start a program once nothing holds starts off. `start` returns when the
+    /// program is running, and so no longer holds this process's files. Never
+    /// call it while holding [`NoProgramStarts`]: it would wait for ever.
+    pub(crate) fn starting_program<T>(start: impl FnOnce() -> T) -> T {
+        let mut state = programs();
+        // Holders are not made to wait for a start that has not begun, so a
+        // test may hold more than one.
+        while state.0 > 0 || state.1 {
+            state = PROGRAMS.1.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.1 = true;
+        drop(state);
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        programs().1 = false;
+        PROGRAMS.1.notify_all();
+        started.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
 
     /// The payload of a simulated crash.

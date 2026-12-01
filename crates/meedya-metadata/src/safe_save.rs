@@ -716,6 +716,7 @@ mod tests {
     struct Folder {
         dir: tempfile::TempDir,
         file: PathBuf,
+        _no_starts: crate::fault::NoProgramStarts,
     }
 
     impl Folder {
@@ -723,7 +724,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("track.m4a");
             std::fs::write(&file, ORIGINAL).unwrap();
-            Self { dir, file }
+            Self {
+                dir,
+                file,
+                _no_starts: crate::fault::no_program_starts(),
+            }
         }
 
         fn target(&self) -> Target {

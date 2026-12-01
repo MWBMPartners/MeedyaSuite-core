@@ -588,13 +588,13 @@ mod tests {
     const MEDIA: &[u8] = include_bytes!("../tests/fixtures/silence.m4a");
     const OTHER: &[u8] = include_bytes!("../tests/fixtures/fragmented-relative.m4a");
 
-    struct Folder(tempfile::TempDir);
+    struct Folder(tempfile::TempDir, crate::fault::NoProgramStarts);
 
     impl Folder {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("track.m4a"), MEDIA).unwrap();
-            Self(dir)
+            Self(dir, crate::fault::no_program_starts())
         }
 
         fn path(&self, name: &str) -> PathBuf {

@@ -145,7 +145,8 @@ fn killed_app() {
 /// Run the first app and kill it at step `step`. `None`: it has fewer steps.
 fn kill_at(root: &Path, step: usize, mode: usize, recover: bool) -> Option<String> {
     let ready = root.join("ready");
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "--exact",
             "hard_links::kill_tests::killed_app",
@@ -156,9 +157,9 @@ fn kill_at(root: &Path, step: usize, mode: usize, recover: bool) -> Option<Strin
         .env(MODE, mode.to_string())
         .envs(recover.then_some((RECOVER, "1")))
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    // Not while a test that depends on file locks is running.
+    let mut child = fault::starting_program(|| command.spawn()).unwrap();
     let started = Instant::now();
     loop {
         if ready.exists() {
@@ -246,6 +247,8 @@ fn never_split(mode: usize) {
                 let Some(at) = kill_at(&root, step, mode, false) else {
                     break;
                 };
+                // Released before the next program is started.
+                let _no_starts = fault::no_program_starts();
                 let context = format!("{count} names, mode {mode}, {at}, name {first}");
                 let folders = [root.join("library")];
                 let store_b = Store(root.join("store-b"));
@@ -356,6 +359,7 @@ fn a_recovery_that_is_killed_is_never_split_by_another_store() {
             let Some(at) = kill_at(&root, step, mode, true) else {
                 break;
             };
+            let _no_starts = fault::no_program_starts();
             kills += 1;
             let context = format!("{first_kill}, mode {mode}, finishing killed at {at}");
             let folders = [root.join("library")];
