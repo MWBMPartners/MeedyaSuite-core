@@ -340,3 +340,15 @@ An independent review of `3fceb63` found that really damaged Matroska and WebM f
 - Known limit (documented): on FFmpeg 7 and 8 a healthy Matroska or WebM file whose picture is over 1 s (or 1 %) longer than every sound track is still called short.
 - Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 908 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5 (39 pass each). The review's four proof files fail on all four. Not run: FFmpeg 8.1, Windows, real downloads.
 - This fix has not been independently reviewed.
+
+---
+
+## 2026-12-01 — healthy Matroska with a longer picture called damaged (#125, PR #135)
+
+The re-check of `99fdbd8` confirmed its fix and found its remaining limit serious: on FFmpeg 7 and 8 a healthy Matroska or WebM file with a picture longer than its sound was failed, so an app would replace it.
+
+- When a sound track states no length and every sound reading is short of the file's length, the picture tracks are now read on their own. Reaching the length passes the file; a picture that got past the sound but still stops short is "could not check"; otherwise it fails.
+- Given up: a silently short file whose picture already ran past its sound is "could not check", not failed.
+- Measured: on a picture with one frame every 5 s, FFmpeg 6.1 gives "could not check"; 7.1, 8.0.1 and 9 pass it.
+- Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 912 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5. Not run: FFmpeg 8.1, Windows, real downloads.
+- This fix has not been independently reviewed.

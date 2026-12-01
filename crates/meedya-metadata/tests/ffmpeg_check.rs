@@ -1208,6 +1208,7 @@ mod stand_ins {
                 }
             );
             assert!(calls.contains("-map 0:0 -sn"), "{calls}");
+            assert!(calls.contains("-map 0:1 -c:v copy -sn"), "{calls}");
         }
         let (report, _) = run("20000000");
         assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
@@ -1269,6 +1270,112 @@ mod stand_ins {
             matches!(why(&report), CannotRun::ToolFailed { .. }),
             "{report:?}"
         );
+    }
+
+    /// Sound that states no length, in a file of 20 s. The first read reports
+    /// the shortest end (10 s), as FFmpeg 7 and 8 do; the sound alone ends at
+    /// 10 s; the picture alone does `picture`.
+    fn picture_alone(picture: &str, limits: Limits, cancel_after: Option<Duration>) -> CheckReport {
+        let folder = Folder::new();
+        let bare = AAC_10.replace(r#","duration":"10.0""#, "");
+        let streams = format!(
+            r#"echo '{{"streams":[{bare},{{"index":1,"codec_type":"video","codec_name":"h264"}}],"format":{{"duration":"20.0"}}}}'"#
+        );
+        let ffprobe = script(&folder, "ffprobe", &streams);
+        let short = "echo out_time_us=10000000; echo progress=end";
+        let ffmpeg = script(
+            &folder,
+            "ffmpeg",
+            &format!(
+                "{VERSION}\ncase \"$*\" in *\"-map 0:a -map 0:1\"*) {short};; \
+                 *\"-map 0:1 -c:v copy\"*) {picture};; *) {short};; esac"
+            ),
+        );
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            if let Some(after) = cancel_after {
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    std::thread::sleep(after);
+                    cancel.store(true, Ordering::Relaxed);
+                });
+            }
+            FfmpegChecker::new(ffmpeg, ffprobe)
+                .with_limits(limits)
+                .check(&CheckRequest {
+                    path: &folder.path("a.mkv"),
+                    expect: Expect::default(),
+                    depths: CheckDepths::STANDARD,
+                    cancel: Some(&cancel),
+                })
+        })
+    }
+
+    #[test]
+    fn the_picture_is_read_alone_before_sound_of_no_stated_length_is_called_short() {
+        let at = |us: u32| {
+            picture_alone(
+                &format!("echo out_time_us={us}; echo progress=end"),
+                Limits::default(),
+                None,
+            )
+        };
+        // The picture reaches the file's end.
+        let report = at(20_000_000);
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        // It ran past the sound, but not to the end: nothing can be told.
+        let report = at(14_000_000);
+        match why(&report) {
+            CannotRun::ToolFailed { detail } => {
+                assert!(detail.contains("picture's own end"), "{detail}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(report.ran.sound, Some(Depth::Off));
+        // It stopped with the sound.
+        let report = at(10_500_000);
+        assert_eq!(
+            report.outcome,
+            Outcome::Failed {
+                part: Part::Sound,
+                reason: "the sound stops at 0:10 of 0:20".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_picture_read_alone_that_goes_wrong_is_judged_like_the_others() {
+        let go = |picture: &str, limits| picture_alone(picture, limits, None);
+        let report = go(
+            "echo '[matroska,webm @ 0x1] File ended prematurely' >&2; \
+             echo out_time_us=20000000; echo progress=end",
+            Limits::default(),
+        );
+        assert_eq!(failed_part(&report), Part::Picture);
+        for body in [
+            "exit 1",
+            "echo out_time_us=20000000",
+            "echo progress=end",
+            "kill -9 $$",
+        ] {
+            let report = go(body, Limits::default());
+            assert!(
+                matches!(why(&report), CannotRun::ToolFailed { .. }),
+                "{body}: {report:?}"
+            );
+        }
+        let stalling = "while true; do echo out_time_us=5; echo progress=continue; sleep 0.1; done";
+        let limits = Limits {
+            stall: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let report = go(stalling, limits);
+        assert!(
+            matches!(why(&report), CannotRun::TimedOut { .. }),
+            "{report:?}"
+        );
+        let report = picture_alone(stalling, Limits::default(), Some(Duration::from_secs(1)));
+        assert_eq!(report.outcome, Outcome::Cancelled, "{report:?}");
     }
 
     #[test]
@@ -1622,5 +1729,77 @@ fn matroska_sound_tracks_of_different_lengths_are_not_a_fault() {
                 "{name} {depth:?}: {report:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_matroska_picture_longer_than_its_sound_is_not_a_fault() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    let cases: [(&str, &[&str]); 2] = [
+        (
+            "long-picture.mkv",
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"],
+        ),
+        ("long-picture.webm", &["-c:v", "libvpx", "-c:a", "libopus"]),
+    ];
+    for (name, codecs) in cases {
+        let mut args = vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=20:size=64x64",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=10",
+        ];
+        args.extend(codecs);
+        args.push(name);
+        folder.ffmpeg(&args);
+        for depth in [Depth::Full, Depth::Quick] {
+            let depths = CheckDepths {
+                sound_in_video: depth,
+                ..CheckDepths::STANDARD
+            };
+            let report = check_as(&checker(), &folder.path(name), Expect::default(), depths);
+            assert!(
+                matches!(report.outcome, Outcome::Passed | Outcome::BelowStandard),
+                "{name} {depth:?}: {report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slow_matroska_picture_longer_than_its_sound_is_not_called_damaged() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    folder.ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=30:size=64x64:rate=1/5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=20",
+        "-c:v",
+        "libvpx",
+        "-c:a",
+        "libopus",
+        "slow.webm",
+    ]);
+    // Where the picture's end is reported short (FFmpeg 6.1), nothing can be
+    // told; otherwise the file passes.
+    let report = check(&folder.path("slow.webm"));
+    println!("slow picture: {:?}", report.outcome);
+    match &report.outcome {
+        Outcome::Passed => {}
+        Outcome::CouldNotRun {
+            why: CannotRun::ToolFailed { detail },
+            ..
+        } => assert!(detail.contains("picture's own end"), "{detail}"),
+        other => panic!("a healthy file: {other:?}"),
     }
 }

@@ -202,8 +202,8 @@ length it should reach: more than `max(1000 ms, 1 %)` short is `failed`, sound:
 "the sound stops at 2:31 of 4:05".
 
 - The length to reach is the longest of the lengths of the tracks that were
-  read, so a video whose sound ends early is not at fault (but see the limit
-  for Matroska and WebM below). Where a track states no length (as in
+  read, so a video whose sound ends early is not at fault (for Matroska and
+  WebM, see the picture reads below). Where a track states no length (as in
   Matroska), the file's length is used if no track was left out; otherwise
   nothing is compared and a note says so.
 - When more than one track was read, a final position that falls short does not
@@ -216,7 +216,13 @@ length it should reach: more than `max(1000 ms, 1 %)` short is `failed`, sound:
   not check". A track that falls short on its own goes on to the check below.
   Where a sound track states no length (usual in Matroska and WebM), the
   furthest position of all these passes, the first one included, is compared
-  with the file's stated length, and a short one goes on to the check below too.
+  with the file's stated length.
+- If that is short, the file's length may be the picture's: each picture track
+  the first pass read is read on its own, copied without decoding, and judged in
+  the same way. If any pass then comes near the file's length, the file passes.
+  If none does and the picture got further than every sound track by more than
+  the same allowance, the result is "could not check" ("the picture's own end
+  could not be measured exactly"). Otherwise it goes on to the check below.
 - Each extra read (the second Opus decode, and each track read on its own) has
   its own time limit, so a check with extra reads may take several times the
   limit of one.
@@ -261,9 +267,12 @@ The 60 s limit on the stream list and on `ffmpeg -version` is fixed.
   longer one.
 - Where sound tracks state no length, one of several sound tracks stopping early
   without an error is hidden by a longer one.
-- **A healthy file can still be called short:** on FFmpeg 7 and 8, a Matroska or
-  WebM file whose picture is genuinely more than 1 s (or 1 %, if more) longer
-  than every sound track fails with "the sound stops at …".
+- Where a sound track states no length, a file whose sound ends early without an
+  error, and whose picture already ran past it, is "could not check" and not
+  failed, when the picture also stops short of the file's stated length. If the
+  picture reaches that length, the file passes.
+- A healthy Matroska file with one picture every 5 s can still fail, with
+  FFmpeg's "non monotonically increasing dts" message (#134).
 - A quick check of a picture does not show that it plays.
 - Messages differ between FFmpeg versions and builds. A healthy file for which
   some build prints an error is reported as failed. Tested with FFmpeg 9.0.2

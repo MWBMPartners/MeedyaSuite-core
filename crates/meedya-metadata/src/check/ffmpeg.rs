@@ -573,17 +573,11 @@ impl FfmpegChecker {
             if short.is_some() && read > 1 {
                 short = None;
                 let quick = sound == Some(Depth::Quick);
-                // The furthest any read got, and whether a track states no
-                // length of its own (usual in Matroska and WebM).
-                let mut furthest = played;
-                let mut unstated = false;
-                for track in &list.sound {
-                    let mut maps = vec!["-map".to_string(), format!("0:{}", track.index)];
-                    if quick {
-                        maps.extend(["-c:a".to_string(), "copy".to_string()]);
-                    }
-                    let alone = self.read_again(request, input, list, &[], &maps, part)?;
-                    let opus = list.sound.iter().filter(|t| t.codec == "opus").count();
+                let opus = list.sound.iter().filter(|t| t.codec == "opus").count();
+                // Read one track on its own: how far it got, or why the check
+                // ends here, with `blame` the part a fault would be in.
+                let read_alone = |report: &mut CheckReport, maps: &[String], blame: Part| {
+                    let alone = self.read_again(request, input, list, &[], maps, part)?;
                     // The Opus line was dealt with above, on the first pass. As
                     // there, nothing is passed over for a program that crashed.
                     let only_opus = opus > 0
@@ -596,22 +590,35 @@ impl FfmpegChecker {
                                 return Err(End::StopAt(part, Stop::CouldNot(why)))
                             }
                             Verdict::Failed { reason } => {
-                                ran(report, Part::Sound);
-                                return Err(End::failed(Part::Sound, reason));
+                                ran(report, blame);
+                                return Err(End::failed(blame, reason));
                             }
                         }
                     }
-                    let Some(alone_played) =
-                        alone.progress.played_ms().filter(|_| alone.progress.ended)
-                    else {
-                        return Err(End::StopAt(
-                            part,
-                            Stop::CouldNot(CannotRun::ToolFailed {
-                                detail: "ffmpeg did not report how far it got".into(),
-                            }),
-                        ));
-                    };
-                    furthest = furthest.max(alone_played);
+                    alone
+                        .progress
+                        .played_ms()
+                        .filter(|_| alone.progress.ended)
+                        .ok_or_else(|| {
+                            End::StopAt(
+                                part,
+                                Stop::CouldNot(CannotRun::ToolFailed {
+                                    detail: "ffmpeg did not report how far it got".into(),
+                                }),
+                            )
+                        })
+                };
+                // The furthest any sound track got on its own, and whether one
+                // states no length of its own (usual in Matroska and WebM).
+                let mut heard = 0;
+                let mut unstated = false;
+                for track in &list.sound {
+                    let mut maps = vec!["-map".to_string(), format!("0:{}", track.index)];
+                    if quick {
+                        maps.extend(["-c:a".to_string(), "copy".to_string()]);
+                    }
+                    let alone = read_alone(report, &maps, Part::Sound)?;
+                    heard = heard.max(alone);
                     let Some(own) = track
                         .length_ms
                         .map(|l| list.length_ms.map_or(l, |file| l.min(file)))
@@ -621,27 +628,61 @@ impl FfmpegChecker {
                     };
                     if output::falls_short(
                         own,
-                        alone_played,
+                        alone,
                         self.limits.shortfall_ms,
                         self.limits.shortfall_share,
                     ) {
-                        short = Some((alone_played, own));
+                        short = Some((alone, own));
                         break;
                     }
                 }
                 // With a sound length unstated, `end` is the file's length and
                 // no track was left out (`expected_end`): some read must have
                 // come near it.
-                if short.is_none()
-                    && unstated
-                    && output::falls_short(
+                let is_short = |reached| {
+                    output::falls_short(
                         end,
-                        furthest,
+                        reached,
                         self.limits.shortfall_ms,
                         self.limits.shortfall_share,
                     )
-                {
-                    short = Some((furthest, end));
+                };
+                let mut furthest = played.max(heard);
+                if short.is_none() && unstated && is_short(furthest) {
+                    // The file's length may be the picture's: where FFmpeg 7
+                    // and 8 report the shortest track, only reading the picture
+                    // on its own shows that.
+                    let mut seen = 0;
+                    for track in picture.iter().flat_map(|_| &list.picture) {
+                        let maps = [
+                            "-map".to_string(),
+                            format!("0:{}", track.index),
+                            "-c:v".to_string(),
+                            "copy".to_string(),
+                        ];
+                        seen = seen.max(read_alone(report, &maps, Part::Picture)?);
+                    }
+                    furthest = furthest.max(seen);
+                    if is_short(furthest) {
+                        // A picture that ran past the sound and still stopped
+                        // short may only be one whose end was not reported: the
+                        // last position of a slow picture is well before it.
+                        if output::falls_short(
+                            seen,
+                            heard,
+                            self.limits.shortfall_ms,
+                            self.limits.shortfall_share,
+                        ) {
+                            return Err(End::StopAt(
+                                part,
+                                Stop::CouldNot(CannotRun::ToolFailed {
+                                    detail: "the picture's own end could not be measured exactly"
+                                        .into(),
+                                }),
+                            ));
+                        }
+                        short = Some((furthest, end));
+                    }
                 }
             }
             if let Some((played, end)) = short {
