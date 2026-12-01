@@ -45,4 +45,5 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-030 | 2026-11-30 | [Saving without settings refuses drives that need two steps](030-no-settings-refuse-two-step.md) | Current |
 | D-031 | 2026-11-30 | [Further points are settled from three principles](031-settled-from-principles.md) | Current |
 | D-032 | 2026-11-30 | [New files are checked by one shared checker that runs FFmpeg](032-new-file-checks.md) | Current |
-| D-033 | 2026-12-01 | [A damaged download is replaced by a checked copy, and not held](033-replace-damaged-file.md) | Current |
+| D-033 | 2026-12-01 | [A damaged download is replaced by a checked copy, and not held](033-replace-damaged-file.md) | Superseded in part by D-034 |
+| D-034 | 2026-12-01 | [A repair is never locked out, and any change to the file counts](034-repair-facts-and-leftovers.md) | Current |

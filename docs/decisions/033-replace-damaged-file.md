@@ -7,3 +7,4 @@
 - **Implemented in:** `crates/meedya-metadata/src/replace.rs`; described in [docs/tags.md](../tags.md#replacing-a-damaged-file). The download, the full check, the setting and the records are the app's. Settled here from the principles: a crash can leave a whole copy that clean-up keeps, which for a file with several names stops later saves of it until it is removed.
 - **Issue:** #125
 - **Supersedes:** nothing.
+- **Superseded in part by:** D-034

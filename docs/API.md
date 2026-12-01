@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 378 | Stable (two co-existing surfaces); `check` is new |
+| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 388 | Stable (two co-existing surfaces); `check` is new |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 889 tests passing, 1 ignored** (2026-11-30, all features, with FFmpeg present; only the `meedya-metadata` row was recounted).
+**Total: 899 tests passing, 1 ignored** (2026-11-30, all features, with FFmpeg present; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -364,14 +364,16 @@ old name in it to its new name (`write_migrating`, or
 #### Replacing a damaged file
 
 ```rust
-pub struct FileFacts { pub len: u64, pub modified: Option<SystemTime>, pub identity: (u64, u64) }
+pub struct FileFacts { pub len: u64, pub modified: Option<SystemTime>, pub identity: (u64, u64),
+                       pub changed: Option<SystemTime> }   // change time
 pub fn file_facts(path: &Path) -> io::Result<FileFacts>;
 pub fn replace_with_checked(path: &Path, new_file: &Path, expected: &FileFacts,
     settings: &SaveSettings<'_>, previous: Option<&PendingRetry>) -> Result<(), SaveFailure>;
 ```
 
 Puts a copy the app has checked in the place of a damaged file, only while the
-file is still as `expected`; the old content is not kept (D-033). New error:
+file is still as `expected` (change time included); the old content is not kept
+(D-033, D-034). New error:
 `SaveError::ChangedSinceChecked` (permanent). Rules and limits:
 [`tags.md`](tags.md#replacing-a-damaged-file).
 

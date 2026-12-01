@@ -402,7 +402,12 @@ it itself:
   temporary (`.meedya-link-…`) beside the name asked for;
 - while searching for the names of a file with several, it refuses if **any**
   temporary of this library's (a copy too) stands beside any name found or asked
-  for.
+  for — except a copy that was **abandoned**: its lock file is there, unmarked,
+  and held by nobody. Such a copy is from a save that ended before anything was
+  recorded (a recorded save has further names beside every name, which always
+  count). It is not removed by the save. A copy with no lock file, a held or
+  marked one, and any on a drive that cannot lock still counts
+  ([D-034](decisions/034-repair-facts-and-leftovers.md)).
 
 The refusal is `SaveError::OtherUnfinishedSave`, naming the name and the
 temporary: start the app that began that save so it can finish, then try again.
@@ -413,8 +418,8 @@ What this means in practice:
 - After a crash before the record was stored, the marks are empty and nothing had
   changed: clean-up (any app's) removes them once they are old enough, and saving
   works again. Until then the file is refused.
-- A left-over copy beside a file with several names also holds that file back
-  until clean-up removes it.
+- An abandoned copy beside a file with several names does not hold that file
+  back. Clean-up judges it as any left-over copy.
 - Marked lock files are never removed by clean-up. If the record is lost for good
   (its store was deleted), a person has to delete the named `.lock` files after
   checking that every name holds what it should.
@@ -498,42 +503,56 @@ a save is then refused.
 
 `replace_with_checked(path, new_file, expected, settings, previous)` puts a new
 copy, which the app has checked, in the place of a file that failed its check
-([D-033](decisions/033-replace-damaged-file.md)). **The old content is not
+([D-033](decisions/033-replace-damaged-file.md),
+[D-034](decisions/034-repair-facts-and-leftovers.md)). **The old content is not
 kept**, so it may be used only for a file that is not a good copy.
 
 1. When the file is checked, the app notes `file_facts(path)`: length,
-   modification time and file identity. It can store them for a later run.
+   modification time, file identity and **change time** (Unix `ctime`, Windows
+   `ChangeTime`). It can store them for a later run.
 2. The file is locked and refused as for any save (read-only, busy, an
    unfinished save of this file by any app).
 3. If its facts are no longer `expected`, nothing changes
-   (`ChangedSinceChecked`, never retried). The same where the drive gives
-   neither a time nor an identity. A change that leaves all three as they were,
-   and a change to attributes alone, is not seen.
+   (`ChangedSinceChecked`, never retried). The same where "unchanged" cannot be
+   shown: no change time, or neither a modification time nor an identity.
 4. `new_file` is copied to a temporary name beside the file, flushed and
    compared byte for byte; it is only read, and stays where it is. It is
    refused if it is the file itself.
 5. The copy gets the old file's permissions, owner and group, and on Linux and
-   macOS its extended attributes. What cannot be carried over is reported
-   (`DetailNotKept`); on macOS and Windows every replacement reports the access
-   list, creation date and similar details, which are the new copy's. The
-   modification date follows `keep_modification_time`.
-6. The facts are looked at once more and the copy is swapped in, in one step or
-   safely in two, under every name of a hard-linked file or none (this needs the
-   app's record store and the folders holding the names). A symbolic link stays,
-   and the file it points to is replaced.
+   macOS its extended attributes. What the old file had and the copy does not is
+   reported (`DetailNotKept`):
+   - macOS: the access list and file flags, where there were any; the creation
+     date, which nearly every file has, so expect this one each time;
+   - Windows: file attributes such as Hidden and extra data streams, where
+     there were any; the creation date; and, every time, any access list set on
+     the file itself, which is not looked into.
+   The modification date follows `keep_modification_time`.
+6. The facts, change time included, are looked at once more and the copy is
+   swapped in, in one step or safely in two, under every name of a hard-linked
+   file or none (this needs the app's record store and the folders holding the
+   names). A symbolic link stays, and the file it points to is replaced.
 
 Core does not check media here: the app vouches for `new_file`.
+
+**What counts as a change.** The change time moves with any change to a file and
+a program cannot set it back. So an edit that restores the length and the
+modification time is seen, and so is the app's own rename, new tag, permission or
+attribute change, or new hard link after the facts were taken: take the facts
+after the app's last change. A failed try that renamed the file or one of its
+names and put it back has moved it too, and the next try (an immediate retry as
+well) says `ChangedSinceChecked`: check the file again and take new facts. A
+drive whose change time does not move with every edit (some network and removable
+drives may be such; not tested) leaves only the other facts.
 
 After a crash, finish recorded saves and clean up as for any save. Some things
 are worth knowing:
 
-- Clean-up **keeps** a whole copy left beside the file (it may be the only good
-  copy), and keeps even a half-written one where the damaged file no longer
-  reads as media.
-- For a file with **several names**, such a kept copy, left by a process stopped
-  before the save was recorded, stops every later save of that file
-  (`OtherUnfinishedSave`) until it is removed. A file with one name is not
-  affected.
+- A copy left by a process stopped before anything was recorded does not stop a
+  later save or repair, with one name or several.
+- Clean-up **keeps** a whole copy left beside the file while it differs from the
+  file (it may be the only good copy), and keeps even a half-written one while
+  the file does not read as media. Once the file has been repaired, it judges
+  them against a whole file.
 - A process stopped just after the swap leaves a file that no longer matches
   `expected`. A caller resuming a repair should first compare the file with its
   new copy.

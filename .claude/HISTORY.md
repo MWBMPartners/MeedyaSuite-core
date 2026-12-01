@@ -305,3 +305,11 @@ After review of the first version (`edafb17`):
 - On macOS the old file's extended attributes are carried over here; access list and creation date are reported as not kept.
 - Known gaps: a crash can leave a whole copy that blocks later saves of a file with several names; a crash after the swap reads as "changed".
 - Not independently reviewed.
+
+After review of `8196106`:
+
+- A copy left by a save that ended before recording anything no longer blocks saves of a file with several names (a damaged, unreadable file could be locked out for good). Nothing is deleted.
+- `FileFacts` gained the change time; without one, nothing is replaced.
+- Details are reported as not kept only where the old file had them, except the Windows access list and the creation date.
+- Decision D-034. Not independently reviewed since these changes.
+- Tests only: the kill tests give each test its own file names. Their child processes can produce the same random temporary names, and the names in use are kept by name alone, so one test's temporary looked in use to another. This made a Linux run fail often once abandoned copies stopped blocking.
