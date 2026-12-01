@@ -280,6 +280,60 @@ impl Stamp {
     }
 }
 
+/// When the file's content or details last changed (Unix `ctime`, Windows
+/// `ChangeTime`), links followed. A program cannot set it back. `None`: the
+/// drive gives none.
+#[cfg(unix)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    let since = match (u64::try_from(m.ctime()), u32::try_from(m.ctime_nsec())) {
+        (Ok(0), Ok(0)) => None,
+        (Ok(seconds), Ok(nanos)) => Some(std::time::Duration::new(seconds, nanos)),
+        _ => None,
+    };
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(windows)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    /// 100 ns steps from 1601 to 1970.
+    const TO_1970: u64 = 116_444_736_000_000_000;
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the structure is plain numbers, for which all zeros is a value.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for as long as the call, and the buffer is a
+    // `FILE_BASIC_INFO` of the size given, which this class fills.
+    let answered = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    // A drive that cannot say answers with a failure or a zero.
+    if answered == 0 {
+        return Ok(None);
+    }
+    let since = u64::try_from(info.ChangeTime)
+        .ok()
+        .and_then(|ticks| ticks.checked_sub(TO_1970))
+        .map(|ticks| {
+            std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+        });
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn change_time(_: &Path) -> io::Result<Option<SystemTime>> {
+    Ok(None)
+}
+
 /// The volume and file number of a folder, links followed.
 #[cfg(unix)]
 pub(crate) fn folder_identity(path: &Path) -> io::Result<(u64, u64)> {
@@ -395,6 +449,8 @@ pub(crate) struct Target {
     stamp: Stamp,
     /// 0: the drive cannot say.
     links: u64,
+    /// Set for a replacement: the change time must stay as it is too.
+    changed: Option<Option<SystemTime>>,
     _lock: FileLock,
 }
 
@@ -481,6 +537,7 @@ impl Target {
                 real,
                 stamp,
                 links,
+                changed: None,
                 _lock: lock,
             });
         }
@@ -518,9 +575,19 @@ impl Target {
         }
     }
 
+    /// From now on, also count a change of the file's change time, which an
+    /// edit that puts the length and modification time back cannot hide.
+    pub(crate) fn watch_change_time(&mut self, seen: Option<SystemTime>) {
+        self.changed = Some(seen);
+    }
+
     pub(crate) fn check_not_changed(&self) -> Result<(), SaveError> {
+        let same_change_time = || {
+            self.changed
+                .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
+        };
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.links) => Ok(()),
+            Ok(now) if now == (self.stamp, self.links) && same_change_time() => Ok(()),
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),

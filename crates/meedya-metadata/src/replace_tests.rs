@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::{file_facts, replace_with_checked, FileFacts};
 use crate::fault::{self, Step};
 use crate::hard_links::{finish_interrupted_saves, LinkJournal, LinkRecord};
-use crate::leftovers::{is_ours, remove_leftover_save_files, LeftoverKept};
+use crate::leftovers::{is_ours, remove_leftover_save_files, Kind, LeftoverKept, Scratch};
 use crate::safe_save::{stamp, SaveError, Target};
 use crate::save_settings::{SaveFailure, SaveSettings, SaveWarning};
 
@@ -61,17 +61,28 @@ struct World {
     new: PathBuf,
     store: Store,
     facts: FileFacts,
+    /// What the damaged file holds.
+    old: Vec<u8>,
+}
+
+/// Damaged for good: cut short, so that it no longer reads as media.
+fn cut_short() -> Vec<u8> {
+    OLD[..OLD.len() / 3].to_vec()
 }
 
 impl World {
     fn new(names: &[&str]) -> Self {
+        Self::holding(names, OLD.to_vec())
+    }
+
+    fn holding(names: &[&str], old: Vec<u8>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         for folder in ["library/a/b", "library/c", "private", "store", "elsewhere"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
-        let names: Vec<PathBuf> = names.iter().map(|n| root.join(n)).collect();
-        std::fs::write(&names[0], OLD).unwrap();
+        let names: Vec<PathBuf> = names.iter().map(|n| unique(&root, n)).collect();
+        std::fs::write(&names[0], &old).unwrap();
         for name in &names[1..] {
             std::fs::hard_link(&names[0], name).unwrap();
         }
@@ -85,6 +96,7 @@ impl World {
             names,
             new,
             facts,
+            old,
         }
     }
 
@@ -122,7 +134,7 @@ impl World {
             .collect();
         assert!(seen.windows(2).all(|w| w[0] == w[1]), "{context}: split");
         assert!(
-            seen[0].0 == OLD || seen[0].0 == NEW,
+            seen[0].0 == self.old || seen[0].0 == NEW,
             "{context}: neither the old file nor the new one"
         );
         seen[0].0 == NEW
@@ -136,6 +148,13 @@ impl World {
         assert!(!self.one_file("untouched"));
         assert_eq!(self.temporaries(), Vec::<PathBuf>::new());
         assert_eq!(file_facts(&self.names[0]).unwrap(), self.facts);
+        assert!(self.store.records().unwrap().is_empty());
+    }
+
+    /// As [`World::untouched`], for a file something else has been at.
+    fn untouched_but_for_the_change_time(&self) {
+        assert!(!self.one_file("untouched"));
+        assert_eq!(self.temporaries(), Vec::<PathBuf>::new());
         assert!(self.store.records().unwrap().is_empty());
     }
 
@@ -167,6 +186,20 @@ fn settings<'a>(root: &Path, store: &'a Store) -> SaveSettings<'a> {
     };
     settings.retries.immediate = 0;
     settings
+}
+
+/// `name` made unique to the folder `root`.
+///
+/// The processes these tests start can give their temporaries the same random
+/// part. This process then takes one test's temporary for another's, which it
+/// is holding, when both are for files of the same name (the names held are
+/// kept by name alone). So no two tests share a file name.
+fn unique(root: &Path, name: &str) -> PathBuf {
+    let folder = root.file_name().unwrap().to_string_lossy();
+    root.join(format!(
+        "{}-{folder}.m4a",
+        name.strip_suffix(".m4a").unwrap()
+    ))
 }
 
 fn temporaries(root: &Path) -> Vec<PathBuf> {
@@ -236,6 +269,14 @@ fn a_file_changed_since_it_was_checked_is_left_alone() {
         },
         FileFacts {
             identity: (w.facts.identity.0, w.facts.identity.1 + 1),
+            ..w.facts
+        },
+        FileFacts {
+            changed: Some(SystemTime::UNIX_EPOCH),
+            ..w.facts
+        },
+        FileFacts {
+            changed: None,
             ..w.facts
         },
     ] {
@@ -479,7 +520,7 @@ fn a_read_only_file_is_left_alone() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&w.names[0], permissions.clone()).unwrap();
     assert!(matches!(w.replace(), Err(SaveError::ReadOnly { .. })));
-    w.untouched();
+    w.untouched_but_for_the_change_time();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&w.names[0], permissions).unwrap();
@@ -519,7 +560,8 @@ fn the_old_files_permissions_are_kept() {
         for (path, bits) in [(&w.names[0], old), (&w.new, new)] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
         }
-        w.replace().unwrap();
+        let facts = file_facts(&w.names[0]).unwrap();
+        replace_with_checked(&w.names[0], &w.new, &facts, &w.settings(), None).unwrap();
         assert_eq!(mode(&w.names[0]), old);
         assert_eq!(mode(&w.new), new);
         w.replaced();
@@ -541,8 +583,9 @@ fn the_old_files_extended_attributes_are_kept() {
         return;
     }
     xattr::set(&w.new, "user.meedya.new", b"not wanted").ok();
-    // Setting an attribute changes neither length, time nor identity.
-    w.replace().unwrap();
+    // Setting an attribute moved the change time, so the facts are taken now.
+    let facts = file_facts(&w.names[0]).unwrap();
+    replace_with_checked(&w.names[0], &w.new, &facts, &w.settings(), None).unwrap();
     assert_eq!(
         xattr::get(&w.names[0], name).unwrap().as_deref(),
         Some(&b"the person's"[..])
@@ -652,9 +695,18 @@ fn an_unfinished_save_is_not_overtaken() {
 /// Crash at each step in turn. `failing` also makes one step fail, so that the
 /// undoing is crashed too; `two_step` is a drive without a one-step swap.
 fn crash_everywhere(names: &[&str], two_step: bool, failing: Option<Step>) -> usize {
+    crash_everywhere_holding(names, OLD.to_vec(), two_step, failing)
+}
+
+fn crash_everywhere_holding(
+    names: &[&str],
+    old: Vec<u8>,
+    two_step: bool,
+    failing: Option<Step>,
+) -> usize {
     let mut steps = 0;
     loop {
-        let w = World::new(names);
+        let w = World::holding(names, old.clone());
         let mut count = 0;
         let crashed = fault::with(
             move |step| {
@@ -693,15 +745,15 @@ fn crash_everywhere(names: &[&str], two_step: bool, failing: Option<Step>) -> us
 }
 
 /// After a crash, clean-up and finishing: one whole file under every name. If
-/// it is still the old one, it can be replaced, except in the one case below.
-/// What clean-up kept is only ever a copy of the new file, all or part.
+/// it is still the old one, it can be replaced. What clean-up kept is only ever
+/// a copy of the new file (all or part) or of the old one.
 fn recovered(w: &World, context: &str) {
     let new = w.one_file(context);
     assert!(w.store.records().unwrap().is_empty(), "{context}");
     for left in w.temporaries() {
         let bytes = std::fs::read(&left).unwrap();
         assert!(
-            NEW.starts_with(&bytes) || bytes == OLD,
+            NEW.starts_with(&bytes) || bytes == w.old,
             "{context}: {left:?}"
         );
     }
@@ -709,18 +761,18 @@ fn recovered(w: &World, context: &str) {
         return;
     }
     match w.replace() {
-        Ok(()) => assert!(w.one_file(context), "{context}"),
-        // A whole copy left beside one of several names, which clean-up keeps
-        // because it differs from the file: the names cannot then be replaced.
-        Err(SaveError::OtherUnfinishedSave { temporary, .. }) => {
-            assert!(w.names.len() > 1, "{context}");
-            // The copy itself or its lock file may be the one named.
-            let copy = temporary.with_extension("tmp");
-            assert_eq!(std::fs::read(copy).unwrap(), NEW, "{context}");
-            assert!(!w.one_file(context), "{context}");
+        Ok(()) => {}
+        // Finishing put names back, which moved the change time: the app
+        // checks the file again and takes new facts.
+        Err(SaveError::ChangedSinceChecked { .. }) => {
+            let facts = file_facts(&w.names[0]).unwrap();
+            assert_ne!(facts, w.facts, "{context}");
+            replace_with_checked(&w.names[0], &w.new, &facts, &w.settings(), None)
+                .unwrap_or_else(|e| panic!("{context}: {e}"));
         }
         Err(e) => panic!("{context}: {e}"),
     }
+    assert!(w.one_file(context), "{context}");
 }
 
 #[test]
@@ -823,32 +875,282 @@ fn beside_a_file_that_cannot_be_read_even_a_half_written_copy_is_kept() {
     assert_eq!(std::fs::read(&w.names[0]).unwrap(), NEW);
 }
 
-/// The gap D-033 records: a process stopped with a whole copy made, before the
-/// record of a save of several names, leaves a copy that clean-up keeps and
-/// that stops every later save of the file until it is gone.
+/// A process stopped before the record of a save of several names leaves a
+/// copy that records nothing and is held by nobody: it blocks no later save,
+/// whether or not clean-up can remove it.
 #[test]
-fn a_whole_copy_left_beside_several_names_blocks_them_until_it_goes() {
+fn a_copy_abandoned_beside_several_names_does_not_block_them() {
+    let _no_starts = fault::no_program_starts();
+    for old in [OLD.to_vec(), cut_short()] {
+        let steps = crash_everywhere_holding(&THREE, old.clone(), false, None);
+        assert!(steps > 10, "{steps}");
+
+        let w = World::holding(&THREE, old);
+        let stopped = fault::with(
+            |step| match step {
+                Step::Verified => fault::crash(),
+                _ => Ok(()),
+            },
+            || drop(w.replace()),
+        );
+        assert!(stopped.is_none());
+        let left = w.temporaries();
+        // Without any clean-up first.
+        w.replace().unwrap();
+        assert!(w.one_file("replaced beside a leftover"));
+        // Nothing was removed by the save.
+        assert_eq!(w.temporaries(), left);
+    }
+}
+
+#[test]
+fn anything_unclear_beside_a_name_still_blocks() {
+    let _no_starts = fault::no_program_starts();
+    let leave = |w: &World| {
+        let name = w.names[2].file_name().unwrap();
+        let folder = w.names[2].parent().unwrap();
+        let scratch = Scratch::new(folder, Kind::Copy, name).unwrap();
+        std::fs::write(scratch.path(), b"half").unwrap();
+        scratch
+    };
+    let blocked = |w: &World| {
+        let result = w.replace();
+        assert!(
+            matches!(result, Err(SaveError::OtherUnfinishedSave { .. })),
+            "{result:?}"
+        );
+        assert!(!w.one_file("blocked"));
+    };
+
+    // Held: a save is using it.
+    let w = World::new(&THREE);
+    let scratch = leave(&w);
+    blocked(&w);
+    drop(scratch);
+    w.replace().unwrap();
+
+    // No lock file.
+    let w = World::new(&THREE);
+    let mut scratch = leave(&w);
+    scratch.keep();
+    let copy = scratch.path().to_owned();
+    drop(scratch);
+    assert!(!copy.with_extension("lock").exists());
+    blocked(&w);
+
+    // A marked lock file.
+    let w = World::new(&THREE);
+    let mut scratch = leave(&w);
+    scratch.keep();
+    scratch.mark("unfinished").unwrap();
+    drop(scratch);
+    blocked(&w);
+
+    // A further name, whatever its lock file says.
+    let w = World::new(&THREE);
+    let folder = w.names[2].parent().unwrap();
+    let mut scratch = Scratch::new(folder, Kind::Link, w.names[2].file_name().unwrap()).unwrap();
+    std::fs::write(scratch.path(), b"x").unwrap();
+    scratch.keep();
+    scratch.mark("unfinished").unwrap();
+    drop(scratch);
+    blocked(&w);
+}
+
+// ============================================================
+// What counts as a change
+// ============================================================
+
+/// Long enough for the drive's clock to move on.
+fn tick() {
+    std::thread::sleep(Duration::from_millis(30));
+}
+
+fn put_modified_back(path: &Path, facts: &FileFacts) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(facts.modified.unwrap())
+        .unwrap();
+}
+
+/// Change a byte where it lies, then put the modification time back.
+fn edit_quietly(path: &Path, facts: &FileFacts) {
+    let mut bytes = std::fs::read(path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(path, bytes).unwrap();
+    put_modified_back(path, facts);
+}
+
+fn refused_as_changed(w: &World) {
+    let result = w.replace();
+    assert!(
+        matches!(result, Err(SaveError::ChangedSinceChecked { .. })),
+        "{result:?}"
+    );
+    assert_eq!(w.temporaries(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_edit_that_puts_length_and_time_back_is_still_a_change() {
+    let _no_starts = fault::no_program_starts();
+    let w = World::new(&ONE);
+    tick();
+    edit_quietly(&w.names[0], &w.facts);
+    let now = file_facts(&w.names[0]).unwrap();
+    assert_eq!(
+        (now.len, now.modified, now.identity),
+        (w.facts.len, w.facts.modified, w.facts.identity),
+        "only the change time may give it away"
+    );
+    assert_ne!(now.changed, w.facts.changed);
+    let theirs = std::fs::read(&w.names[0]).unwrap();
+    refused_as_changed(&w);
+    assert_eq!(std::fs::read(&w.names[0]).unwrap(), theirs);
+}
+
+#[test]
+fn the_apps_own_rename_or_permission_change_counts_too() {
+    let _no_starts = fault::no_program_starts();
+    // Renamed away and back.
+    let w = World::new(&ONE);
+    tick();
+    let aside = w.root.join("library/a/aside");
+    std::fs::rename(&w.names[0], &aside).unwrap();
+    std::fs::rename(&aside, &w.names[0]).unwrap();
+    refused_as_changed(&w);
+    w.untouched_but_for_the_change_time();
+
+    // Permissions set, even to what they were.
+    let w = World::new(&ONE);
+    tick();
+    let permissions = std::fs::metadata(&w.names[0]).unwrap().permissions();
+    std::fs::set_permissions(&w.names[0], permissions).unwrap();
+    refused_as_changed(&w);
+
+    // Tagged by the app.
+    let w = World::new(&ONE);
+    tick();
+    crate::migration::edit_tags_with(&w.names[0], &w.settings(), None, |t| {
+        t.set_comment("tagged")
+    })
+    .unwrap();
+    refused_as_changed(&w);
+}
+
+#[test]
+fn facts_without_a_change_time_replace_nothing() {
+    let _no_starts = fault::no_program_starts();
+    let w = World::new(&ONE);
+    let facts = FileFacts {
+        changed: None,
+        ..w.facts
+    };
+    assert!(replace_with_checked(&w.names[0], &w.new, &facts, &w.settings(), None).is_err());
+    w.untouched();
+    // As stored by something that did not note it.
+    let mut json = serde_json::to_value(w.facts).unwrap();
+    json.as_object_mut().unwrap().remove("changed");
+    assert_eq!(serde_json::from_value::<FileFacts>(json).unwrap(), facts);
+}
+
+#[test]
+fn a_quiet_edit_made_while_replacing_is_left_in_place() {
+    let _no_starts = fault::no_program_starts();
+    for at in [Step::Reserved, Step::Verified, Step::Rename(0)] {
+        let w = World::new(&ONE);
+        let (name, facts) = (w.names[0].clone(), w.facts);
+        tick();
+        let result = fault::with(
+            move |step| {
+                if step == at {
+                    edit_quietly(&name, &facts);
+                }
+                Ok(())
+            },
+            || w.replace(),
+        )
+        .unwrap();
+        assert!(matches!(result, Err(SaveError::Changed { .. })), "{at:?}");
+        assert_ne!(std::fs::read(&w.names[0]).unwrap(), NEW);
+        assert_eq!(w.temporaries(), Vec::<PathBuf>::new());
+    }
+}
+
+/// A try that renamed a name and put it back has moved the change time, so the
+/// next one asks for the file to be checked again.
+#[test]
+fn after_a_try_that_was_undone_new_facts_are_needed() {
     let _no_starts = fault::no_program_starts();
     let w = World::new(&THREE);
-    let stopped = fault::with(
+    tick();
+    let first = fault::with(
         |step| match step {
-            Step::Verified => fault::crash(),
+            Step::Rename(2) => Err(io::ErrorKind::TimedOut.into()),
             _ => Ok(()),
         },
-        || drop(w.replace()),
-    );
-    assert!(stopped.is_none());
-    w.clean();
-    assert!(matches!(
-        w.replace(),
-        Err(SaveError::OtherUnfinishedSave { .. })
-    ));
-    assert!(!w.one_file("blocked"));
-    for left in w.temporaries() {
-        std::fs::remove_file(left).unwrap();
-    }
-    w.replace().unwrap();
+        || w.replace(),
+    )
+    .unwrap();
+    assert!(matches!(first, Err(SaveError::Io { .. })), "{first:?}");
+    assert!(!w.one_file("undone"));
+    refused_as_changed(&w);
+    let facts = file_facts(&w.names[0]).unwrap();
+    replace_with_checked(&w.names[0], &w.new, &facts, &w.settings(), None).unwrap();
     w.replaced();
+}
+
+// ============================================================
+// Details that are not kept
+// ============================================================
+
+fn details_reported(w: &World) -> Vec<String> {
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |warning: &SaveWarning| {
+        if let SaveWarning::DetailNotKept { detail, .. } = warning {
+            told.borrow_mut().push(detail.clone());
+        }
+    };
+    let mut settings = w.settings();
+    settings.on_warning = Some(&tell);
+    let facts = file_facts(&w.names[0]).unwrap();
+    replace_with_checked(&w.names[0], &w.new, &facts, &settings, None).unwrap();
+    told.into_inner()
+}
+
+#[test]
+fn only_details_the_old_file_had_are_reported() {
+    let _no_starts = fault::no_program_starts();
+    let w = World::new(&ONE);
+    tick();
+    let told = details_reported(&w);
+    if cfg!(target_os = "macos") {
+        // A creation date every file has; nothing else was there to lose.
+        assert_eq!(told, ["the creation date"]);
+    } else if cfg!(target_os = "linux") {
+        assert_eq!(told, Vec::<String>::new());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_access_list_and_flags_are_reported_where_there_were_some() {
+    let w = World::new(&ONE);
+    for (program, args) in [
+        ("chmod", &["+a", "everyone allow read"][..]),
+        ("chflags", &["hidden"][..]),
+    ] {
+        let mut command = Command::new(program);
+        command.args(args).arg(&w.names[0]);
+        let status = fault::starting_program(|| command.status()).unwrap();
+        assert!(status.success(), "{program}");
+    }
+    let _no_starts = fault::no_program_starts();
+    tick();
+    let told = details_reported(&w);
+    assert!(told.contains(&"the access list".into()), "{told:?}");
+    assert!(told.iter().any(|d| d.contains("Hidden")), "{told:?}");
 }
 
 // ============================================================
@@ -870,7 +1172,7 @@ fn killed_replacer() {
     let wanted: usize = std::env::var(STEP).unwrap().parse().unwrap();
     let names: usize = std::env::var(NAMED).unwrap().parse().unwrap();
     let two_step = std::env::var_os(TWO_STEP).is_some();
-    let target = root.join(if names == 1 { ONE[0] } else { THREE[0] });
+    let target = unique(&root, if names == 1 { ONE[0] } else { THREE[0] });
     let store = Store(root.join("store"));
     let facts = file_facts(&target).unwrap();
     let ready = root.join("ready");
@@ -941,9 +1243,13 @@ fn kill_at(w: &World, step: usize, two_step: bool) -> Option<String> {
 }
 
 fn kill_everywhere(names: &[&str], two_step: bool) -> usize {
+    kill_everywhere_holding(names, OLD.to_vec(), two_step)
+}
+
+fn kill_everywhere_holding(names: &[&str], old: Vec<u8>, two_step: bool) -> usize {
     let mut step = 0;
     loop {
-        let w = World::new(names);
+        let w = World::holding(names, old.clone());
         let Some(at) = kill_at(&w, step, two_step) else {
             // It ran to its end.
             let _no_starts = fault::no_program_starts();
@@ -976,6 +1282,38 @@ fn a_killed_replacement_leaves_a_whole_file() {
 fn a_killed_replacement_never_splits_the_names() {
     for two_step in [false, true] {
         let steps = kill_everywhere(&THREE, two_step);
+        assert!(steps > 10, "{steps}");
+    }
+}
+
+/// The case that once locked a file out: a file that no longer reads as media,
+/// under several names, with the process killed while the copy was made.
+/// Nothing is cleaned up before the repair is tried again.
+#[test]
+fn a_repair_killed_while_copying_can_simply_be_run_again() {
+    // Which step that is.
+    let copied = (0..)
+        .find(|&step| {
+            let w = World::holding(&THREE, cut_short());
+            kill_at(&w, step, false).expect("the step exists") == "Copied"
+        })
+        .unwrap();
+    let w = World::holding(&THREE, cut_short());
+    assert_eq!(kill_at(&w, copied, false).as_deref(), Some("Copied"));
+    let _no_starts = fault::no_program_starts();
+    assert!(!w.temporaries().is_empty());
+    w.replace().unwrap();
+    assert!(w.one_file("run again"));
+    // The old leftover is judged against a whole file now: a copy that matches
+    // goes.
+    w.clean();
+    assert_eq!(w.temporaries(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_killed_repair_of_an_unreadable_file_never_locks_it_out() {
+    for two_step in [false, true] {
+        let steps = kill_everywhere_holding(&THREE, cut_short(), two_step);
         assert!(steps > 10, "{steps}");
     }
 }

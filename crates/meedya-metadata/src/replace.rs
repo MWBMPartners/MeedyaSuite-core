@@ -17,7 +17,7 @@
 //
 // Consumers: MeedyaDL (repairing a download that failed its check).
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::SystemTime;
@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::fault::{self, Step};
 use crate::leftovers::{folder_of, Kind, Scratch};
-use crate::safe_save::{io_error, keep_details, publish_copy, stamp, SaveError, Target};
+use crate::safe_save::{
+    change_time, io_error, keep_details, publish_copy, stamp, SaveError, Target,
+};
 use crate::save_settings::{with_retries, PendingRetry, SaveFailure, SaveSettings};
 
 const CHUNK: usize = 1024 * 1024;
@@ -34,8 +36,11 @@ const CHUNK: usize = 1024 * 1024;
 /// What tells one state of a file from another. Note it when the file is
 /// checked; an app may store it to repair the file in a later run.
 ///
-/// A change that leaves the length, the modification time and the identity all
-/// as they were is not seen, nor is a change to attributes alone.
+/// The change time moves with any change to the file, and a program cannot set
+/// it back: an edit that restores the length and the modification time is
+/// seen. So is a rename, a new tag, a changed permission or attribute, or a
+/// further name, including one the app itself makes: take the facts after the
+/// app's own last change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub len: u64,
@@ -43,6 +48,10 @@ pub struct FileFacts {
     pub modified: Option<SystemTime>,
     /// Volume and file number; `(0, 0)` when the drive gives none.
     pub identity: (u64, u64),
+    /// The change time (Unix `ctime`, Windows `ChangeTime`). `None` when the
+    /// drive gives none: the file then cannot be shown to be unchanged, and is
+    /// never replaced.
+    pub changed: Option<SystemTime>,
 }
 
 /// The facts of the file at `path`, symbolic links followed.
@@ -52,6 +61,7 @@ pub fn file_facts(path: &Path) -> io::Result<FileFacts> {
         len: stamp.len,
         modified: stamp.modified(),
         identity: stamp.identity,
+        changed: change_time(path)?,
     })
 }
 
@@ -69,9 +79,13 @@ pub fn file_facts(path: &Path) -> io::Result<FileFacts> {
 /// good copy.
 ///
 /// Except where the error says otherwise ([`SaveError::Incomplete`]), a failure
-/// leaves the file as it was. [`SaveError::ChangedSinceChecked`] is final. A
-/// failure to try again later is returned as for any save; give its
+/// leaves the file's content as it was. [`SaveError::ChangedSinceChecked`] is
+/// final. A failure to try again later is returned as for any save; give its
 /// [`PendingRetry`] back as `previous`, with the same `expected`.
+///
+/// A failed try that had already renamed the file or one of its names, and put
+/// it back, has moved its change time: the next try, an immediate one too,
+/// reports `ChangedSinceChecked`. Check the file again and take new facts.
 ///
 /// If a run was stopped after the swap, the file no longer matches `expected`
 /// and this reports it as changed: a caller resuming a repair should first
@@ -95,18 +109,23 @@ fn replace_once(
     settings: &SaveSettings<'_>,
 ) -> Result<(), SaveError> {
     // Locks the file and refuses one with an unfinished save.
-    let target = Target::open(path, settings)?;
+    let mut target = Target::open(path, settings)?;
     let found = target.stamp();
     let now = FileFacts {
         len: found.len,
         modified: found.modified(),
         identity: found.identity,
+        changed: change_time(target.path())
+            .map_err(|e| io_error(path, "read the file details", e))?,
     };
-    // With neither a time nor an identity, a length is not enough to go on.
-    let blind = now.modified.is_none() && now.identity == (0, 0);
+    // Without a change time, or with neither a modification time nor an
+    // identity, "unchanged" cannot be shown, so the file counts as changed.
+    let blind = now.changed.is_none() || (now.modified.is_none() && now.identity == (0, 0));
     if now != *expected || blind {
         return Err(SaveError::ChangedSinceChecked { path: path.into() });
     }
+    // Looked at again just before the swap.
+    target.watch_change_time(now.changed);
 
     let reading = |e| io_error(path, "read the new copy", e);
     let (source, _) = stamp(new_file).map_err(reading)?;
@@ -160,7 +179,7 @@ fn replace_once(
     }
     step(Step::Changed, "compare the copy with the new file")?;
 
-    let mut lost = other_details(target.path(), temp.path());
+    let mut lost = other_details(target.path(), &metadata, temp.path());
     lost.extend(keep_details(target.path(), &metadata, temp.path()));
     if settings.keep_modification_time {
         let kept = fault::at(Step::Details)
@@ -238,11 +257,14 @@ fn same_content(a: &Path, b: &Path, settings: &SaveSettings<'_>) -> io::Result<O
     }
 }
 
-/// The details `keep_details` leaves to the copying of a file, which here
-/// copies the new file's content alone. Returns what could not be carried
-/// over.
+/// The details of the old file that `keep_details` leaves to the copying of a
+/// file, which here copies the new file's content alone. Carries over what it
+/// can; returns what the old file had and the copy does not.
 #[cfg(target_os = "macos")]
-fn other_details(original: &Path, copy: &Path) -> Vec<String> {
+fn other_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+    use std::os::macos::fs::MetadataExt;
+    /// Set by the file system for its own use, not by a person.
+    const COMPRESSED_OR_TRACKED: u32 = 0x20 | 0x40;
     let mut lost = Vec::new();
     match xattr::list(original) {
         Ok(names) => {
@@ -257,21 +279,111 @@ fn other_details(original: &Path, copy: &Path) -> Vec<String> {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
         Err(e) => lost.push(format!("the extended attributes ({e})")),
     }
-    lost.push("any access list, the creation date and file flags such as Hidden".into());
+    match has_access_list(original) {
+        Some(false) => {}
+        Some(true) => lost.push("the access list".into()),
+        None => lost.push("any access list (it could not be looked for)".into()),
+    }
+    let flags = metadata.st_flags() & !COMPRESSED_OR_TRACKED;
+    if flags != 0 {
+        lost.push(format!("the file flags (such as Hidden: {flags:#x})"));
+    }
+    lost.extend(creation_date_lost(metadata, copy));
     lost
 }
 
-#[cfg(windows)]
-fn other_details(_: &Path, _: &Path) -> Vec<String> {
-    vec![
-        "any access list, extra data streams, the creation date and attributes such as Hidden"
-            .into(),
-    ]
+/// `None`: it cannot be told.
+#[cfg(target_os = "macos")]
+fn has_access_list(path: &Path) -> Option<bool> {
+    use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+    use std::os::unix::ffi::OsStrExt;
+    const ACL_TYPE_EXTENDED: c_uint = 0x100;
+    extern "C" {
+        fn acl_get_file(path: *const c_char, kind: c_uint) -> *mut c_void;
+        fn acl_free(list: *mut c_void) -> c_int;
+    }
+    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `name` is a NUL-ended string that outlives the call.
+    let list = unsafe { acl_get_file(name.as_ptr(), ACL_TYPE_EXTENDED) };
+    if list.is_null() {
+        // "No such entry": the file has no list.
+        let none = io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
+        return none.then_some(false);
+    }
+    // SAFETY: `list` came from `acl_get_file` and is freed once.
+    unsafe { acl_free(list) };
+    Some(true)
 }
 
-/// On Linux `keep_details` carries the extended attributes over.
+#[cfg(windows)]
+fn other_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+    use std::os::windows::fs::MetadataExt;
+    /// Hidden, system, and "do not index".
+    const ATTRIBUTES: u32 = 0x2 | 0x4 | 0x2000;
+    // Whether the old file had its own access list is not looked into, so this
+    // is said every time.
+    let mut lost = vec!["any access list set on the file itself".to_string()];
+    let kept = std::fs::metadata(copy).map_or(0, |m| m.file_attributes());
+    let attributes = metadata.file_attributes() & ATTRIBUTES & !kept;
+    if attributes != 0 {
+        lost.push(format!(
+            "the file attributes (such as Hidden: {attributes:#x})"
+        ));
+    }
+    match has_extra_streams(original) {
+        Some(false) => {}
+        Some(true) => lost.push("the extra data streams".into()),
+        None => lost.push("any extra data streams (they could not be looked for)".into()),
+    }
+    lost.extend(creation_date_lost(metadata, copy));
+    lost
+}
+
+/// Whether a file holds data beside its content. `None`: it cannot be told.
+#[cfg(windows)]
+fn has_extra_streams(path: &Path) -> Option<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+        WIN32_FIND_STREAM_DATA,
+    };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the structure is numbers and an array of numbers.
+    let mut found: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
+    let buffer = std::ptr::addr_of_mut!(found).cast();
+    // SAFETY: `name` ends in a zero and `buffer` is the structure this level
+    // of information fills; both outlive the calls.
+    let search = unsafe { FindFirstStreamW(name.as_ptr(), FindStreamInfoStandard, buffer, 0) };
+    if search == INVALID_HANDLE_VALUE {
+        // SAFETY: reads the calling thread's last error.
+        let error = unsafe { GetLastError() };
+        // "End of file": no streams at all.
+        return (error == ERROR_HANDLE_EOF).then_some(false);
+    }
+    // The first is the content; any second one is extra.
+    // SAFETY: `search` is open, and is closed once, below.
+    let second = unsafe { FindNextStreamW(search, buffer) } != 0;
+    // SAFETY: reads the calling thread's last error.
+    let ended = !second && unsafe { GetLastError() } == ERROR_HANDLE_EOF;
+    // SAFETY: as above.
+    unsafe { FindClose(search) };
+    (second || ended).then_some(second)
+}
+
+/// The creation date is not carried over; say so when the old file had one
+/// that the copy does not share.
+#[cfg(any(target_os = "macos", windows))]
+fn creation_date_lost(metadata: &Metadata, copy: &Path) -> Option<String> {
+    let old = metadata.created().ok()?;
+    let new = std::fs::metadata(copy).and_then(|m| m.created());
+    (new.ok() != Some(old)).then(|| "the creation date".into())
+}
+
+/// On Linux `keep_details` carries the extended attributes (access lists among
+/// them) over.
 #[cfg(not(any(target_os = "macos", windows)))]
-fn other_details(_: &Path, _: &Path) -> Vec<String> {
+fn other_details(_: &Path, _: &Metadata, _: &Path) -> Vec<String> {
     Vec::new()
 }
 

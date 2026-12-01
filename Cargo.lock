@@ -1080,6 +1080,7 @@ dependencies = [
  "time",
  "toml",
  "winapi-util",
+ "windows-sys 0.61.2",
  "xattr",
 ]
 

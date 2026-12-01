@@ -105,8 +105,9 @@ pub(crate) fn is_ours(name: &OsStr) -> bool {
 
 /// A temporary or lock file beside the file called `name` in `folder` that
 /// says a save of it is unfinished: with `any`, any of ours (but what a closed
-/// save kept); otherwise only a further name, which only a recorded save of
-/// several names makes. `own` is the running save's copy.
+/// save kept, and a copy [`abandoned`] before anything was recorded);
+/// otherwise only a further name, which only a recorded save of several names
+/// makes. `own` is the running save's copy.
 pub(crate) fn unfinished_beside(
     folder: &Path,
     name: &OsStr,
@@ -125,11 +126,30 @@ pub(crate) fn unfinished_beside(
             Kind::Copy => any,
             Kind::Kept => false,
         };
-        if counts && hash == wanted && Path::new(&file).file_stem() != own {
+        if counts
+            && hash == wanted
+            && Path::new(&file).file_stem() != own
+            && !(kind == Kind::Copy && abandoned(&folder.join(&file).with_extension(LOCK)))
+        {
             return Ok(Some(folder.join(file)));
         }
     }
     Ok(None)
+}
+
+/// Whether a copy was left by a save that ended before anything was recorded:
+/// its lock file is there, unmarked, and held by nobody. A recorded save has
+/// further names beside every name, which count on their own, so such a copy
+/// cannot mean that names are split. Anything unclear (no lock file, a drive
+/// that cannot lock) is not abandoned. Nothing is removed here.
+fn abandoned(lock_path: &Path) -> bool {
+    if lock_path.file_name().is_some_and(|n| live().contains(n)) {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().write(true).open(lock_path) else {
+        return false;
+    };
+    lock(&file).unwrap_or(false) && file.metadata().is_ok_and(|m| m.len() == 0)
 }
 
 /// Lock names held by this process. A file lock alone does not stop the same
