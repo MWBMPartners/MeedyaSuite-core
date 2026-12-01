@@ -29,6 +29,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # The checking tests (`meedya-metadata`, feature `ffmpeg`) make their
+      # files with FFmpeg. MEEDYA_REQUIRE_FFMPEG below makes them fail, rather
+      # than do nothing, if it is missing.
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
       - name: Decision register shape
         run: python3 tools/audit-checks/check_decisions_recorded.py
 
@@ -39,6 +49,8 @@ jobs:
         run: cargo build --workspace --all-features --locked
 
       - name: cargo test --workspace
+        env:
+          MEEDYA_REQUIRE_FFMPEG: "1"
         run: cargo test --workspace --all-features --locked
 
       # Clippy is informational for now: the existing tree has pre-existing
