@@ -494,6 +494,50 @@ save is finished, drop its pending retry.
 on disk). Paths that are not valid Unicode cannot be stored by `serde`, and such
 a save is then refused.
 
+### Replacing a damaged file
+
+`replace_with_checked(path, new_file, expected, settings, previous)` puts a new
+copy, which the app has checked, in the place of a file that failed its check
+([D-033](decisions/033-replace-damaged-file.md)). **The old content is not
+kept**, so it may be used only for a file that is not a good copy.
+
+1. When the file is checked, the app notes `file_facts(path)`: length,
+   modification time and file identity. It can store them for a later run.
+2. The file is locked and refused as for any save (read-only, busy, an
+   unfinished save of this file by any app).
+3. If its facts are no longer `expected`, nothing changes
+   (`ChangedSinceChecked`, never retried). The same where the drive gives
+   neither a time nor an identity. A change that leaves all three as they were,
+   and a change to attributes alone, is not seen.
+4. `new_file` is copied to a temporary name beside the file, flushed and
+   compared byte for byte; it is only read, and stays where it is. It is
+   refused if it is the file itself.
+5. The copy gets the old file's permissions, owner and group, and on Linux and
+   macOS its extended attributes. What cannot be carried over is reported
+   (`DetailNotKept`); on macOS and Windows every replacement reports the access
+   list, creation date and similar details, which are the new copy's. The
+   modification date follows `keep_modification_time`.
+6. The facts are looked at once more and the copy is swapped in, in one step or
+   safely in two, under every name of a hard-linked file or none (this needs the
+   app's record store and the folders holding the names). A symbolic link stays,
+   and the file it points to is replaced.
+
+Core does not check media here: the app vouches for `new_file`.
+
+After a crash, finish recorded saves and clean up as for any save. Some things
+are worth knowing:
+
+- Clean-up **keeps** a whole copy left beside the file (it may be the only good
+  copy), and keeps even a half-written one where the damaged file no longer
+  reads as media.
+- For a file with **several names**, such a kept copy, left by a process stopped
+  before the save was recorded, stops every later save of that file
+  (`OtherUnfinishedSave`) until it is removed. A file with one name is not
+  affected.
+- A process stopped just after the swap leaves a file that no longer matches
+  `expected`. A caller resuming a repair should first compare the file with its
+  new copy.
+
 ### Writing code that lasts
 
 Build the settings from the default, naming only what the app sets:

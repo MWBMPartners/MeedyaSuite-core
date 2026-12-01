@@ -295,3 +295,13 @@ After review of the first version (`edafb17`):
 - A fragmented MP4 cut between fragments is not detected (documented, with a test).
 - Tests only: the test that starts programs no longer does so while a test that depends on file locks is running.
 - Not independently reviewed since these changes.
+
+---
+
+## 2026-12-01 — replacing a damaged download (#125)
+
+- The maintainer approved MeedyaDL repairing a failed download by itself, without holding the damaged file (D-033).
+- `replace_with_checked` and `file_facts` (`replace.rs`): same lock, refusals and hard-link rules as a save; `ChangedSinceChecked` when the file is not as it was checked. Publishing is now shared with saves (`publish_copy`).
+- On macOS the old file's extended attributes are carried over here; access list and creation date are reported as not kept.
+- Known gaps: a crash can leave a whole copy that blocks later saves of a file with several names; a crash after the swap reads as "changed".
+- Not independently reviewed.

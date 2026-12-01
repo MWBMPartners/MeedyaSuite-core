@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-11-30 (issue #125: new-file checking, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-11-30 (issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 348 | Stable (two co-existing surfaces); `check` is new |
+| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 378 | Stable (two co-existing surfaces); `check` is new |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 859 tests passing, 1 ignored** (2026-11-30, all features, with FFmpeg present; only the `meedya-metadata` row was recounted).
+**Total: 889 tests passing, 1 ignored** (2026-11-30, all features, with FFmpeg present; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -337,6 +337,7 @@ pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_m
                     plan_writes, write_migrating, KeptReason, MigrationReport,
                     MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
+pub use replace::{file_facts, replace_with_checked, FileFacts};
 pub use safe_save::SaveError;
 pub use save_settings::{after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure,
                         SaveSettings, SaveWarning};
@@ -359,6 +360,20 @@ old name in it to its new name (`write_migrating`, or
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
 - **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
+
+#### Replacing a damaged file
+
+```rust
+pub struct FileFacts { pub len: u64, pub modified: Option<SystemTime>, pub identity: (u64, u64) }
+pub fn file_facts(path: &Path) -> io::Result<FileFacts>;
+pub fn replace_with_checked(path: &Path, new_file: &Path, expected: &FileFacts,
+    settings: &SaveSettings<'_>, previous: Option<&PendingRetry>) -> Result<(), SaveFailure>;
+```
+
+Puts a copy the app has checked in the place of a damaged file, only while the
+file is still as `expected`; the old content is not kept (D-033). New error:
+`SaveError::ChangedSinceChecked` (permanent). Rules and limits:
+[`tags.md`](tags.md#replacing-a-damaged-file).
 
 #### Checking new files (`check`)
 

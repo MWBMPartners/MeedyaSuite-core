@@ -49,6 +49,8 @@ Two surfaces coexist by design:
 
 **Checking new files** (#125, D-032): `check` (results, depths, retries; always built) and `FfmpegChecker` (feature `ffmpeg`, runs the app's FFmpeg; `check-ffmpeg` on `meedya-core`). Reads files only. Rules: [docs/checking.md](../docs/checking.md).
 
+**Replacing a damaged file** (#125, D-033): `replace_with_checked` swaps in a checked copy only while the file is unchanged; the old content is not kept. [docs/tags.md](../docs/tags.md#replacing-a-damaged-file).
+
 **Saving** (D-015 to D-018 and D-022 to D-031, binding): never in place; one cross-process lock per file; `hard_links` replaces every name of a hard-linked file or none; `leftovers` cleans up temporaries; apps supply `SaveSettings` ([docs/tags.md](../docs/tags.md#how-saving-works)).
 
 **Adding a new tag**: edit `tags.toml`, zero Rust changes (PROMPTS.md has the template).
