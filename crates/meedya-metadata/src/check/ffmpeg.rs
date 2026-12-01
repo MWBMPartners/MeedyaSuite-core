@@ -33,6 +33,9 @@ const DRAIN: Duration = Duration::from_secs(10);
 const MOST_ANSWER: usize = 4 * 1024 * 1024;
 /// The longest line read; the rest of a longer line is dropped.
 const MOST_LINE: usize = 16 * 1024;
+/// How far short of the end the last position may be for the whole length to
+/// count as played: FFmpeg reports where the last packet or two began.
+const WHOLE_LENGTH_MS: u64 = 250;
 
 /// Limits and tolerances.
 ///
@@ -163,6 +166,9 @@ impl FfmpegChecker {
         command.args([
             "-v",
             level,
+            // The file only: nothing in it may send a program elsewhere.
+            "-protocol_whitelist",
+            "file",
             "-show_entries",
             "format=duration:stream=index,codec_type,codec_name,duration\
              :stream_disposition=attached_pic",
@@ -239,25 +245,32 @@ impl FfmpegChecker {
             sound: (!list.sound.is_empty()).then_some(Depth::Off),
             picture: (!list.picture.is_empty()).then_some(Depth::Off),
         };
-        let length = match list.length_ms {
-            Some(length) if length > output::NO_LENGTH_MS => length,
-            _ => {
-                return Err(End::failed(Part::Structure, "the file has no length"));
-            }
-        };
+        // A file may state no length at all, as some streamed Matroska and
+        // WebM files do not: its tracks are then read, and only the length is
+        // not compared.
+        let no_tracks = list.sound.is_empty() && list.picture.is_empty();
+        match list.length_ms {
+            Some(length) if length > output::NO_LENGTH_MS => {}
+            None if !no_tracks => report.notes.push(
+                "the length was not compared: the file does not state it, so a missing end \
+                 may not be noticed"
+                    .into(),
+            ),
+            _ => return Err(End::failed(Part::Structure, "the file has no length")),
+        }
         if request.expect.has_sound == Some(true) && list.sound.is_empty() {
             return Err(End::failed(Part::Structure, "no sound track"));
         }
         if request.expect.kind == Some(MediaKind::Video) && list.picture.is_empty() {
             return Err(End::failed(Part::Structure, "no picture track"));
         }
-        if list.sound.is_empty() && list.picture.is_empty() {
+        if no_tracks {
             // Nothing could be played, so nothing may be said to have passed.
             return Err(End::Stop(Stop::CouldNot(CannotRun::Unsupported {
                 what: "a file with no sound or picture track".into(),
             })));
         }
-        if let Some(expected) = request.expect.length_ms {
+        if let (Some(expected), Some(length)) = (request.expect.length_ms, list.length_ms) {
             if output::differs(
                 expected,
                 length,
@@ -321,6 +334,9 @@ impl FfmpegChecker {
             "-xerror",
             "-progress",
             "pipe:1",
+            // For the input only; it also covers anything the file refers to.
+            "-protocol_whitelist",
+            "file",
             "-i",
         ]);
         command.arg(&input.argument);
@@ -367,7 +383,29 @@ impl FfmpegChecker {
             Part::Picture if picture.is_some() => report.ran.picture = picture,
             _ => {}
         };
-        match output::judge(finished.exit, &finished.errors) {
+        // Apple's ALAC encoder can end a file with an empty packet, which
+        // FFmpeg reports as invalid. Passed over only when that is all that is
+        // wrong, only the sound was read, and it played its whole length.
+        let empty_packet = sound == Some(Depth::Full)
+            && picture.is_none()
+            && matches!(list.sound.as_slice(), [track] if track.codec == "alac")
+            && finished.exit != Exit::Crashed
+            && finished.errors.only_an_empty_alac_packet()
+            && list.length_ms.is_some()
+            && output::expected_end(list, true, false)
+                .zip(report.played_ms)
+                .is_some_and(|(end, played)| end.saturating_sub(played) <= WHOLE_LENGTH_MS);
+        let verdict = if empty_packet {
+            report.notes.push(
+                "FFmpeg reported one empty ALAC packet (\"invalid samples per frame: 0\"), \
+                 as at the end of some files from Apple's encoder; the whole length played"
+                    .into(),
+            );
+            Verdict::Clean
+        } else {
+            output::judge(finished.exit, &finished.errors)
+        };
+        match verdict {
             Verdict::CouldNot(why) => return Err(End::StopAt(part, Stop::CouldNot(why))),
             Verdict::Failed { reason } => {
                 let first = finished.errors.kept.first().map_or("", String::as_str);
@@ -395,7 +433,17 @@ impl FfmpegChecker {
 
         // 3. Did the pass reach the end? Only sound is held to this: without
         // it, the last position reported is well short of a slow picture's end.
-        if sound.is_some() {
+        if list.length_ms.is_none() {
+            // Said already. A position is still needed to know sound was read.
+            if sound.is_some() && report.played_ms.is_none() {
+                return Err(End::StopAt(
+                    part,
+                    Stop::CouldNot(CannotRun::ToolFailed {
+                        detail: "ffmpeg did not report how far it got".into(),
+                    }),
+                ));
+            }
+        } else if sound.is_some() {
             let Some(end) = output::expected_end(list, true, picture.is_some()) else {
                 report.notes.push(
                     "the length was not compared: the file does not say how long its sound is"

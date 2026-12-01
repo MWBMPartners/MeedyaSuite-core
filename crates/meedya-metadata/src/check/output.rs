@@ -188,6 +188,18 @@ const TOOL_PROBLEM: &[&str] = &[
     "error while loading shared libraries",
 ];
 
+/// What Apple's ALAC encoder sets off: its files can end in an empty packet.
+const EMPTY_ALAC_PACKET: &str = "invalid samples per frame: 0";
+
+/// What FFmpeg 6.1 and 9 print after that one message.
+const AFTER_EMPTY_ALAC_PACKET: &[&str] = &[
+    "Decoding error: Invalid data found when processing input",
+    "Error processing packet in decoder: Invalid data found when processing input",
+    "Decoder thread returned error: Invalid data found when processing input",
+    "Task finished with error code: -1094995529 (Invalid data found when processing input)",
+    "Terminating thread with return code -1094995529 (Invalid data found when processing input)",
+];
+
 /// The error lines of one run: the first few are kept, and every line is
 /// looked at for the messages that mean "could not check".
 #[derive(Debug, Clone, Default)]
@@ -204,6 +216,9 @@ pub(super) struct ErrorLines {
     pub estimated_length: bool,
     unreadable: Option<String>,
     tool: Option<String>,
+    empty_alac_packets: u32,
+    /// A line that is neither that message nor what follows from it.
+    beside_empty_alac_packets: bool,
 }
 
 impl ErrorLines {
@@ -222,6 +237,15 @@ impl ErrorLines {
         }
         if line.trim().is_empty() {
             return;
+        }
+        let said = without_prefixes(&line).trim_end();
+        if line.starts_with("[alac @ ") && said == EMPTY_ALAC_PACKET {
+            self.empty_alac_packets = self.empty_alac_packets.saturating_add(1);
+        } else if !((line.starts_with("[aist#") || line.starts_with("[dec:alac @ "))
+            && (line.contains("/alac @ ") || line.contains("[dec:alac @ "))
+            && AFTER_EMPTY_ALAC_PACKET.contains(&said))
+        {
+            self.beside_empty_alac_packets = true;
         }
         let lower = line.to_lowercase();
         if self.unsupported.is_none() && no_decoder(&lower) {
@@ -251,6 +275,12 @@ impl ErrorLines {
 
     pub(super) fn is_empty(&self) -> bool {
         self.kept.is_empty()
+    }
+
+    /// Whether the one thing wrong is a single empty ALAC packet: that
+    /// message once, and nothing but what FFmpeg prints because of it.
+    pub(super) fn only_an_empty_alac_packet(&self) -> bool {
+        self.empty_alac_packets == 1 && !self.beside_empty_alac_packets
     }
 
     /// Why the lines mean "could not check", if they do. A missing decoder
@@ -713,6 +743,49 @@ mod tests {
         assert!(!lines(&warnings).estimated_length);
         warnings.push("[mp3 @ 0x1] Estimating duration from bitrate, this may be inaccurate");
         assert!(lines(&warnings).estimated_length);
+    }
+
+    #[test]
+    fn only_a_lone_empty_alac_packet_is_recognised() {
+        let cause = "[alac @ 0x1] invalid samples per frame: 0";
+        // As FFmpeg 9 and as FFmpeg 6.1 say it.
+        let nine = [
+            cause,
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Decoding error: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Error processing packet in decoder: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Task finished with error code: -1094995529 (Invalid data found when processing input)",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Terminating thread with return code -1094995529 (Invalid data found when processing input)",
+        ];
+        let six = [
+            cause,
+            "[aist#0:0/alac @ 0x2] Decoding error: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] Error processing packet in decoder: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] Decoder thread returned error: Invalid data found when processing input",
+        ];
+        assert!(lines(&nine).only_an_empty_alac_packet());
+        assert!(lines(&six).only_an_empty_alac_packet());
+        for other in [
+            // A second one, another count, and any other complaint.
+            cause,
+            "[alac @ 0x1] invalid samples per frame: 951730760",
+            "[alac @ 0x1] invalid samples per frame: 01",
+            "[alac @ 0x1] no end tag found. incomplete packet.",
+            "[aist#0:0/alac @ 0x2] Error submitting packet to decoder: Invalid data found when processing input",
+            "[aist#0:1/aac @ 0x2] Decoding error: Invalid data found when processing input",
+            "[in#0/mov,mp4 @ 0x2] corrupt input packet in stream 0",
+            "Error while filtering: Invalid data found when processing input",
+        ] {
+            let mut all = six.to_vec();
+            all.push(other);
+            assert!(!lines(&all).only_an_empty_alac_packet(), "{other}");
+        }
+        // Even beyond the lines that are kept.
+        let mut many = nine.to_vec();
+        many.extend([nine[1]; 40]);
+        many.push("[aac @ 0x1] broken");
+        assert!(!lines(&many).only_an_empty_alac_packet());
+        assert!(!lines(&six[1..]).only_an_empty_alac_packet());
+        assert!(!ErrorLines::default().only_an_empty_alac_packet());
     }
 
     #[test]

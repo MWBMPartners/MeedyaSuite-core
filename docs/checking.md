@@ -105,7 +105,8 @@ did not run.
 
 The app supplies both programs. Each path is made absolute and passed as
 `file:<path>`, so no file name is read as an option or an address. Nothing goes
-through a shell. `FFREPORT` and forced colour are removed from the environment.
+through a shell. `-protocol_whitelist file` keeps both programs to files, so
+nothing named inside a file can send them to a network. `FFREPORT` and forced colour are removed from the environment.
 
 If every depth is `off`, no program is started and the result is
 `below_standard`.
@@ -113,7 +114,7 @@ If every depth is `off`, no program is started and the result is
 ### 1. The stream list (60 s limit)
 
 ```
-ffprobe -v error -show_entries format=duration:stream=index,codec_type,codec_name,duration:stream_disposition=attached_pic -of json -- file:<path>
+ffprobe -v error -protocol_whitelist file -show_entries format=duration:stream=index,codec_type,codec_name,duration:stream_disposition=attached_pic -of json -- file:<path>
 ```
 
 | Found | Result |
@@ -122,7 +123,8 @@ ffprobe -v error -show_entries format=duration:stream=index,codec_type,codec_nam
 | It stops without a message, crashes, or answers something else | `tool_failed` |
 | "No such file", "Permission denied", "busy", a drive error | `unreadable` |
 | Any other message with a failure | `failed`, structure: "FFmpeg cannot read the file's structure: …" |
-| No length, or 0.1 s or less | `failed`, structure: "the file has no length" |
+| A stated length of 0.1 s or less, or no length and no tracks | `failed`, structure: "the file has no length" |
+| Tracks, but no stated length (some streamed Matroska and WebM files) | The pass is run; only the length is not compared, and a note says so |
 | Sound expected, none there | `failed`, structure: "no sound track" |
 | A video expected, no picture there | `failed`, structure: "no picture track" |
 | Neither sound nor picture, and neither expected | `unsupported`: nothing could be played, so nothing may pass |
@@ -130,7 +132,7 @@ ffprobe -v error -show_entries format=duration:stream=index,codec_type,codec_nam
 ### 2. One pass over the file
 
 ```
-ffmpeg -nostdin -hide_banner -nostats -v error -xerror -progress pipe:1 -i file:<path> <maps> -sn -dn -f null -
+ffmpeg -nostdin -hide_banner -nostats -v error -xerror -progress pipe:1 -protocol_whitelist file -i file:<path> <maps> -sn -dn -f null -
 ```
 
 - Sound: `-map 0:a`, decoded for `full`, `-c:a copy` for `quick`, left out for `off`.
@@ -148,6 +150,15 @@ cancel flag is looked at at least every 100 ms. The program has always ended
 before the check returns.
 
 ### 3. Judging
+
+One exception comes first. Apple's ALAC encoder (FFmpeg's `alac_at`) can end a
+file with an empty packet, which FFmpeg reports as "invalid samples per frame:
+0". It is a note, not a failure, only when **all** of this holds: that message
+appears once; every other line is one FFmpeg prints because of it; only the
+sound was read, decoded, from a file with one sound track, ALAC; and the
+position reached is within 250 ms of the stated length. Otherwise the file is
+judged as below. (In a video whose picture is read in the same pass it is not
+passed over, because the sound's own end cannot then be seen.)
 
 In this order:
 
@@ -207,6 +218,9 @@ The 60 s limit on the stream list and on `ffmpeg -version` is fixed.
 - An **Ogg file** (Opus, Vorbis) cut short states its new, shorter length, and
   FFmpeg says nothing. It passes. An expected length adds a note.
 - A file whose length is only estimated, cut short at a clean point, passes.
+- A **fragmented MP4** cut between two fragments states its new, shorter length,
+  as Ogg does, and passes. An expected length adds a note.
+- A file that states no length, cut at a clean point, may pass.
 - Sound missing from the end of a video is hidden by a longer picture when both
   are read together, unless FFmpeg reports an error.
 - A quick check of a picture does not show that it plays.

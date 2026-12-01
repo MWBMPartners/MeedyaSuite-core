@@ -305,6 +305,148 @@ fn audio_that_ends_early_without_an_error_fails_on_its_length() {
     }
 }
 
+/// Three seconds from Apple's own ALAC encoder (`ffmpeg -f lavfi -i
+/// sine=duration=3 -ac 1 -c:a alac_at -movflags +faststart -f ipod`): it ends
+/// in an empty packet.
+const EMPTY_FINAL_PACKET: &[u8] = include_bytes!("fixtures/alac-empty-final.m4a");
+
+#[test]
+fn an_empty_final_alac_packet_is_only_a_note() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    let path = folder.path("apple.m4a");
+    std::fs::write(&path, EMPTY_FINAL_PACKET).unwrap();
+    // FFmpeg does complain about it, so the test still tests something.
+    let plain = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+        .arg(&path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&plain.stderr).contains("invalid samples per frame: 0"),
+        "this FFmpeg no longer complains"
+    );
+    let report = check(&path);
+    assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+    assert_eq!(report.ran.sound, Some(Depth::Full));
+    assert!(
+        report.notes.iter().any(|n| n.contains("empty ALAC packet")),
+        "{report:?}"
+    );
+
+    // Any other damage in the same file still fails it, and so does a cut.
+    failed_part(&check(&folder.zeroed(&path)));
+    failed_part(&check(&folder.cut(&path, 60)));
+    let mut middle = EMPTY_FINAL_PACKET.to_vec();
+    let (half, tenth) = (middle.len() / 2, middle.len() / 10);
+    middle[half..half + tenth].fill(0);
+    failed_part(&check(&folder.beside(&path, "middle", &middle)));
+}
+
+#[test]
+fn a_file_that_states_no_length_is_read_and_not_compared() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    // Written to a pipe, FFmpeg cannot go back and store the length.
+    let piped = |name: &str, args: &[&str]| {
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error"])
+            .args(args)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        std::fs::write(folder.path(name), output.stdout).unwrap();
+        folder.path(name)
+    };
+    let sound = piped(
+        "sound.mka",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=5",
+            "-c:a",
+            "flac",
+            "-f",
+            "matroska",
+        ],
+    );
+    let video = piped(
+        "video.webm",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=5:size=64x64",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=5",
+            "-c:v",
+            "libvpx",
+            "-c:a",
+            "libopus",
+            "-f",
+            "webm",
+        ],
+    );
+    for path in [&sound, &video] {
+        let expect = Expect {
+            length_ms: Some(60_000),
+            ..Expect::default()
+        };
+        let report = check_as(&checker(), path, expect, CheckDepths::STANDARD);
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        assert_eq!(report.length_ms, None, "this file now states a length");
+        assert_eq!(report.ran.sound, Some(Depth::Full));
+        assert!(report.played_ms.unwrap() > 4000);
+        assert_eq!(report.notes.len(), 1, "{report:?}");
+        assert!(report.notes[0].contains("does not state it"));
+    }
+    // It is still read: one cut part-way through a block is found.
+    failed_part(&check(&folder.cut(&sound, 60)));
+}
+
+#[test]
+fn a_fragmented_mp4_cut_between_fragments_is_not_noticed() {
+    // Like Ogg: the file that is left states its own, shorter length. This
+    // test records the limit.
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    folder.ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=20",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+empty_moov+default_base_moof",
+        "-frag_duration",
+        "1000000",
+        "-f",
+        "mp4",
+        "frag.mp4",
+    ]);
+    let whole = std::fs::read(folder.path("frag.mp4")).unwrap();
+    let (mut at, mut fragments) = (0, Vec::new());
+    while at + 8 <= whole.len() {
+        let size = u32::from_be_bytes(whole[at..at + 4].try_into().unwrap()) as usize;
+        if &whole[at + 4..at + 8] == b"moof" {
+            fragments.push(at);
+        }
+        assert!(size >= 8);
+        at += size;
+    }
+    let cut = folder.path("cut.mp4");
+    std::fs::write(&cut, &whole[..fragments[fragments.len() / 2]]).unwrap();
+    let report = check(&cut);
+    assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+    assert!(report.length_ms.unwrap() < 15_000);
+}
+
 #[test]
 fn a_length_ffmpeg_only_estimates_does_not_fail_a_file() {
     // Silence then noise, with no stored length: FFmpeg guesses far too long.
@@ -754,11 +896,17 @@ fn awkward_file_names_are_checked() {
     let name = "-i pipe:1 'Caf\u{e9}' %03d \"x\".m4a";
     #[cfg(not(unix))]
     let name = "-i 'Caf\u{e9}' %03d.m4a";
-    let awkward = folder.path(name);
-    std::fs::copy(&tone, &awkward).unwrap();
-    let report = check(&awkward);
-    assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
-    assert_eq!(report.path, awkward);
+    #[cfg(unix)]
+    let names = [name, "concat:a|b.m4a", "http:x.m4a"];
+    #[cfg(not(unix))]
+    let names = [name];
+    for name in names {
+        let awkward = folder.path(name);
+        std::fs::copy(&tone, &awkward).unwrap();
+        let report = check(&awkward);
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        assert_eq!(report.path, awkward);
+    }
 }
 
 #[test]
@@ -878,6 +1026,78 @@ mod stand_ins {
             Limits::default(),
         );
         assert_eq!(failed_part(&report), Part::Sound);
+    }
+
+    #[test]
+    fn an_empty_alac_packet_is_passed_over_only_on_its_own_at_the_very_end() {
+        let streams = STREAMS.replace("\"aac\"", "\"alac\"");
+        let cause = "echo '[alac @ 0x1] invalid samples per frame: 0' >&2";
+        let after = "echo '[aist#0:0/alac @ 0x2] Decoding error: Invalid data found \
+                     when processing input' >&2";
+        let run = |lines: &str, played_us: u32, code: i32| {
+            let folder = Folder::new();
+            let ffprobe = script(&folder, "ffprobe", &streams);
+            let ffmpeg = script(
+                &folder,
+                "ffmpeg",
+                &format!(
+                    "{VERSION}\n{lines}\necho out_time_us={played_us}; echo progress=end\nexit {code}"
+                ),
+            );
+            check_as(
+                &FfmpegChecker::new(ffmpeg, ffprobe),
+                &folder.path("a.m4a"),
+                Expect::default(),
+                CheckDepths::STANDARD,
+            )
+        };
+        let alone = format!("{cause}\n{after}");
+        // The file is 10 s long. FFmpeg 9 ends with a failing code, 6.1 not.
+        for (played, code) in [(10_000_000, 183), (9_750_000, 0)] {
+            let report = run(&alone, played, code);
+            assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+            assert_eq!(report.notes.len(), 1, "{report:?}");
+        }
+        // Short of the end, though within the ordinary tolerance.
+        assert_eq!(failed_part(&run(&alone, 9_700_000, 183)), Part::Sound);
+        for other in [
+            format!("{alone}\necho '[alac @ 0x1] no end tag found' >&2"),
+            format!("{cause}\n{alone}"),
+        ] {
+            assert_eq!(failed_part(&run(&other, 10_000_000, 183)), Part::Sound);
+        }
+    }
+
+    #[test]
+    fn both_programs_are_allowed_files_only() {
+        let folder = Folder::new();
+        let log = folder.path("args");
+        let record = format!("echo \"$*\" >> '{}'", log.display());
+        let ffprobe = script(&folder, "ffprobe", &format!("{record}\n{STREAMS}"));
+        let ffmpeg = script(
+            &folder,
+            "ffmpeg",
+            &format!("{VERSION}\n{record}\necho out_time_us=10000000; echo progress=end"),
+        );
+        let report = check_as(
+            &FfmpegChecker::new(ffmpeg, ffprobe),
+            &folder.path("a.m4a"),
+            Expect::default(),
+            CheckDepths::STANDARD,
+        );
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        let calls: Vec<String> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter(|line| *line != "-version")
+            .map(str::to_string)
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].contains("-protocol_whitelist file "), "{calls:?}");
+        assert!(
+            calls[1].contains("-protocol_whitelist file -i file:"),
+            "{calls:?}"
+        );
     }
 
     #[test]

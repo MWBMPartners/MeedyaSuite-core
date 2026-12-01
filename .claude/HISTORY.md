@@ -286,3 +286,12 @@ Built from the release-one plan, on `feat/125-new-file-checks` from the head of 
 - Not detected: an Ogg file cut short.
 - Tested on files made by FFmpeg only; no real downloads, no run on Windows.
 - Not independently reviewed.
+
+After review of the first version (`edafb17`):
+
+- A file that states no length (some streamed Matroska and WebM) is read, and only the length is not compared.
+- The single empty final packet of Apple's ALAC encoder is a note, when nothing else is wrong and the whole length played.
+- Both programs run with `-protocol_whitelist file`.
+- A fragmented MP4 cut between fragments is not detected (documented, with a test).
+- Tests only: the test that starts programs no longer does so while a test that depends on file locks is running.
+- Not independently reviewed since these changes.
