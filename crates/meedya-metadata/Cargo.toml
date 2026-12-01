@@ -31,8 +31,9 @@ meedya-fingerprint = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
-# Extended attributes are copied to the temporary file when saving.
-[target.'cfg(target_os = "linux")'.dependencies]
+# Extended attributes are copied to the temporary file when saving. (On macOS
+# only a replacement needs this: a save's copy is a clone, which keeps them.)
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 xattr = "1"
 
 # File identity and hard link count, which std does not yet give on Windows.

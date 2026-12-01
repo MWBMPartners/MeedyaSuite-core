@@ -148,6 +148,12 @@ pub enum SaveError {
          given up: finishing it keeps the file's names together"
     )]
     CanStillBeFinished { path: PathBuf },
+    /// Only from [`crate::replace_with_checked`].
+    #[error(
+        "{path} has changed since it was checked, or its drive cannot show that it \
+         has not, so it was left as it is"
+    )]
+    ChangedSinceChecked { path: PathBuf },
     #[error("saving {path} was cancelled; it was left unchanged")]
     Cancelled { path: PathBuf },
 }
@@ -187,6 +193,7 @@ impl SaveError {
             | Self::NoOneStep { .. }
             | Self::CannotLock { .. }
             | Self::CanStillBeFinished { .. }
+            | Self::ChangedSinceChecked { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
             Self::Changed { .. } | Self::Busy { .. } => FailureClass::Temporary,
             Self::Io { source, .. } | Self::Links { source, .. } => classify_io(source),
@@ -265,6 +272,12 @@ pub(crate) struct Stamp {
     modified: Option<SystemTime>,
     /// Volume and file number: inode, or the Windows file index.
     pub(crate) identity: (u64, u64),
+}
+
+impl Stamp {
+    pub(crate) fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
 }
 
 /// The volume and file number of a folder, links followed.
@@ -551,7 +564,7 @@ fn save_with_copy(
 
     // The lock on the new file. Declared first, so that it is released only
     // after the temporary names are gone.
-    let _new;
+    let mut _new = None;
     // Removed when dropped, so on every early return and on a panic.
     let mut temp = Scratch::new(folder, Kind::Copy, name)
         .map_err(|e| io_error(path, "create a temporary copy", e))?;
@@ -605,12 +618,32 @@ fn save_with_copy(
     drop(handle);
     step(Step::Verified, "flush the temporary copy to disk")?;
 
+    publish_copy(target, settings, &mut temp, lost, &mut _new)
+}
+
+/// Put the finished, flushed and confirmed copy in the file's place, under
+/// every name it has: the last steps of every save.
+///
+/// `new_lock` receives the lock on the new file. The caller declares it before
+/// the temporary, so that it is released only after the temporary names are
+/// gone.
+pub(crate) fn publish_copy(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    temp: &mut Scratch,
+    lost: Vec<String>,
+    new_lock: &mut Option<FileLock>,
+) -> Result<(), SaveError> {
+    let path = target.given.as_path();
+    let folder = folder_of(&target.real);
+    let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
+
     // The new file is locked too, before any name can lead to it.
     let (new, _) = stamp(temp.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
     let Some(locked) = lock::acquire(temp.path(), new.identity, settings, path)? else {
         return Err(SaveError::Changed { path: path.into() });
     };
-    _new = locked;
+    *new_lock = Some(locked);
 
     let report = |lost: Vec<String>| {
         for detail in lost {
@@ -621,7 +654,7 @@ fn save_with_copy(
         }
     };
     if target.links > 1 {
-        replace_all(target, &mut temp, settings)?;
+        replace_all(target, temp, settings)?;
         report(lost);
         return Ok(());
     }
@@ -637,7 +670,7 @@ fn save_with_copy(
         Ok(()) => flush_folder(folder),
         // The drive cannot replace a file in one step.
         Err(e) if cannot_replace(&e) && temp.path().exists() && target.real.exists() => {
-            replace_in_two_steps(target, &mut temp, settings)?;
+            replace_in_two_steps(target, temp, settings)?;
         }
         Err(e) => return Err(io_error(path, "swap the new file in", e)),
     }
@@ -661,7 +694,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Give the copy the original's extended attributes (Linux), owner, group and
 /// permissions. Returns what could not be carried over.
-fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
     let mut lost = Vec::new();
     #[cfg(target_os = "linux")]
     match xattr::list(original) {

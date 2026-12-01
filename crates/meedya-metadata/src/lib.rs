@@ -51,6 +51,7 @@ pub mod names;
 mod platform;
 pub mod playback_bounds;
 pub mod registry;
+mod replace;
 mod safe_save;
 mod save_settings;
 pub mod tag_io;
@@ -72,6 +73,7 @@ pub use migration::{
     TagKey, TagSnapshot, TagValues,
 };
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
+pub use replace::{file_facts, replace_with_checked, FileFacts};
 pub use safe_save::SaveError;
 pub use save_settings::{
     after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure, SaveSettings,
