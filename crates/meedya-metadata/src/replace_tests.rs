@@ -984,6 +984,7 @@ fn edit_quietly(path: &Path, facts: &FileFacts) {
     put_modified_back(path, facts);
 }
 
+#[track_caller]
 fn refused_as_changed(w: &World) {
     let result = w.replace();
     assert!(
@@ -1317,4 +1318,73 @@ fn a_killed_repair_of_an_unreadable_file_never_locks_it_out() {
         let steps = kill_everywhere_holding(&THREE, cut_short(), two_step);
         assert!(steps > 10, "{steps}");
     }
+}
+
+// TEMPORARY: reports what Windows does to the change time. To be removed.
+#[test]
+fn zz_report_change_time_behaviour() {
+    if !cfg!(windows) {
+        return;
+    }
+    let _no_starts = fault::no_program_starts();
+    let mut report = String::new();
+    let mut case = |name: &str, act: &dyn Fn(&World)| {
+        let w = World::new(&ONE);
+        std::thread::sleep(Duration::from_millis(200));
+        act(&w);
+        let now = file_facts(&w.names[0]).unwrap();
+        report.push_str(&format!(
+            "\n{name}: changed moved={} len/mtime/id same={}",
+            now.changed != w.facts.changed,
+            (now.len, now.modified, now.identity)
+                == (w.facts.len, w.facts.modified, w.facts.identity)
+        ));
+    };
+    case("rename away and back", &|w| {
+        let aside = w.root.join("library/a/aside");
+        std::fs::rename(&w.names[0], &aside).unwrap();
+        std::fs::rename(&aside, &w.names[0]).unwrap();
+    });
+    case("set the same permissions", &|w| {
+        let p = std::fs::metadata(&w.names[0]).unwrap().permissions();
+        std::fs::set_permissions(&w.names[0], p).unwrap();
+    });
+    case("read-only on and off", &|w| {
+        let mut p = std::fs::metadata(&w.names[0]).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&w.names[0], p.clone()).unwrap();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&w.names[0], p).unwrap();
+    });
+    case("new hard link", &|w| {
+        std::fs::hard_link(&w.names[0], w.root.join("elsewhere/more")).unwrap();
+    });
+    case("write an extra data stream", &|w| {
+        let mut stream = w.names[0].clone().into_os_string();
+        stream.push(":note");
+        std::fs::write(stream, b"x").unwrap();
+    });
+    case("edit in place, time put back", &|w| {
+        edit_quietly(&w.names[0], &w.facts)
+    });
+    case("read only", &|w| {
+        std::fs::read(&w.names[0]).unwrap();
+    });
+    // A write seen while the writer still has the file open.
+    let w = World::new(&ONE);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut open = std::fs::File::options()
+        .write(true)
+        .open(&w.names[0])
+        .unwrap();
+    std::io::Write::write_all(&mut open, b"Z").unwrap();
+    let now = file_facts(&w.names[0]).unwrap();
+    report.push_str(&format!(
+        "\nwrite, handle still open: changed moved={} mtime moved={}",
+        now.changed != w.facts.changed,
+        now.modified != w.facts.modified
+    ));
+    drop(open);
+    panic!("{report}");
 }

@@ -141,10 +141,11 @@ fn replace_once(
     target.watch_change_time(now.changed);
 
     let reading = |e| io_error(path, "read the new copy", e);
-    let (source, _) = stamp(new_file).map_err(reading)?;
+    // Asked first: Windows cannot open a folder as a file.
     if !std::fs::metadata(new_file).map_err(reading)?.is_file() {
         return Err(target.refusal("the new copy is not a file"));
     }
+    let (source, _) = stamp(new_file).map_err(reading)?;
     let same_file = if source.identity == (0, 0) {
         std::fs::canonicalize(new_file).map_err(reading)? == target.path()
     } else {

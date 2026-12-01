@@ -381,7 +381,8 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
     let file = std::fs::File::open(path)?;
     let m = file.metadata()?;
     // Some network drives cannot say; the length and time still count.
-    let (identity, links) = match winapi_util::file::information(&file) {
+    // (This crate's tests can ask to be treated as such a drive.)
+    let (mut identity, links) = match winapi_util::file::information(&file) {
         Ok(i) => (
             (i.volume_serial_number(), i.file_index()),
             i.number_of_links(),
@@ -389,6 +390,7 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
         Err(_) => ((0, 0), 0),
     };
     let links = if fault::links_unknown() {
+        identity = (0, 0);
         0
     } else {
         u64::from(links)
@@ -439,6 +441,21 @@ fn resolve(
     Err(io::Error::other("too many symbolic links"))
 }
 
+/// Whether the system lets the file be opened for writing. Nothing is
+/// written. `given` is the caller's path, for messages.
+fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
+    match OpenOptions::new().write(true).open(real) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                SaveError::ReadOnly { path: given.into() }
+            }
+            // For example, in use by another program, or just swapped.
+            _ => io_error(given, "open the file", e),
+        }),
+    }
+}
+
 /// A file about to be saved, as it was when work on it began, locked against
 /// every other save until dropped.
 #[derive(Debug)]
@@ -470,15 +487,9 @@ impl Target {
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
             }
-            if let Err(e) = OpenOptions::new().write(true).open(&real) {
-                return Err(match e.kind() {
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-                        SaveError::ReadOnly { path: path.into() }
-                    }
-                    // For example, in use by another program, or just swapped.
-                    _ => io_error(path, "open the file", e),
-                });
-            }
+            // On Windows this waits until the file is ours (below).
+            #[cfg(not(windows))]
+            may_write(&real, path)?;
             // Under the name as its folder stores it: a rename must not change
             // its capitals or Unicode form.
             let name = stored_name(&real).map_err(|e| io_error(path, "find the file", e))?;
@@ -492,6 +503,11 @@ impl Target {
             if stamp.identity != seen.identity {
                 continue;
             }
+            // Windows refuses this while another save is copying the file
+            // (the system's copy does not share it for writing), so it is
+            // asked under the lock, where no save of ours can be doing that.
+            #[cfg(windows)]
+            may_write(&real, path)?;
             // Read the records only now that the file is ours.
             if let Some(journal) = settings.journal {
                 let records = journal
