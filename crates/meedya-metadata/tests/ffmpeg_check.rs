@@ -402,8 +402,13 @@ fn a_file_that_states_no_length_is_read_and_not_compared() {
         assert_eq!(report.length_ms, None, "this file now states a length");
         assert_eq!(report.ran.sound, Some(Depth::Full));
         assert!(report.played_ms.unwrap() > 4000);
-        assert_eq!(report.notes.len(), 1, "{report:?}");
-        assert!(report.notes[0].contains("does not state it"));
+        assert!(report.notes[0].contains("does not state it"), "{report:?}");
+        // FFmpeg 8.0 adds a note about Opus: see the test below.
+        assert!(
+            report.notes[1..].iter().all(|n| n.contains("Opus")),
+            "{report:?}"
+        );
+        assert!(report.notes.len() <= 2, "{report:?}");
     }
     // It is still read: one cut part-way through a block is found.
     failed_part(&check(&folder.cut(&sound, 60)));
@@ -1143,6 +1148,123 @@ mod stand_ins {
         }
     }
 
+    /// A stand-in pair for a file with sound (track 0, `sound`) and picture
+    /// (track 1, 20 s). `ffmpeg` gets the arguments in `$*`.
+    fn video_with(sound: &str, ffmpeg: &str, depths: CheckDepths) -> (CheckReport, String) {
+        let folder = Folder::new();
+        let log = folder.path("args");
+        let streams = format!(
+            r#"echo '{{"streams":[{sound},{{"index":1,"codec_type":"video","codec_name":"h264","duration":"20.0"}}],"format":{{"duration":"20.0"}}}}'"#
+        );
+        let ffprobe = script(&folder, "ffprobe", &streams);
+        let body = format!("{VERSION}\necho \"$*\" >> '{}'\n{ffmpeg}", log.display());
+        let ffmpeg = script(&folder, "ffmpeg", &body);
+        let report = check_as(
+            &FfmpegChecker::new(ffmpeg, ffprobe),
+            &folder.path("a.mp4"),
+            Expect::default(),
+            depths,
+        );
+        (report, std::fs::read_to_string(log).unwrap_or_default())
+    }
+
+    const AAC_10: &str = r#"{"index":0,"codec_type":"audio","codec_name":"aac","duration":"10.0"}"#;
+    const OPUS: &str = r#"{"index":0,"codec_type":"audio","codec_name":"opus"}"#;
+
+    #[test]
+    fn the_sound_of_a_video_is_measured_on_its_own_when_the_two_disagree() {
+        // As FFmpeg 7 and 8 do: the position is where the shorter track ended.
+        let main = r#"case "$*" in *"-map 0:a -map 0:1"*) echo out_time_us=10000000;; *) echo out_time_us=$ALONE;; esac; echo progress=end"#;
+        let run = |alone: &str| {
+            video_with(
+                AAC_10,
+                &main.replace("$ALONE", alone),
+                CheckDepths::STANDARD,
+            )
+        };
+        let (report, calls) = run("10000000");
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        assert!(calls.contains("-map 0:0 -sn"), "{calls}");
+        let (report, _) = run("6000000");
+        assert_eq!(
+            report.outcome,
+            Outcome::Failed {
+                part: Part::Sound,
+                reason: "the sound stops at 0:06 of 0:10".into()
+            }
+        );
+        // A track that states no length is not compared.
+        let bare = AAC_10.replace(r#","duration":"10.0""#, "");
+        let (report, _) = video_with(
+            &bare,
+            &main.replace("$ALONE", "6000000"),
+            CheckDepths::STANDARD,
+        );
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        assert!(
+            report.notes.iter().any(|n| n.contains("each sound track")),
+            "{report:?}"
+        );
+        // The second pass must finish to count.
+        let (report, _) = video_with(
+            AAC_10,
+            r#"case "$*" in *"-map 0:a -map 0:1"*) echo out_time_us=10000000; echo progress=end;; *) echo out_time_us=10000000;; esac"#,
+            CheckDepths::STANDARD,
+        );
+        assert!(
+            matches!(why(&report), CannotRun::ToolFailed { .. }),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn the_opus_line_is_passed_over_only_when_a_second_decode_is_clean() {
+        let line = "echo '[opus @ 0x1] Error parsing Opus packet header.' >&2";
+        let end = "echo out_time_us=20000000; echo progress=end";
+        let decoder = "echo '[opus @ 0x2] Error parsing the packet header.' >&2";
+        let with = |first: &str, second: &str, depths| {
+            video_with(
+                OPUS,
+                &format!("case \"$*\" in *noparse*) {second};; *) {first};; esac\n{end}"),
+                depths,
+            )
+        };
+        let (report, calls) = with(line, "true", CheckDepths::STANDARD);
+        assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+        assert!(
+            report.notes.iter().any(|n| n.contains("Opus")),
+            "{report:?}"
+        );
+        assert!(calls.contains("-fflags +noparse+nofillin"), "{calls}");
+        let (report, _) = with(line, decoder, CheckDepths::STANDARD);
+        assert_eq!(failed_part(&report), Part::Sound);
+        assert_eq!(report.ran.sound, Some(Depth::Full));
+        let off = CheckDepths {
+            sound_in_video: Depth::Off,
+            ..CheckDepths::STANDARD
+        };
+        let (report, _) = with(line, decoder, off);
+        assert_eq!(failed_part(&report), Part::Structure);
+        assert_eq!(report.ran.sound, Some(Depth::Off));
+        // Twice for one track, or beside anything else: failed at once.
+        for first in [
+            format!("{line}; {line}"),
+            format!("{line}; echo '    Last message repeated 1 times' >&2"),
+            format!("{line}; echo '[matroska,webm @ 0x3] File ended prematurely' >&2"),
+            "echo '[NULL @ 0x1] Error parsing Opus packet header.' >&2".to_string(),
+        ] {
+            let (report, calls) = with(&first, "true", CheckDepths::STANDARD);
+            failed_part(&report);
+            assert!(!calls.contains("noparse"), "{first}: {calls}");
+        }
+        // A second pass that cannot run leaves the file unjudged.
+        let (report, _) = with(line, "exit 1", CheckDepths::STANDARD);
+        assert!(
+            matches!(why(&report), CannotRun::ToolFailed { .. }),
+            "{report:?}"
+        );
+    }
+
     fn running(pid: &str) -> bool {
         Command::new("kill")
             .args(["-0", pid])
@@ -1205,4 +1327,162 @@ mod stand_ins {
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert!(!running(&pid), "ffmpeg process {pid} is still there");
     }
+}
+
+/// Opus in Matroska or WebM, as `name`, with `extra` arguments.
+fn opus(folder: &Folder, name: &str, extra: &[&str]) -> PathBuf {
+    let mut args = vec!["-f", "lavfi", "-i", "sine=duration=5"];
+    args.extend(extra);
+    args.extend(["-c:a", "libopus", name]);
+    folder.ffmpeg(&args);
+    folder.path(name)
+}
+
+#[test]
+fn opus_in_matroska_passes_at_every_depth() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    let video = folder.path("video.webm");
+    folder.ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=5:size=64x64",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=5",
+        "-c:v",
+        "libvpx",
+        "-c:a",
+        "libopus",
+        "video.webm",
+    ]);
+    for path in [
+        opus(&folder, "mono.mka", &[]),
+        opus(&folder, "stereo.webm", &["-ac", "2"]),
+        video,
+    ] {
+        for depth in [Depth::Full, Depth::Quick, Depth::Off] {
+            let depths = CheckDepths {
+                audio: depth,
+                sound_in_video: depth,
+                ..CheckDepths::STANDARD
+            };
+            let report = check_as(&checker(), &path, Expect::default(), depths);
+            assert!(
+                matches!(report.outcome, Outcome::Passed | Outcome::BelowStandard),
+                "{depth:?} {report:?}"
+            );
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .all(|n| n.contains("Opus") || n.contains("no sound was read")),
+                "{report:?}"
+            );
+            if depth != Depth::Off {
+                assert_eq!(report.ran.sound, Some(depth), "{report:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_opus_packet_in_matroska_fails() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    for (name, extra) in [("mono.mka", &[][..]), ("stereo.webm", &["-ac", "2"][..])] {
+        let good = opus(&folder, name, extra);
+        // The second packet's header: its first byte asks for a count of
+        // frames, and the count that follows is made 0.
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "packet=pos",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&good)
+            .output()
+            .unwrap();
+        let pos: usize = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .nth(1)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut bytes = std::fs::read(&good).unwrap();
+        // Track number, time and flags come first in a Matroska block.
+        bytes[pos + 4] |= 3;
+        bytes[pos + 5] = 0;
+        let bad = folder.beside(&good, "bad", &bytes);
+        for depth in [Depth::Full, Depth::Quick] {
+            let depths = CheckDepths {
+                audio: depth,
+                ..CheckDepths::STANDARD
+            };
+            let report = check_as(&checker(), &bad, Expect::default(), depths);
+            failed_part(&report);
+        }
+    }
+}
+
+#[test]
+fn a_slow_picture_with_sound_to_the_end_is_not_a_fault() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    folder.ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=30:size=64x64:rate=1/5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=30",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        "slow.mp4",
+    ]);
+    let report = check(&folder.path("slow.mp4"));
+    assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
+}
+
+#[test]
+fn sound_tracks_of_different_lengths_are_not_a_fault() {
+    needs_ffmpeg!();
+    let folder = Folder::new();
+    folder.ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=20",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=10",
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        "two.m4a",
+    ]);
+    let report = check(&folder.path("two.m4a"));
+    assert_eq!(report.outcome, Outcome::Passed, "{report:?}");
 }

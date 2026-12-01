@@ -313,6 +313,50 @@ impl FfmpegChecker {
         Ok(())
     }
 
+    /// A further pass over the file, with `before` given ahead of the input
+    /// and `maps` after it, under the same limits as the first.
+    fn read_again(
+        &self,
+        request: &CheckRequest<'_>,
+        input: &Input,
+        list: &StreamList,
+        before: &[&str],
+        maps: &[String],
+        part: Part,
+    ) -> Result<Finished, End> {
+        let mut command = Command::new(&self.ffmpeg);
+        command.args([
+            "-nostdin",
+            "-hide_banner",
+            "-nostats",
+            "-v",
+            "error",
+            "-xerror",
+            "-progress",
+            "pipe:1",
+            "-protocol_whitelist",
+            "file",
+        ]);
+        command.args(before);
+        command.arg("-i").arg(&input.argument);
+        command.args(maps);
+        command.args(["-sn", "-dn", "-f", "null", "-"]);
+        let length = list.length_ms.unwrap_or_default();
+        run(
+            command,
+            Run {
+                tool: "ffmpeg",
+                names: input.names.clone(),
+                limit: output::time_limit(self.limits.floor, self.limits.per_media_second, length),
+                stall: Some(self.limits.stall),
+                cancel: request.cancel,
+                low_priority: self.limits.low_priority,
+                progress: true,
+            },
+        )
+        .map_err(|stop| End::StopAt(part, stop))
+    }
+
     /// Read the file once: each of `sound` and `picture` is decoded when
     /// `Full`, copied without decoding when `Quick`, and left out when `None`.
     fn pass(
@@ -395,6 +439,18 @@ impl FfmpegChecker {
             && output::expected_end(list, true, false)
                 .zip(report.played_ms)
                 .is_some_and(|(end, played)| end.saturating_sub(played) <= WHOLE_LENGTH_MS);
+        // FFmpeg 8.0 ends every Opus track in Matroska or WebM with a
+        // complaint that a damaged packet also sets off: decode the Opus sound
+        // again without the step that prints it, and judge that instead.
+        let opus: Vec<u64> = list
+            .sound
+            .iter()
+            .filter(|t| t.codec == "opus")
+            .map(|t| t.index)
+            .collect();
+        let opus_line = !opus.is_empty()
+            && finished.exit != Exit::Crashed
+            && finished.errors.only_opus_header_lines(opus.len());
         let verdict = if empty_packet {
             report.notes.push(
                 "FFmpeg reported one empty ALAC packet (\"invalid samples per frame: 0\"), \
@@ -402,6 +458,48 @@ impl FfmpegChecker {
                     .into(),
             );
             Verdict::Clean
+        } else if opus_line {
+            let at_fault = if sound.is_some() {
+                Part::Sound
+            } else {
+                Part::Structure
+            };
+            let maps: Vec<String> = opus
+                .iter()
+                .flat_map(|i| ["-map".to_string(), format!("0:{i}")])
+                .collect();
+            let again = self.read_again(
+                request,
+                input,
+                list,
+                &["-fflags", "+noparse+nofillin"],
+                &maps,
+                part,
+            )?;
+            match output::judge(again.exit, &again.errors) {
+                Verdict::Clean if again.progress.ended => {
+                    report.notes.push(
+                        "FFmpeg reported \"Error parsing Opus packet header.\", as FFmpeg 8.0 \
+                         does at the end of every Opus track in Matroska or WebM; the Opus sound \
+                         was decoded again without that step and no fault was found"
+                            .into(),
+                    );
+                    Verdict::Clean
+                }
+                Verdict::Clean => {
+                    return Err(End::StopAt(
+                        part,
+                        Stop::CouldNot(CannotRun::ToolFailed {
+                            detail: "ffmpeg did not report that it had finished".into(),
+                        }),
+                    ))
+                }
+                Verdict::CouldNot(why) => return Err(End::StopAt(part, Stop::CouldNot(why))),
+                Verdict::Failed { reason } => {
+                    ran(report, at_fault);
+                    return Err(End::failed(at_fault, reason));
+                }
+            }
         } else {
             output::judge(finished.exit, &finished.errors)
         };
@@ -461,12 +559,77 @@ impl FfmpegChecker {
                     }),
                 ));
             };
-            if output::falls_short(
+            let mut short = output::falls_short(
                 end,
                 played,
                 self.limits.shortfall_ms,
                 self.limits.shortfall_share,
-            ) {
+            )
+            .then_some((played, end));
+            // With more than one track read, FFmpeg 6.1 and 9 report where the
+            // longest ended, 7 and 8 where the shortest did. Read each sound
+            // track on its own to see its own end.
+            let read = list.sound.len() + picture.map_or(0, |_| list.picture.len());
+            if short.is_some() && read > 1 {
+                short = None;
+                let quick = sound == Some(Depth::Quick);
+                let mut unknown = false;
+                for track in &list.sound {
+                    let Some(own) = track
+                        .length_ms
+                        .map(|l| list.length_ms.map_or(l, |file| l.min(file)))
+                    else {
+                        unknown = true;
+                        continue;
+                    };
+                    let mut maps = vec!["-map".to_string(), format!("0:{}", track.index)];
+                    if quick {
+                        maps.extend(["-c:a".to_string(), "copy".to_string()]);
+                    }
+                    let alone = self.read_again(request, input, list, &[], &maps, part)?;
+                    let opus = list.sound.iter().filter(|t| t.codec == "opus").count();
+                    // The Opus line was dealt with above, on the first pass.
+                    if !(opus > 0 && alone.errors.only_opus_header_lines(opus)) {
+                        match output::judge(alone.exit, &alone.errors) {
+                            Verdict::Clean => {}
+                            Verdict::CouldNot(why) => {
+                                return Err(End::StopAt(part, Stop::CouldNot(why)))
+                            }
+                            Verdict::Failed { reason } => {
+                                ran(report, Part::Sound);
+                                return Err(End::failed(Part::Sound, reason));
+                            }
+                        }
+                    }
+                    let Some(alone_played) =
+                        alone.progress.played_ms().filter(|_| alone.progress.ended)
+                    else {
+                        return Err(End::StopAt(
+                            part,
+                            Stop::CouldNot(CannotRun::ToolFailed {
+                                detail: "ffmpeg did not report how far it got".into(),
+                            }),
+                        ));
+                    };
+                    if output::falls_short(
+                        own,
+                        alone_played,
+                        self.limits.shortfall_ms,
+                        self.limits.shortfall_share,
+                    ) {
+                        short = Some((alone_played, own));
+                        break;
+                    }
+                }
+                if short.is_none() && unknown {
+                    report.notes.push(
+                        "the length was not compared: the file does not say how long each \
+                         sound track is"
+                            .into(),
+                    );
+                }
+            }
+            if let Some((played, end)) = short {
                 let estimated = self
                     .length_is_estimated(input, request.cancel)
                     .map_err(|stop| End::StopAt(part, stop))?;

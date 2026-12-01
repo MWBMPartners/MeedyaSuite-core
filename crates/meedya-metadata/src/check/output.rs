@@ -200,6 +200,11 @@ const AFTER_EMPTY_ALAC_PACKET: &[&str] = &[
     "Terminating thread with return code -1094995529 (Invalid data found when processing input)",
 ];
 
+/// What FFmpeg 8.0 prints at the end of each Opus track of a Matroska or WebM
+/// file, healthy or not. A damaged Opus packet sets off the same line in every
+/// version, so it is never passed over without the Opus sound decoded again.
+const OPUS_PACKET_HEADER: &str = "Error parsing Opus packet header.";
+
 /// The error lines of one run: the first few are kept, and every line is
 /// looked at for the messages that mean "could not check".
 #[derive(Debug, Clone, Default)]
@@ -219,6 +224,9 @@ pub(super) struct ErrorLines {
     empty_alac_packets: u32,
     /// A line that is neither that message nor what follows from it.
     beside_empty_alac_packets: bool,
+    opus_header_lines: u32,
+    /// A line that is not the Opus packet header line.
+    beside_opus_header_lines: bool,
 }
 
 impl ErrorLines {
@@ -246,6 +254,11 @@ impl ErrorLines {
             && AFTER_EMPTY_ALAC_PACKET.contains(&said))
         {
             self.beside_empty_alac_packets = true;
+        }
+        if line.starts_with("[opus @ ") && said == OPUS_PACKET_HEADER {
+            self.opus_header_lines = self.opus_header_lines.saturating_add(1);
+        } else {
+            self.beside_opus_header_lines = true;
         }
         let lower = line.to_lowercase();
         if self.unsupported.is_none() && no_decoder(&lower) {
@@ -281,6 +294,14 @@ impl ErrorLines {
     /// message once, and nothing but what FFmpeg prints because of it.
     pub(super) fn only_an_empty_alac_packet(&self) -> bool {
         self.empty_alac_packets == 1 && !self.beside_empty_alac_packets
+    }
+
+    /// Whether every line is the Opus packet header line, at most once for
+    /// each of the file's `opus_tracks`.
+    pub(super) fn only_opus_header_lines(&self, opus_tracks: usize) -> bool {
+        self.opus_header_lines >= 1
+            && self.opus_header_lines as usize <= opus_tracks
+            && !self.beside_opus_header_lines
     }
 
     /// Why the lines mean "could not check", if they do. A missing decoder

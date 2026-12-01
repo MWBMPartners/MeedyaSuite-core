@@ -317,3 +317,15 @@ After review of `8196106`:
 After review of `2993ba8` (wording only):
 
 - The advice to check a file again and take new facts after `ChangedSinceChecked` was unsafe (it could replace a file somebody else had changed) and is removed: an app leaves such a file as it is. `docs/tags.md` and the comments in `replace.rs` say so. No behaviour changes. Not independently reviewed.
+
+---
+
+## 2026-12-01 — FFmpeg 7 and 8: healthy files reported as damaged (#125, PR #135)
+
+The first run of the automatic checks for this branch used Ubuntu 26.04 with FFmpeg 8.0.1, and two checking tests failed. Both were faults that would call a healthy file damaged.
+
+- FFmpeg 8.0 prints "Error parsing Opus packet header." at the end of every Opus track in Matroska or WebM. A damaged packet prints the same line, so when it is the only complaint the Opus sound is decoded again with the packet splitter off (`-fflags +noparse+nofillin`), and that pass decides.
+- With several tracks read, FFmpeg 7 and 8 report the position where the shortest ended (6.1 and 9: the longest). A short position now makes each sound track be read alone and compared with its own length.
+- Lost detection and limits: `docs/checking.md`, "What a check cannot see".
+- Tested on files made by FFmpeg only: whole workspace on FFmpeg 9 (macOS, 905 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04, 904 pass, 1 ignored); `ffmpeg_check` on 6.1.1 and 7.1.5 (36 pass each). Not run: FFmpeg 8.1, Windows, real downloads.
+- Design by a Claude Opus agent. The change has not been independently reviewed.

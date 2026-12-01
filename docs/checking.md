@@ -160,6 +160,25 @@ position reached is within 250 ms of the stated length. Otherwise the file is
 judged as below. (In a video whose picture is read in the same pass it is not
 passed over, because the sound's own end cannot then be seen.)
 
+A second exception is for Opus. FFmpeg 8.0 (8.0 to 8.0.2, by its published
+source) prints "[opus @ …] Error parsing Opus packet header." at the end of
+every Opus track in a Matroska or WebM file, healthy or not. A damaged Opus
+packet prints the same line, so the line alone proves nothing. When the file
+has Opus sound, the program did not crash, and every line is that one, at most
+once for each Opus track, the Opus tracks are decoded again with the step that
+prints it turned off:
+
+```
+ffmpeg -nostdin -hide_banner -nostats -v error -xerror -progress pipe:1 -protocol_whitelist file -fflags +noparse+nofillin -i file:<path> -map 0:<number>… -sn -dn -f null -
+```
+
+This pass always decodes, whatever the sound depth. If it is clean and reports
+that it finished, the first pass is treated as clean and a note says what was
+done. A fault it reports fails the file (the sound, or the structure when the
+sound depth is `off`). If it cannot be run to its end, the result is "could not
+check". Any other line beside the first pass's Opus line, or more such lines
+than there are Opus tracks, is judged as below.
+
 In this order:
 
 1. A missing decoder ("Decoder … not found", "Unknown decoder", "no decoder
@@ -186,6 +205,15 @@ length it should reach: more than `max(1000 ms, 1 %)` short is `failed`, sound:
   read, so a video whose sound ends early is not at fault. Where a track states
   no length (as in Matroska), the file's length is used if no track was left
   out; otherwise nothing is compared and a note says so.
+- When more than one track was read, a final position that falls short does not
+  fail the file by itself: FFmpeg 6.1 and 9 report where the longest track
+  ended, 7 and 8 where the shortest did. Each sound track is then read again on
+  its own (decoded for `full`, copied for `quick`) and compared with its own
+  stated length, never beyond the file's. In these passes the Opus line above is
+  passed over, and other messages are judged as above. A pass that does not
+  report its position and that it finished is "could not check". Only a track
+  that falls short on its own goes on to the check below. A track that states no
+  length is not compared, and a note says so.
 - Where FFmpeg only **estimates** the length from the bit rate (some MP3 files
   and raw AAC), the estimate can be far too long. Before failing a file, the
   stream list is asked for once more with `-v warning`; if FFmpeg says it is
@@ -221,13 +249,18 @@ The 60 s limit on the stream list and on `ffmpeg -version` is fixed.
 - A **fragmented MP4** cut between two fragments states its new, shorter length,
   as Ogg does, and passes. An expected length adds a note.
 - A file that states no length, cut at a clean point, may pass.
-- Sound missing from the end of a video is hidden by a longer picture when both
-  are read together, unless FFmpeg reports an error.
+- On FFmpeg 6.1 and 9, sound missing from the end of a video is hidden by a
+  longer picture when both are read together, unless FFmpeg reports an error.
+  In the same way, one of several sound tracks stopping early is hidden by a
+  longer one.
+- In a file with several tracks whose sound states no length, a sound track that
+  ends early without an error may not be noticed (on FFmpeg 7 and 8).
 - A quick check of a picture does not show that it plays.
 - Messages differ between FFmpeg versions and builds. A healthy file for which
   some build prints an error is reported as failed. Tested with FFmpeg 9.0.2
-  (macOS) and 6.1.1 (Ubuntu 24.04), on files made by FFmpeg itself; real
-  downloads and Windows have not been tested.
+  (macOS), 8.0.1 (Ubuntu 26.04), 7.1.5 (Debian 13) and 6.1.1 (Ubuntu 24.04), on
+  files made by FFmpeg itself; FFmpeg 8.1, real downloads and Windows have not
+  been tested.
 
 ## Tests
 
