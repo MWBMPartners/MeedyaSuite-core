@@ -29,6 +29,7 @@ pub struct Template {
 
 /// Errors that can occur during template parsing or rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TemplateError {
     /// Unclosed `{`.
     UnclosedPlaceholder { column: usize },

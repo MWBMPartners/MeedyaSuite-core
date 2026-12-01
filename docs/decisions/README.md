@@ -1,0 +1,46 @@
+# Decisions, one file each
+
+**Issue: #115** (where this register was started).
+
+Search this folder before putting any question to the owner. If a decision
+covers it, follow it and say so. A record is never edited: a decision taken
+again is a new file naming the one it supersedes. Check the records against the
+code at every documentation sweep.
+
+Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
+
+## The register
+
+| No. | Date | Decision | Status |
+|---|---|---|---|
+| D-001 | 2026-11-30 | [core main's tag list is the master; old names are read, never written](001-master-tag-list.md) | Current |
+| D-002 | 2026-11-30 | [Old tag names are moved when an app writes a file anyway](002-move-old-tag-names.md) | Current |
+| D-003 | 2026-11-30 | [Three player-facing names are corrected](003-player-names.md) | Current |
+| D-004 | 2026-11-30 | [Old long write-ups are recognised and never moved](004-long-editorial-note.md) | Current |
+| D-005 | 2026-11-30 | [Files are saved through a confirmed temporary copy](005-safe-saving.md) | Current |
+| D-006 | 2026-11-30 | [Only BARCODE is written; Barcode is an old name](006-barcode.md) | Current |
+| D-007 | 2026-11-30 | [Names shared with other programs move only with proof](007-other-programs-names.md) | Current |
+| D-008 | 2026-11-30 | [Files with several hard links are saved in place](008-hard-links-in-place.md) | Superseded by D-015 |
+| D-009 | 2026-11-30 | [Apps save each file once, with all changes together](009-one-save-per-file.md) | Current |
+| D-010 | 2026-11-30 | [Tag group names are written in full](010-group-names-in-full.md) | Current |
+| D-011 | 2026-11-30 | [Our names begin with the platform they belong to](011-platform-names.md) | Current |
+| D-012 | 2026-11-30 | [iTunes Store information has its own names, beside Apple Music's](012-itunes-store-tags.md) | Current |
+| D-013 | 2026-11-30 | [A platform's official tags are written as well as ours](013-platform-official-tags.md) | Current |
+| D-014 | 2026-11-30 | [Our invented names stay in com.apple.iTunes as well](014-invented-itunes-names-stay.md) | Current |
+| D-015 | 2026-11-30 | [No file is ever edited in place, whatever its names](015-never-edit-in-place.md) | Current |
+| D-016 | 2026-11-30 | [Which failed saves are tried again](016-save-retries.md) | Current |
+| D-017 | 2026-11-30 | [Left-over temporary files are removed, carefully](017-leftover-cleanup.md) | Current |
+| D-018 | 2026-11-30 | [This saving is the standard for every MeedyaSuite app](018-saving-standard.md) | Current |
+| D-019 | 2026-11-30 | [Addresses from song.link are named for song.link](019-song-link-names.md) | Current |
+| D-020 | 2026-11-30 | [Former iTunes Store IDs are kept](020-itunes-former-ids.md) | Current |
+| D-021 | 2026-11-30 | [Standard atoms another party set are kept](021-standard-atoms-kept.md) | Current |
+| D-022 | 2026-11-30 | [Drives that can do less are saved with a warning](022-drive-limits.md) | Current |
+| D-023 | 2026-11-30 | [The modification date becomes now, unless the app keeps it](023-modification-date.md) | Current |
+| D-024 | 2026-11-30 | [Three saving rules can never be switched off](024-never-switchable.md) | Current |
+| D-025 | 2026-11-30 | [Clean-up may delete a half-written copy of an intact file](025-cleanup-half-written.md) | Current |
+| D-026 | 2026-11-30 | [On a drive that cannot lock files, only single-name files are saved](026-drive-without-locks.md) | Current |
+| D-027 | 2026-11-30 | [The remaining name questions are agreed](027-neutral-and-apple-music-names.md) | Current |
+| D-028 | 2026-11-30 | [A file detail that cannot be carried over is reported, not refused](028-details-not-kept.md) | Current |
+| D-029 | 2026-11-30 | [The rating atom and track totals wait for real files](029-rating-and-track-totals-later.md) | Current |
+| D-030 | 2026-11-30 | [Saving without settings refuses drives that need two steps](030-no-settings-refuse-two-step.md) | Current |
+| D-031 | 2026-11-30 | [Further points are settled from three principles](031-settled-from-principles.md) | Current |

@@ -55,7 +55,7 @@ When writing MP4 freeform atoms (`----` boxes):
 - **`MeedyaMeta`** — MeedyaSuite-branded namespace. Use for:
   - Fields that have no standard equivalent (playback bounds, custom cue points)
   - Supplementary mirrors of iTunes-namespaced tags (often dual-written for redundancy)
-  - Apple-Music-source-specific fields prefixed `Apple*` (e.g., `AppleRecordLabel`, `AppleReleaseDate`)
+  - Platform-specific fields, named with the platform first (e.g., `AppleMusicRecordLabel`, `iTunesCountry`); see [docs/tags.md](../docs/tags.md#platforms)
 
 ## Tag-I/O foundations
 

@@ -5,6 +5,8 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+# `std::fs::File::try_lock`, used to tell live temporary files from leftovers.
+rust-version = "1.89"
 description = "Meedya Core — tag schemas, metadata read/write, TOML tag registry"
 
 [dependencies]
@@ -12,8 +14,19 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true }
+tempfile = { workspace = true }
 log = { workspace = true }
 lofty = { workspace = true }
 mp4ameta = "0.13"
 meedya-codecs = { workspace = true }
 meedya-fingerprint = { workspace = true }
+
+# Extended attributes are copied to the temporary file when saving.
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1"
+
+# File identity and hard link count, which std does not yet give on Windows.
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+

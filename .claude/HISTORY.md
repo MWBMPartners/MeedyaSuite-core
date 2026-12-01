@@ -228,3 +228,49 @@ Each issue has its own commit; see commit messages for full per-issue API detail
 ### Standing task compliance
 
 `docs/API.md` workspace overview table updated with new module lists + test counts. CLAUDE.md standing task says "in the same commit as the code change" — bundled into the end-of-batch docs commit here (matches the precedent set by the 2026-05-18 batch).
+
+---
+
+## 2026-11-30 — master tag list (#115)
+
+Branch `feat/115-master-tag-list`.
+
+- `tags.toml` became the master tag list (schema 2): `read_aliases`, `auto_write`, `fallback_paths`, `writes_standard`, `[local.*]`, the `utc_datetime` type, `MeedyaMeta:LastModified`.
+- New `migration` module: the binding rule for moving old tag names ([docs/tags.md](../docs/tags.md)).
+- Workspace version 0.2.0. Dates use `time`, not `chrono` (RUSTSEC-2026-0543 matters to MeedyaDL).
+- Found while testing on a real MP4: `tag_io` silently dropped AcoustID and registry tags (fixed for MP4), and lofty saves lose values of some multi-value freeform tags (not fixed; tracked as an issue).
+- Decisions: [docs/decisions/](../docs/decisions/README.md).
+- After independent review of PR #123: MP4 files are no longer re-saved through lofty; every save goes through a confirmed temporary copy (`safe_save`); `com.apple.iTunes` old names need proof; some old names are recognised only (D-004 to D-007).
+- After the second review: a save is refused if another program changed the file; chunk offsets are checked (`media_check`); hard-linked files are saved in place (D-008); `edit_tags` is the one-save writer hook (D-009); non-MP4 saves confirm the written fields.
+- After the third review: in-place saves check the original first and write once; the box walk follows only the real nesting; `mp4ameta` panics on damaged files become errors; fragmented files with absolute positions are refused (#124).
+
+
+---
+
+## 2026-11-30 — platform names, and never editing in place (#115)
+
+Maintainer's decisions, recorded as D-010 to D-018.
+
+- Tag group names are written in full. Our group stays `MeedyaMeta`; a platform's value begins with the platform's name, from `[platforms]` in `tags.toml`, enforced by tests. `Apple<Field>` became `AppleMusic<Field>`.
+- iTunes Store lookup tags (`[itunes.*]`); writers take a `PlatformItem`; standard atoms are filled when absent. No other platform's own tag names were found.
+- In-place saving of hard-linked files was removed: every name is replaced through temporary links, with a record in the app's store, retries, and clean-up of leftovers. #121 (`meedya-tags-extended`) must move to the same path.
+- Not independently reviewed.
+
+---
+
+## 2026-11-30 — fifth review of PR #123, and more decisions (#115)
+
+- Fixed: concurrent saves could split a hard-linked file while reporting success. One cross-process lock per file now spans the whole save (tests race real processes).
+- Records that no longer match can be discarded or force-finished. Apple Music objects must state their type; local tags take a confirmed platform item. Growable public enums are non-exhaustive.
+- Decisions D-019 to D-025: song.link names, former iTunes IDs, standard atoms kept by default, drive limits (two-step publish), modification date, what is never switchable, clean-up.
+- Formats other than MP4 are saved only when their audio can be verified.
+- Not independently reviewed.
+
+---
+
+## 2026-11-30 — sixth review of PR #123 (#115, #125)
+
+- Fixed: a save killed part-way, followed by an app with a different record store, could leave the names on two files. Marked lock files beside every name now stop any other save; tests kill real processes with two stores.
+- Decisions D-026 to D-030: drives without locks, names agreed, details not kept are reported, rating and track totals later, forms without settings refuse two-step drives.
+- `lofty` 0.22.4 and 0.21.1 damage FLAC files without padding or seek table; 0.25.5 did not in a test.
+- Not independently reviewed.

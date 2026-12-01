@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-05-18 (post issues #26 SYLT + #27 facade re-exports + #31 Mixed In Key reader). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-11-30 (issue #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` section was re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `writer` | 59 | Stable (two co-existing surfaces) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 291 | Stable (two co-existing surfaces) |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 466 tests.** All passing on the feature branch (post 2026-06-09 implementation batch — 248 → 466 tests, 10 issues closed).
+**Total: 802 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
 
 ---
 
@@ -327,11 +327,37 @@ Tag schemas, metadata read/write, and a config-driven TOML tag registry. Two par
 ```rust
 pub use common_tags::{CommonTag, STANDARD_NAMESPACES};
 pub use error::MetadataError;
-pub use json_path::{extract_json_value, value_to_string};
-pub use tag_io::{read_tags, write_acoustid_tags, write_registry_tags,
-                 write_replaygain_tags, write_tags, TagMap};
-pub use tag_registry::{AtomTarget, TagDefinition, TagRegistry, TagScope, TagValueType};
+pub use hard_links::{discard_interrupted_save, finish_interrupted_save,
+                     finish_interrupted_saves, force_finish_interrupted_save, Closed, Finished,
+                     LinkJournal, LinkRecord};
+pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
+pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
+pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
+                    plan_writes, write_migrating, KeptReason, MigrationReport,
+                    MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
+pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
+pub use safe_save::SaveError;
+pub use save_settings::{after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure,
+                        SaveSettings, SaveWarning};
+pub use tag_io::{read_tags, set_common_tag, write_acoustid_tags, write_registry_tags,
+                 write_replaygain_tags, write_tags, write_tags_with, TagMap};
+pub use tag_registry::{AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias,
+                       TagDefinition, TagRegistry, TagScope, TagValueType};
 ```
+
+#### The master tag list and the old-name rule
+
+`tags.toml` is the one list of tag names for every MeedyaSuite app; see
+[`tags.md`](tags.md). **Binding for every MeedyaSuite app:** write only live
+names, accept old names when reading, and when writing a file anyway move each
+old name in it to its new name (`write_migrating`, or
+`migrate_old_names_in_file` after another writer). The full rule is in
+[`tags.md`](tags.md#moving-old-names-binding).
+
+- **`names`** — constants for the namespaces and tag names. Use them.
+- **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
+- **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
+- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
 
 #### Surface 1: `lofty`-backed (multi-format)
 
@@ -340,23 +366,25 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 - **`common_tags`** — `CommonTag` enum (`Title`, `Artist`, `Album`, `Lyrics`, `Bpm`, `InitialKey`, etc.) with `STANDARD_NAMESPACES` mapping each to its ID3v2 / Vorbis / MP4 ilst frame name.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
-  - `write_tags(path: &Path, tags: &TagMap) -> Result<()>`
-  - `write_registry_tags(path, json: &Value, registry: &TagRegistry) -> Result<()>`
+  - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>` (MP4: `mp4ameta`; empty values skipped)
+  - `write_registry_tags(path, registry: &TagRegistry, item: &PlatformItem, scope: TagScope) -> Result<usize>` (`write_registry_tags_with` also takes `StandardAtoms`)
   - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>`
   - `write_replaygain_tags(path, result: &ReplayGainResult) -> Result<()>`
-- **`tag_registry`** — `TagDefinition`, `TagRegistry`, `TagScope`, `TagValueType`, `AtomTarget` for declarative tag mapping loaded from TOML.
-- **`json_path`** — Dot-path extraction (`extract_json_value`, `value_to_string`) with array indexing for API JSON → tag-value pipelines.
+- **`tag_registry`** — The one parser of the tag list. `TagRegistry::bundled()`, `from_toml`, `all_atoms()` (old names included, for readers), `local_tags`, `TagDefinition::value_from(json)`. `TagValueType` includes `UtcDateTime`.
+- **`json_path`** — Dot-path extraction (`extract_json_value`, `value_to_string`, `normalise_utc_datetime`; the string type never turns an object or array into text) with array indexing for API JSON → tag-value pipelines.
 
 #### Surface 2: `mp4ameta`-backed (M4A, sandbox-safe)
 
 For the App Store distribution path. No subprocess spawning, no `lofty` dependency surface.
 
-- **`registry`** — Loads `tags.toml` at compile time. `TAG_REGISTRY` static; functions `extract_json_value`, `value_to_string`, `all_known_paths`.
+- **`registry`** — The same list in `mp4ameta`-friendly types. `TAG_REGISTRY` static; functions `extract_json_value`, `value_to_string`, `all_known_paths`, `all_atoms`.
 - **`writer`** — Apple Music JSON → freeform atoms:
-  - `write_tags_from_registry(tag, registry, album_json, track_json)`
-  - `write_local_tags(tag)` — SourceStore / EncodeSource / iTunesMediaType / isMedley
+  - `write_tags_from_registry(tag, registry, item: &PlatformItem)` — one platform's tags; skips `auto_write = false` entries; keeps former iTunes IDs; fills standard atoms (`aART` included) when absent; `write_tags_from_registry_with(.., StandardAtoms::Replace)` replaces them
+  - `fill_standard_atom(tag, atom, value) -> bool` / `set_standard_atom(.., StandardAtoms)`; `FILLABLE_ATOMS` lists the atoms
+  - `write_last_modified(tag, date) -> bool` — `MeedyaMeta:LastModified` + `AlbumLastModified`, only for files the current download saved
+  - `write_local_tags(tag, item: &PlatformItem)` — SourceStore ("Apple Music", only for an Apple Music answer) / EncodeSource / iTunesMediaType (songs only) / isMedley
   - `extract_isrc_from_vendor(tag)` — reconciles Apple's Vendor tag with the standard ISRC atom
-  - `tag_single_file(path, tag_writer)`, `tag_directory_recursive`, `is_m4a`, `collect_m4a_files`
+  - `tag_single_file(path, tag_writer)` (applies the old-name rule), `tag_directory_recursive`, `is_m4a`, `collect_m4a_files`
 - **`codec_tags`** — Codec ID tags:
   - `CodecKind` enum (`Lossless | Atmos | DolbyDigital | Binaural | Downmix | StandardLossy`)
   - `apply_codec_metadata_tags(output_path, codec)`
@@ -383,7 +411,16 @@ atoms      = [
 ]
 ```
 
-Zero Rust changes. Bump test count in `registry.rs`. Run `cargo test -p meedya-metadata`.
+Names must not clash with another entry, ignoring case. To rename a tag, list
+the old name under `read_aliases` with its new name in `to` (and, in
+`com.apple.iTunes`, the `proof` it needs, or `never_move`); never just delete
+it. A tag the apps write that does not come from the JSON goes in a
+`[local.<id>]` entry, with a constant in `names.rs` if code uses it.
+
+No Rust changes are needed for a new JSON tag. Bump the test count in
+`registry.rs`, then run
+`UPDATE_GOLDEN=1 cargo test -p meedya-metadata --test registry_guard`,
+review the golden file and `docs/tags.md`, and run `cargo test -p meedya-metadata`.
 
 ---
 
@@ -579,8 +616,9 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 
 ```text
 1. Download via MeedyaDL pipeline (out of scope here)
-2. meedya_metadata::writer::write_tags_from_registry(tag, &TAG_REGISTRY, album_json, track_json)
-3. meedya_metadata::writer::write_local_tags(tag)        // SourceStore etc.
+2. item = meedya_metadata::PlatformItem::apple_music_track(album_json, track_json)?
+   meedya_metadata::writer::write_tags_from_registry(tag, &TAG_REGISTRY, &item)
+3. meedya_metadata::writer::write_local_tags(tag, &item) // SourceStore etc.
 4. meedya_metadata::codec_tags::apply_codec_metadata_tags(path, &codec)
 5. meedya_metadata::writer::extract_isrc_from_vendor(tag)
 ```
@@ -677,7 +715,7 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 | **Foundation stable + MIK reader** | `meedya-tags-extended` | Core types (`ExtendedTags`, `MusicalKey`, `CuePoint`) and the Mixed In Key reader (`read_mik`, `normalise_to_standards`, `MikAnalysis`) are stable. Other proprietary reader modules (`serato`, `rekordbox`, `traktor`, `virtualdj`) are not yet implemented — when added, they will populate the existing `ExtendedTags` shape, not change it. |
 | **Experimental** | (none currently) | — |
 
-All crates share workspace `version = "0.1.0"`. Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
+All crates share workspace `version = "0.2.0"` (0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
 
 ---
 

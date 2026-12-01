@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["MeedyaSuite"]
 license = "MIT"
@@ -53,6 +53,9 @@ tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite"] }
 
 # Utilities
+# Dates in tags (`meedya-metadata`). `time`, not `chrono`: MeedyaDL moved off
+# `chrono` because of RUSTSEC-2026-0543.
+time = { version = "0.3", features = ["parsing"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"

@@ -5,6 +5,7 @@ use thiserror::Error;
 
 /// Errors that can occur in metadata operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MetadataError {
     #[error("failed to parse tag registry TOML: {0}")]
     RegistryParseError(String),
@@ -37,6 +38,10 @@ pub enum MetadataError {
 
     #[error("failed to write tags to file: {0}")]
     WriteError(String),
+
+    /// A safe save failed; the file is unchanged.
+    #[error(transparent)]
+    Save(#[from] crate::safe_save::SaveError),
 
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
