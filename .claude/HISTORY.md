@@ -274,3 +274,94 @@ Maintainer's decisions, recorded as D-010 to D-018.
 - Decisions D-026 to D-030: drives without locks, names agreed, details not kept are reported, rating and track totals later, forms without settings refuse two-step drives.
 - `lofty` 0.22.4 and 0.21.1 damage FLAC files without padding or seek table; 0.25.5 did not in a test.
 - Not independently reviewed.
+
+---
+
+## 2026-11-30 — checking new files (#125)
+
+Built from the release-one plan, on `feat/125-new-file-checks` from the head of PR #123 (`dfb6fb6`). Decision D-032; rules in [docs/checking.md](../docs/checking.md). Workspace version 0.3.0.
+
+- `meedya-metadata::check`, and `FfmpegChecker` behind the new `ffmpeg` feature (`meedya-core/check-ffmpeg`). CI installs FFmpeg.
+- Found by testing, and handled: FFmpeg 6.1 ends with success on many damaged files, so error messages decide; its estimate of some MP3 and AAC lengths is far too long, so an estimated length never fails a file; the last position reported for a picture is several pictures short, so only sound is held to the length.
+- Not detected: an Ogg file cut short.
+- Tested on files made by FFmpeg only; no real downloads, no run on Windows.
+- Not independently reviewed.
+
+After review of the first version (`edafb17`):
+
+- A file that states no length (some streamed Matroska and WebM) is read, and only the length is not compared.
+- The single empty final packet of Apple's ALAC encoder is a note, when nothing else is wrong and the whole length played.
+- Both programs run with `-protocol_whitelist file`.
+- A fragmented MP4 cut between fragments is not detected (documented, with a test).
+- Tests only: the test that starts programs no longer does so while a test that depends on file locks is running.
+- Not independently reviewed since these changes.
+
+---
+
+## 2026-12-01 — replacing a damaged download (#125)
+
+- The maintainer approved MeedyaDL repairing a failed download by itself, without holding the damaged file (D-033).
+- `replace_with_checked` and `file_facts` (`replace.rs`): same lock, refusals and hard-link rules as a save; `ChangedSinceChecked` when the file is not as it was checked. Publishing is now shared with saves (`publish_copy`).
+- On macOS the old file's extended attributes are carried over here; access list and creation date are reported as not kept.
+- Known gaps: a crash can leave a whole copy that blocks later saves of a file with several names; a crash after the swap reads as "changed".
+- Not independently reviewed.
+
+After review of `8196106`:
+
+- A copy left by a save that ended before recording anything no longer blocks saves of a file with several names (a damaged, unreadable file could be locked out for good). Nothing is deleted.
+- `FileFacts` gained the change time; without one, nothing is replaced.
+- Details are reported as not kept only where the old file had them, except the Windows access list and the creation date.
+- Decision D-034. Not independently reviewed since these changes.
+- Tests only: the kill tests give each test its own file names. Their child processes can produce the same random temporary names, and the names in use are kept by name alone, so one test's temporary looked in use to another. This made a Linux run fail often once abandoned copies stopped blocking.
+
+After review of `2993ba8` (wording only):
+
+- The advice to check a file again and take new facts after `ChangedSinceChecked` was unsafe (it could replace a file somebody else had changed) and is removed: an app leaves such a file as it is. `docs/tags.md` and the comments in `replace.rs` say so. No behaviour changes. Not independently reviewed.
+
+---
+
+## 2026-12-01 — FFmpeg 7 and 8: healthy files reported as damaged (#125, PR #135)
+
+The first run of the automatic checks for this branch used Ubuntu 26.04 with FFmpeg 8.0.1, and two checking tests failed. Both were faults that would call a healthy file damaged.
+
+- FFmpeg 8.0 prints "Error parsing Opus packet header." at the end of every Opus track in Matroska or WebM. A damaged packet prints the same line, so when it is the only complaint the Opus sound is decoded again with the packet splitter off (`-fflags +noparse+nofillin`), and that pass decides.
+- With several tracks read, FFmpeg 7 and 8 report the position where the shortest ended (6.1 and 9: the longest). A short position now makes each sound track be read alone and compared with its own length.
+- Lost detection and limits: `docs/checking.md`, "What a check cannot see".
+- Tested on files made by FFmpeg only: whole workspace on FFmpeg 9 (macOS, 905 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04, 904 pass, 1 ignored); `ffmpeg_check` on 6.1.1 and 7.1.5 (36 pass each). Not run: FFmpeg 8.1, Windows, real downloads.
+- Design by a Claude Opus agent. The change has not been independently reviewed.
+
+---
+
+## 2026-12-01 — damaged Matroska and WebM files passed (#125, PR #135)
+
+An independent review of `3fceb63` found that really damaged Matroska and WebM files passed on every FFmpeg version: reading each sound track alone skipped tracks that state no length, which is usual there, so nothing was compared.
+
+- Now the furthest position of all the reads is compared with the file's stated length when a sound track states none. A crashed per-track read is no longer excused by the Opus line.
+- Known limit (documented): on FFmpeg 7 and 8 a healthy Matroska or WebM file whose picture is over 1 s (or 1 %) longer than every sound track is still called short.
+- Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 908 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5 (39 pass each). The review's four proof files fail on all four. Not run: FFmpeg 8.1, Windows, real downloads.
+- This fix has not been independently reviewed.
+
+---
+
+## 2026-12-01 — healthy Matroska with a longer picture called damaged (#125, PR #135)
+
+The re-check of `99fdbd8` confirmed its fix and found its remaining limit serious: on FFmpeg 7 and 8 a healthy Matroska or WebM file with a picture longer than its sound was failed, so an app would replace it.
+
+- When a sound track states no length and every sound reading is short of the file's length, the picture tracks are now read on their own. Reaching the length passes the file; a picture that got past the sound but still stops short is "could not check"; otherwise it fails.
+- Given up: a silently short file whose picture already ran past its sound is "could not check", not failed.
+- Measured: on a picture with one frame every 5 s, FFmpeg 6.1 gives "could not check"; 7.1, 8.0.1 and 9 pass it.
+- Tested on files made by FFmpeg: whole workspace on FFmpeg 9 (macOS, 912 pass, 1 ignored) and 8.0.1 (Ubuntu 26.04); `ffmpeg_check` on 6.1.1 and 7.1.5. Not run: FFmpeg 8.1, Windows, real downloads.
+- This fix has not been independently reviewed.
+
+---
+
+## 2026-12-01 — Windows added to the automatic checks (#134, PR #135)
+
+A new CI job builds, tests and lints the whole workspace on Windows with a pinned, checksum-verified FFmpeg 8.0.1 (gyan.dev). Its first run had six failing tests.
+
+- Library faults fixed: a save failed ("in use by another process") while another process was copying the same file, because the may-we-write check ran before the lock; and a folder given as the new copy was reported as an access error. Neither changed a file.
+- Test seam fixed: the "drive cannot tell files apart" switch did not hide the identity on Windows.
+- Windows behaviour measured: setting identical permissions moves no change time; a program can set the change time back with `SetFileInformationByHandle` (pinned by a test and documented; behaviour unchanged).
+- Result: Linux 911 and Windows 889 tests pass, 1 ignored each.
+- Not run on Windows: tests needing symbolic links, Unix permissions, extended attributes or shell-script stand-in programs; FAT32, exFAT, network drives; a desktop (non-server) Windows.
+- Not yet independently reviewed.

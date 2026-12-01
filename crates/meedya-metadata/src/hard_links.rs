@@ -233,7 +233,8 @@ fn find_names(
 
     // A temporary of ours beside any name, found or asked for, means a save
     // that has not finished, whoever's store records it: replacing the names
-    // we can see would leave the others on a different file.
+    // we can see would leave the others on a different file. (A copy left by a
+    // save that ended before recording anything does not count.)
     for name in found.iter().map(PathBuf::as_path).chain([own]) {
         let file = stored_name(name).map_err(|e| io_error(target.given(), "find a name", e))?;
         let beside = unfinished_beside(folder_of(name), &file, true, Some(copy))

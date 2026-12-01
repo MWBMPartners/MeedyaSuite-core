@@ -6,6 +6,10 @@ on:
   push:
     branches: [main]
 
+# Least privilege: the jobs only read the checked-out tree. No secrets are used.
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend (ubuntu-latest)
@@ -29,6 +33,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # The checking tests (`meedya-metadata`, feature `ffmpeg`) make their
+      # files with FFmpeg. MEEDYA_REQUIRE_FFMPEG below makes them fail, rather
+      # than do nothing, if it is missing.
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
       - name: Decision register shape
         run: python3 tools/audit-checks/check_decisions_recorded.py
 
@@ -39,6 +53,8 @@ jobs:
         run: cargo build --workspace --all-features --locked
 
       - name: cargo test --workspace
+        env:
+          MEEDYA_REQUIRE_FFMPEG: "1"
         run: cargo test --workspace --all-features --locked
 
       # Clippy is informational for now: the existing tree has pre-existing
@@ -48,6 +64,74 @@ jobs:
       - name: cargo clippy (informational)
         continue-on-error: true
         run: cargo clippy --workspace --all-targets --all-features -- -W clippy::all
+
+  windows:
+    name: Backend (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # One fixed FFmpeg build (gyan.dev, listed on ffmpeg.org's download
+      # page), the same version the Linux job's runner currently supplies.
+      # The download is used only if its SHA-256 matches the one below.
+      FFMPEG_VERSION: "8.0.1"
+      FFMPEG_SHA256: "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install FFmpeg (pinned, checksum-verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$name.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($got -ne $env:FFMPEG_SHA256) { throw "FFmpeg checksum mismatch: $got" }
+          $into = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          Expand-Archive -Path $zip -DestinationPath $into
+          $bin = Join-Path $into "$name\bin"
+          $first = & (Join-Path $bin 'ffmpeg.exe') -version | Select-Object -First 1
+          Write-Output $first
+          if (-not $first.StartsWith("ffmpeg version $env:FFMPEG_VERSION")) { throw "Unexpected FFmpeg: $first" }
+          & (Join-Path $bin 'ffprobe.exe') -version | Select-Object -First 1
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: cargo build --workspace --all-features
+        run: cargo build --workspace --all-features --locked
+
+      # --no-fail-fast: report every failing test program, not only the first.
+      - name: cargo test --workspace
+        env:
+          MEEDYA_REQUIRE_FFMPEG: "1"
+        run: cargo test --workspace --all-features --locked --no-fail-fast
+
+      # Warnings are information only, as on Linux; an error (including a
+      # lint that is denied by default) fails the job.
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -W clippy::all
 
   frontend:
     name: Frontend (ubuntu-latest)

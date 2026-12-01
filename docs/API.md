@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-11-30 (issue #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` section was re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-11-30 (issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -42,11 +42,11 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 291 | Stable (two co-existing surfaces) |
+| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 401 | Stable (two co-existing surfaces); `check` is new |
 | `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 802 tests passing, 1 ignored** (2026-11-30; only the `meedya-metadata` row was recounted).
+**Total: 912 tests passing, 1 ignored** (2026-12-01, all features, with FFmpeg present; only the `meedya-metadata` row was recounted). This is the macOS count; the automatic checks pass 911 on Linux and 889 on Windows, because some tests exist only on some systems.
 
 ---
 
@@ -114,6 +114,7 @@ Unified facade crate that re-exports the other implemented crates behind feature
 | `tags-extended` | `meedya-tags-extended` | ✓ |
 | `library-import` | `meedya-library-import` | ✓ |
 | `db` | `meedya-db` |  |
+| `check-ffmpeg` | `metadata` + `meedya-metadata/ffmpeg` (new-file checks that run the app's FFmpeg) |  |
 | `keyring` | OS keyring (pulls `providers`) |  |
 | `full` | Everything |  |
 
@@ -336,6 +337,7 @@ pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_m
                     plan_writes, write_migrating, KeptReason, MigrationReport,
                     MigrationRules, PlannedWrite, TagKey, TagSnapshot, TagValues};
 pub use platform::{service_link_name, AppTag, Platform, PlatformItem};
+pub use replace::{file_facts, replace_with_checked, FileFacts};
 pub use safe_save::SaveError;
 pub use save_settings::{after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure,
                         SaveSettings, SaveWarning};
@@ -358,6 +360,57 @@ old name in it to its new name (`write_migrating`, or
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
 - **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
+
+#### Replacing a damaged file
+
+```rust
+pub struct FileFacts { pub len: u64, pub modified: Option<SystemTime>, pub identity: (u64, u64),
+                       pub changed: Option<SystemTime> }   // change time
+pub fn file_facts(path: &Path) -> io::Result<FileFacts>;
+pub fn replace_with_checked(path: &Path, new_file: &Path, expected: &FileFacts,
+    settings: &SaveSettings<'_>, previous: Option<&PendingRetry>) -> Result<(), SaveFailure>;
+```
+
+Puts a copy the app has checked in the place of a damaged file, only while the
+file is still as `expected` (change time included); the old content is not kept
+(D-033, D-034). New error:
+`SaveError::ChangedSinceChecked` (permanent). Rules and limits:
+[`tags.md`](tags.md#replacing-a-damaged-file).
+
+#### Checking new files (`check`)
+
+Shared checking of a new media file: [`checking.md`](checking.md) gives the
+depths, the commands, the results and the tolerances. It only reads files.
+
+```rust
+pub enum Depth { Off, Quick, Full }                       // ordered
+pub struct CheckDepths { pub audio: Depth, pub video: Depth, pub sound_in_video: Depth }
+// CheckDepths::STANDARD (= default): Full, Quick, Full; .below_standard()
+pub enum MediaKind { Audio, Video }
+pub struct Expect { pub kind: Option<MediaKind>, pub has_sound: Option<bool>, pub length_ms: Option<u64> }
+pub struct CheckRequest<'a> { pub path: &'a Path, pub expect: Expect, pub depths: CheckDepths,
+                              pub cancel: Option<&'a AtomicBool> }
+pub enum Part { Structure, Sound, Picture }
+pub enum CannotRun { ToolMissing { tool }, ToolFailed { detail }, Unsupported { what },
+                     TimedOut { after_secs }, Unreadable { detail } }     // .is_temporary()
+pub enum Outcome { Passed, BelowStandard, Failed { part, reason }, CouldNotRun { part, why }, Cancelled }
+pub struct Ran { pub structure: Depth, pub sound: Option<Depth>, pub picture: Option<Depth> }
+pub struct CheckReport { path, kind, outcome, ran, length_ms, played_ms, notes, tool, took_ms }
+                     // .fully_checked(), .needs_record(), .summary()
+pub trait MediaChecker: Send + Sync { fn check(&self, request: &CheckRequest<'_>) -> CheckReport; }
+pub fn not_checked(path: &Path, part: Part, why: CannotRun) -> CheckReport;
+pub fn check_with_retries(checker: &dyn MediaChecker, request: &CheckRequest<'_>,
+                          retries: &RetrySettings) -> CheckReport;
+
+// Feature `ffmpeg` (off by default):
+pub struct FfmpegChecker;   // new(ffmpeg, ffprobe), with_limits(Limits), version()
+pub struct Limits { stall, floor, per_media_second, shortfall_ms, shortfall_share,
+                    expected_slack_ms, expected_slack_share, low_priority }
+```
+
+Public enums are `#[non_exhaustive]`; serde names are `snake_case`
+(`Outcome` is tagged `result`, `CannotRun` is tagged `kind`). Core ships and
+links no FFmpeg.
 
 #### Surface 1: `lofty`-backed (multi-format)
 
@@ -715,7 +768,7 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 | **Foundation stable + MIK reader** | `meedya-tags-extended` | Core types (`ExtendedTags`, `MusicalKey`, `CuePoint`) and the Mixed In Key reader (`read_mik`, `normalise_to_standards`, `MikAnalysis`) are stable. Other proprietary reader modules (`serato`, `rekordbox`, `traktor`, `virtualdj`) are not yet implemented — when added, they will populate the existing `ExtendedTags` shape, not change it. |
 | **Experimental** | (none currently) | — |
 
-All crates share workspace `version = "0.2.0"` (0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
+All crates share workspace `version = "0.3.0"` (0.3.0 added `meedya-metadata::check` and the `check-ffmpeg` feature; 0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
 
 ---
 

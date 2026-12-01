@@ -9,6 +9,11 @@ repository.workspace = true
 rust-version = "1.89"
 description = "Meedya Core — tag schemas, metadata read/write, TOML tag registry"
 
+[features]
+# Check media files by running the app's own FFmpeg. Off by default, so that a
+# build without it can start no other program.
+ffmpeg = ["dep:libc"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,11 +27,18 @@ mp4ameta = "0.13"
 meedya-codecs = { workspace = true }
 meedya-fingerprint = { workspace = true }
 
-# Extended attributes are copied to the temporary file when saving.
-[target.'cfg(target_os = "linux")'.dependencies]
+# Lower priority for the FFmpeg runs of the `ffmpeg` feature.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+# Extended attributes are copied to the temporary file when saving. (On macOS
+# only a replacement needs this: a save's copy is a clone, which keeps them.)
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 xattr = "1"
 
-# File identity and hard link count, which std does not yet give on Windows.
+# File identity and hard link count, which std does not yet give on Windows,
+# and (windows-sys) the change time and extra data streams.
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 

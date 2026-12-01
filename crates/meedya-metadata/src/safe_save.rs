@@ -148,6 +148,12 @@ pub enum SaveError {
          given up: finishing it keeps the file's names together"
     )]
     CanStillBeFinished { path: PathBuf },
+    /// Only from [`crate::replace_with_checked`].
+    #[error(
+        "{path} has changed since it was checked, or its drive cannot show that it \
+         has not, so it was left as it is"
+    )]
+    ChangedSinceChecked { path: PathBuf },
     #[error("saving {path} was cancelled; it was left unchanged")]
     Cancelled { path: PathBuf },
 }
@@ -187,6 +193,7 @@ impl SaveError {
             | Self::NoOneStep { .. }
             | Self::CannotLock { .. }
             | Self::CanStillBeFinished { .. }
+            | Self::ChangedSinceChecked { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
             Self::Changed { .. } | Self::Busy { .. } => FailureClass::Temporary,
             Self::Io { source, .. } | Self::Links { source, .. } => classify_io(source),
@@ -267,6 +274,67 @@ pub(crate) struct Stamp {
     pub(crate) identity: (u64, u64),
 }
 
+impl Stamp {
+    pub(crate) fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
+}
+
+/// When the file's content or details last changed (Unix `ctime`, Windows
+/// `ChangeTime`), links followed. On Unix a program cannot set it back; on
+/// Windows one can, with a low-level call made for that. `None`: the drive
+/// gives none.
+#[cfg(unix)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    let since = match (u64::try_from(m.ctime()), u32::try_from(m.ctime_nsec())) {
+        (Ok(0), Ok(0)) => None,
+        (Ok(seconds), Ok(nanos)) => Some(std::time::Duration::new(seconds, nanos)),
+        _ => None,
+    };
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(windows)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    /// 100 ns steps from 1601 to 1970.
+    const TO_1970: u64 = 116_444_736_000_000_000;
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the structure is plain numbers, for which all zeros is a value.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for as long as the call, and the buffer is a
+    // `FILE_BASIC_INFO` of the size given, which this class fills.
+    let answered = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    // A drive that cannot say answers with a failure or a zero.
+    if answered == 0 {
+        return Ok(None);
+    }
+    let since = u64::try_from(info.ChangeTime)
+        .ok()
+        .and_then(|ticks| ticks.checked_sub(TO_1970))
+        .map(|ticks| {
+            std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+        });
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn change_time(_: &Path) -> io::Result<Option<SystemTime>> {
+    Ok(None)
+}
+
 /// The volume and file number of a folder, links followed.
 #[cfg(unix)]
 pub(crate) fn folder_identity(path: &Path) -> io::Result<(u64, u64)> {
@@ -314,7 +382,8 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
     let file = std::fs::File::open(path)?;
     let m = file.metadata()?;
     // Some network drives cannot say; the length and time still count.
-    let (identity, links) = match winapi_util::file::information(&file) {
+    // (This crate's tests can ask to be treated as such a drive.)
+    let (mut identity, links) = match winapi_util::file::information(&file) {
         Ok(i) => (
             (i.volume_serial_number(), i.file_index()),
             i.number_of_links(),
@@ -322,6 +391,7 @@ pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
         Err(_) => ((0, 0), 0),
     };
     let links = if fault::links_unknown() {
+        identity = (0, 0);
         0
     } else {
         u64::from(links)
@@ -372,6 +442,21 @@ fn resolve(
     Err(io::Error::other("too many symbolic links"))
 }
 
+/// Whether the system lets the file be opened for writing. Nothing is
+/// written. `given` is the caller's path, for messages.
+fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
+    match OpenOptions::new().write(true).open(real) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                SaveError::ReadOnly { path: given.into() }
+            }
+            // For example, in use by another program, or just swapped.
+            _ => io_error(given, "open the file", e),
+        }),
+    }
+}
+
 /// A file about to be saved, as it was when work on it began, locked against
 /// every other save until dropped.
 #[derive(Debug)]
@@ -382,6 +467,8 @@ pub(crate) struct Target {
     stamp: Stamp,
     /// 0: the drive cannot say.
     links: u64,
+    /// Set for a replacement: the change time must stay as it is too.
+    changed: Option<Option<SystemTime>>,
     _lock: FileLock,
 }
 
@@ -401,15 +488,9 @@ impl Target {
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
             }
-            if let Err(e) = OpenOptions::new().write(true).open(&real) {
-                return Err(match e.kind() {
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-                        SaveError::ReadOnly { path: path.into() }
-                    }
-                    // For example, in use by another program, or just swapped.
-                    _ => io_error(path, "open the file", e),
-                });
-            }
+            // On Windows this waits until the file is ours (below).
+            #[cfg(not(windows))]
+            may_write(&real, path)?;
             // Under the name as its folder stores it: a rename must not change
             // its capitals or Unicode form.
             let name = stored_name(&real).map_err(|e| io_error(path, "find the file", e))?;
@@ -423,6 +504,11 @@ impl Target {
             if stamp.identity != seen.identity {
                 continue;
             }
+            // Windows refuses this while another save is copying the file
+            // (the system's copy does not share it for writing), so it is
+            // asked under the lock, where no save of ours can be doing that.
+            #[cfg(windows)]
+            may_write(&real, path)?;
             // Read the records only now that the file is ours.
             if let Some(journal) = settings.journal {
                 let records = journal
@@ -468,6 +554,7 @@ impl Target {
                 real,
                 stamp,
                 links,
+                changed: None,
                 _lock: lock,
             });
         }
@@ -505,9 +592,19 @@ impl Target {
         }
     }
 
+    /// From now on, also count a change of the file's change time, which an
+    /// edit that puts the length and modification time back cannot hide.
+    pub(crate) fn watch_change_time(&mut self, seen: Option<SystemTime>) {
+        self.changed = Some(seen);
+    }
+
     pub(crate) fn check_not_changed(&self) -> Result<(), SaveError> {
+        let same_change_time = || {
+            self.changed
+                .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
+        };
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.links) => Ok(()),
+            Ok(now) if now == (self.stamp, self.links) && same_change_time() => Ok(()),
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),
@@ -551,7 +648,7 @@ fn save_with_copy(
 
     // The lock on the new file. Declared first, so that it is released only
     // after the temporary names are gone.
-    let _new;
+    let mut _new = None;
     // Removed when dropped, so on every early return and on a panic.
     let mut temp = Scratch::new(folder, Kind::Copy, name)
         .map_err(|e| io_error(path, "create a temporary copy", e))?;
@@ -605,12 +702,32 @@ fn save_with_copy(
     drop(handle);
     step(Step::Verified, "flush the temporary copy to disk")?;
 
+    publish_copy(target, settings, &mut temp, lost, &mut _new)
+}
+
+/// Put the finished, flushed and confirmed copy in the file's place, under
+/// every name it has: the last steps of every save.
+///
+/// `new_lock` receives the lock on the new file. The caller declares it before
+/// the temporary, so that it is released only after the temporary names are
+/// gone.
+pub(crate) fn publish_copy(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    temp: &mut Scratch,
+    lost: Vec<String>,
+    new_lock: &mut Option<FileLock>,
+) -> Result<(), SaveError> {
+    let path = target.given.as_path();
+    let folder = folder_of(&target.real);
+    let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
+
     // The new file is locked too, before any name can lead to it.
     let (new, _) = stamp(temp.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
     let Some(locked) = lock::acquire(temp.path(), new.identity, settings, path)? else {
         return Err(SaveError::Changed { path: path.into() });
     };
-    _new = locked;
+    *new_lock = Some(locked);
 
     let report = |lost: Vec<String>| {
         for detail in lost {
@@ -621,7 +738,7 @@ fn save_with_copy(
         }
     };
     if target.links > 1 {
-        replace_all(target, &mut temp, settings)?;
+        replace_all(target, temp, settings)?;
         report(lost);
         return Ok(());
     }
@@ -637,7 +754,7 @@ fn save_with_copy(
         Ok(()) => flush_folder(folder),
         // The drive cannot replace a file in one step.
         Err(e) if cannot_replace(&e) && temp.path().exists() && target.real.exists() => {
-            replace_in_two_steps(target, &mut temp, settings)?;
+            replace_in_two_steps(target, temp, settings)?;
         }
         Err(e) => return Err(io_error(path, "swap the new file in", e)),
     }
@@ -661,7 +778,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Give the copy the original's extended attributes (Linux), owner, group and
 /// permissions. Returns what could not be carried over.
-fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
     let mut lost = Vec::new();
     #[cfg(target_os = "linux")]
     match xattr::list(original) {
@@ -716,6 +833,7 @@ mod tests {
     struct Folder {
         dir: tempfile::TempDir,
         file: PathBuf,
+        _no_starts: crate::fault::NoProgramStarts,
     }
 
     impl Folder {
@@ -723,7 +841,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("track.m4a");
             std::fs::write(&file, ORIGINAL).unwrap();
-            Self { dir, file }
+            Self {
+                dir,
+                file,
+                _no_starts: crate::fault::no_program_starts(),
+            }
         }
 
         fn target(&self) -> Target {
