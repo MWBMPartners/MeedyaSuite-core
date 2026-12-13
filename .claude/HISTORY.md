@@ -672,3 +672,30 @@ available in the cloud container.
 
 **Addendum (same day):** owner answered the first open question — the eventual PR targets
 **`main`**, not `alpha`. Recorded in CLAUDE.md rule 8, HANDOFF §0, AGENTS.md and `.OpenAI/CONTEXT.md`.
+
+---
+
+## 2026-12-13 — `meedya-analysis-block` crate (branch `feature/meedyameta-analysis-block`, not yet reviewed)
+
+Built for MeedyaMuxer build 85, package P11a (MeedyaMuxer decisions D-307, D-348, D-386, D-388,
+D-389; MeedyaMuxer issue #539). New crate `crates/meedya-analysis-block`: the one shared
+implementation of the block stored in `.meedyameta` entries under
+`extensions["com.meedyasuite.analysis"]` (magic `MSAB`, version, key id, nonce, length, raw-deflate
+JSON scrambled with an HMAC-SHA256 keystream, HMAC-SHA256 tag). Honest limit, written into the spec
+and the docs: compressed and scrambled, **not encryption**; anyone with the key can read or forge it;
+it holds only numbers; a block that passes its check is still untrusted.
+
+- The key is NOT in the repository: `build.rs` reads it from the file named by
+  `MEEDYA_ANALYSIS_KEY_FILE`; without it the crate uses a public test key (feature `test-key`,
+  default on). The build prints nothing about the key.
+- A helper program `meedya-analysis-block encode|decode` (stdin/stdout, refusal = exit 3 with only the
+  reason word on stderr) lets the Python app use the same code. Size-optimised profile `release-helper`.
+- Shared vectors in `tests/vectors/vectors.json`, made by the standard-library Python 3.9 reference
+  `bindings/python/meedya_analysis_block.py` (decoded payloads compared, never compressed bytes).
+- Spec: `docs/specs/analysis-block.md`.
+- Measured: `cargo test --workspace` 658, `--all-features` 805, 0 failing; the new crate's own clippy
+  and fmt are clean. Not caused by this work: workspace clippy fails in `meedya-providers`
+  (`double_must_use`, new toolchain) and `cargo deny` cannot read `deny.toml` (`highlight` value) and
+  rejects `webpki-roots` (CDLA-Permissive-2.0) and reports advisories in other crates' dependencies.
+- Deferred: only one key id is readable per build (rotation means a rescan, by design).
+

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/meedya-analysis-block",
     "crates/meedya-audio-analysis",
     "crates/meedya-codecs",
     "crates/meedya-core",
@@ -86,6 +87,7 @@ which = "6"
 fuzzy-matcher = "0.3"
 
 # Internal crate dependencies
+meedya-analysis-block = { path = "crates/meedya-analysis-block" }
 meedya-audio-analysis = { path = "crates/meedya-audio-analysis" }
 meedya-codecs = { path = "crates/meedya-codecs" }
 meedya-core = { path = "crates/meedya-core" }
@@ -96,3 +98,15 @@ meedya-lyrics = { path = "crates/meedya-lyrics" }
 meedya-metadata = { path = "crates/meedya-metadata" }
 meedya-providers = { path = "crates/meedya-providers" }
 meedya-tags-extended = { path = "crates/meedya-tags-extended" }
+
+# Size-optimised build for the small `meedya-analysis-block` helper program
+# that MeedyaMuxer bundles. A custom profile (not the shared `release`) so it
+# changes nothing for any other crate. Build with:
+#   cargo build --profile release-helper -p meedya-analysis-block
+[profile.release-helper]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

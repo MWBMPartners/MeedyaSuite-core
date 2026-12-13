@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-09-09 (`feature/work-in-progress`: new `meedya-audio-analysis` crate — tempo and musical key detection, issue #16 — wired into `meedya-core` behind a non-default `audio-analysis` feature; test counts re-measured). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-13 (`feature/meedyameta-analysis-block`: new `meedya-analysis-block` crate, the `.meedyameta` analysis block; test counts re-measured). Before that: 2026-09-09 (`feature/work-in-progress`: new `meedya-audio-analysis` crate — tempo and musical key detection, issue #16 — wired into `meedya-core` behind a non-default `audio-analysis` feature; test counts re-measured). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -14,6 +14,7 @@
 
 - [Workspace overview](#workspace-overview)
 - [Crate APIs](#crate-apis)
+  - [`meedya-analysis-block`](#meedya-analysis-block)
   - [`meedya-codecs`](#meedya-codecs)
   - [`meedya-core`](#meedya-core)
   - [`meedya-db`](#meedya-db)
@@ -37,6 +38,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 
 | Crate | Public modules | Tests | Stability |
 |---|---|---|---|
+| `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 14 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
@@ -48,17 +50,49 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 59 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 180 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 644 tests** with default features, **791** with `--all-features` (the CI configuration). All passing, 0 failing.
+**Total: 658 tests** with default features, **805** with `--all-features` (the CI configuration). All passing, 0 failing.
 
 > These are **measured** figures — `cargo test --workspace [--all-features]` run against `feature/work-in-progress` on 2026-09-02 — not carried forward from a previous edit. For reference, `main` measures 601 with `--all-features`.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured): `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 15 · `meedya-library-import` 30 · `meedya-lyrics` 130 · `meedya-metadata` 115 · `meedya-providers` 199 · `meedya-tags-extended` 180.
+Per-crate, `--all-features` (measured): `meedya-analysis-block` 14 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 15 · `meedya-library-import` 30 · `meedya-lyrics` 130 · `meedya-metadata` 115 · `meedya-providers` 199 · `meedya-tags-extended` 180.
 
 ---
 
 ## Crate APIs
+
+### `meedya-analysis-block`
+
+The one shared implementation of the block kept in `.meedyameta` entries under
+`extensions["com.meedyasuite.analysis"]` (MeedyaMuxer D-348, D-388, D-389). Compressed, scrambled
+with a key built into MeedyaSuite products, sealed with a keyed check. **Not encryption**: anyone
+with the key can read or forge a block; it holds only whole numbers about pictures and sound, and a
+block that passes its check is still untrusted. Format: [`docs/specs/analysis-block.md`](specs/analysis-block.md).
+
+```rust
+pub type Summary = serde_json::Value;                 // an object that passes check_payload
+pub fn encode_block(summary: &Summary, nonce: Option<[u8; 16]>) -> Result<String, BlockError>;
+pub fn decode_block(text: &str) -> Result<Summary, BlockError>;
+pub fn canonical_payload(v: &serde_json::Value) -> Result<Vec<u8>, BlockError>;
+pub fn check_payload(v: &serde_json::Value) -> Result<(), BlockError>;
+pub fn uses_test_key() -> bool;                        // true: built with the PUBLIC test key
+pub fn key_id() -> u8;
+pub enum BlockError { NotABlock, NewerVersion, UnknownKey, BadTag, TooLarge, BadCompression, BadPayload, NoRandom }
+impl BlockError { pub fn reason(&self) -> &'static str }   // "not-a-block" ... "bad-payload" ("no-random": writing only)
+pub const MAX_BLOCK_BYTES: usize = 262_144;           pub const MAX_UNPACKED_BYTES: usize = 4_194_304;
+```
+
+`nonce` is for tests and vectors; pass `None` in products. The key is added at build time from the
+file named by `MEEDYA_ANALYSIS_KEY_FILE` (never in the repository); without it the crate uses the
+public test key (feature `test-key`, on by default).
+
+Helper program for non-Rust apps: `meedya-analysis-block encode` (JSON on stdin, base64 block on
+stdout) and `meedya-analysis-block decode` (block on stdin, canonical JSON on stdout). Exit 0 on
+success; on refusal exit 3 with only the reason word on stderr; `usage` exit 2; `no-random` exit 4.
+Size-optimised build: `cargo build --profile release-helper -p meedya-analysis-block`.
+
+---
 
 ### `meedya-codecs`
 
