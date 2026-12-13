@@ -45,6 +45,7 @@ fn parse_key(raw: &[u8]) -> Result<[u8; 32], &'static str> {
 fn main() {
     println!("cargo:rerun-if-env-changed=MEEDYA_ANALYSIS_KEY_FILE");
     println!("cargo:rerun-if-env-changed=MEEDYA_ANALYSIS_KEY_ID");
+    println!("cargo:rerun-if-env-changed=MEEDYA_ANALYSIS_ALLOW_TEST_KEY");
     println!("cargo:rerun-if-changed=build.rs");
 
     let (key, id, is_test) = match env::var_os("MEEDYA_ANALYSIS_KEY_FILE") {
@@ -74,6 +75,17 @@ fn main() {
                      refusing to build without a key"
                 );
             }
+            // A release build must never carry the public test key by accident
+            // (a forgotten or empty key variable): refuse unless explicitly allowed.
+            let release = env::var("PROFILE").map(|p| p != "debug").unwrap_or(false);
+            if release && env::var("MEEDYA_ANALYSIS_ALLOW_TEST_KEY").as_deref() != Ok("1") {
+                panic!(
+                    "release build without a usable MEEDYA_ANALYSIS_KEY_FILE (unset or empty): \
+                     refusing to embed the public test key; set MEEDYA_ANALYSIS_ALLOW_TEST_KEY=1 \
+                     only for a throwaway build"
+                );
+            }
+            println!("cargo:warning=meedya-analysis-block is using the PUBLIC TEST KEY");
             (*TEST_KEY, TEST_KEY_ID, true)
         }
     };

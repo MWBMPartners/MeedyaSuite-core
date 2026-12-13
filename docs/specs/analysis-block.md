@@ -148,3 +148,7 @@ where `expect` is `"ok"` (with the expected `payload`) or a reason word; `block_
 changed tag, truncation, wrong magic, a newer version, an unknown key, bad base64, an oversize
 block, a decompression bomb, damaged compression, and every kind of refused payload.
 Regenerate with `python3 bindings/python/make_vectors.py`.
+
+## Release builds and the test key
+
+A release build (any Cargo profile other than `debug`) refuses to build without a usable `MEEDYA_ANALYSIS_KEY_FILE` (an unset or empty variable counts as missing). Set `MEEDYA_ANALYSIS_ALLOW_TEST_KEY=1` only for a throwaway build. Any build that does use the public test key prints a Cargo warning.

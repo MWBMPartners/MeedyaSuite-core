@@ -13,7 +13,7 @@ build = "build.rs"
 # The build uses a clearly named PUBLIC test key when the real key is not
 # supplied (environment variable MEEDYA_ANALYSIS_KEY_FILE). On by default so
 # tests run anywhere; building with neither the real key nor this feature is a
-# compile error, so a release can never fall back to the test key by accident
+# compile error, so a release build refuses the test key unless MEEDYA_ANALYSIS_ALLOW_TEST_KEY=1
 # when someone passes --no-default-features.
 default = ["test-key"]
 test-key = []

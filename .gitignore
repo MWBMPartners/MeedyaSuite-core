@@ -31,3 +31,4 @@ target
 
 # Scratch space for working notes and plans — never committed.
 _temp/
+__pycache__/
