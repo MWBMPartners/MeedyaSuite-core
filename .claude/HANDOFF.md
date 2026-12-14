@@ -1,0 +1,604 @@
+# MeedyaSuite-core — Session Handoff
+
+> **Purpose**: pick up exactly where the last session left off, without re-deriving anything.
+> **Read order at session start**: [CLAUDE.md](CLAUDE.md) (especially "Standing rules") → **§0 of this file** → [CONTEXT.md](CONTEXT.md).
+> **Update rule**: amend this file *as work lands*, not at the end. If a session is interrupted, this file is the only thing that survives.
+> Codex / other AIs: start at [`../AGENTS.md`](../AGENTS.md), which points here.
+
+**Last updated**: 2026-10-05 (revision 12 of the language-policy work, §0.0; the rest of §0 is as of 2026-09-23)
+**Active branch**: `feature/work-in-progress` — the one and only working branch
+**Eventual PR target**: `main` (owner re-confirmed 2026-09-23)
+**Open PR**: none
+
+---
+
+## 0. CURRENT POSITION — read this first
+
+### 0.0 Separate branch in flight: `feature/bcp47-language-policy` (from 28 Sept 2026)
+
+The owner asked (27–28 Sept) for one shared language policy, **MWBM-MEDIA-LANG 1.0.0**, across
+nine repositories, with this repository holding the master copy — issue **#99**. The owner
+decided that this work gets its OWN branch in every repository, cut from that repository's
+working branch, rather than landing on `feature/work-in-progress` directly (other sessions
+were active). So this is a deliberate, owner-approved exception to "one branch only".
+
+- Branch `feature/bcp47-language-policy`, cut from `feature/work-in-progress` at `82a45b3`.
+- **Merge it back with a merge commit, never a squash:** other repositories pin full commits of
+  this branch in their `MWBM-MEDIA-LANG.lock`, and a squash would make those commits vanish.
+- Contents: `docs/standards/` (policy, index, data + schema), `tests/fixtures/` (test cases +
+  schema), `scripts/media-lang/` (data generator, copy checker), then `crates/meedya-lang`
+  (Rust) and `bindings/php/media-language/` (PHP).
+- The coordinating notes for the whole cross-repository effort are in MeedyaDL's
+  `.github/HANDOFF.md` (branch `feature/bcp47-language-policy` there).
+- The doc test-count guard (`scripts/check-doc-test-counts.sh`) will need its numbers updated
+  when the crate's tests land — measure, never guess.
+- **`meedya-lyrics` and `meedya-metadata` brought into line with the policy** (28 Sept 2026,
+  commits `649bde2`/`767fe7e`/`aeec2fe`): `embed::DEFAULT_LANGUAGE` no longer guesses English
+  (it is `XXX`, ID3's own "not known" marker) and a new `embed::id3_language()` helper builds a
+  real one from any language value; TTML `xml:lang` is read through the LANG-002 reader instead
+  of stored raw; `CommonTag::Language` is written per TRACK-070 (ISO 639-2 terminology code, or
+  `und`, on ID3v2; the canonical tag, or the original text unchanged, everywhere else) instead
+  of being passed straight through. +20 tests (736 / 883 measured, doc-count guard passes). Not
+  yet independently reviewed. Does not reach MeedyaDL, which pins `meedya-lyrics` from `main`.
+- **Policy revision 4** (28 Sept 2026, `813f4e4`…docs): six rules settled + 20 cases (288, no old answer changed); Rust review findings fixed (+`RoleItem`, serde — API break for implementers), PHP updated, both runners refuse damaged case files, copy checker needs all three PHP files; Rust and PHP agree on every one of 210,736 random comparisons plus 217,219 aimed at whitespace (the one gap, the text a whitespace-only malformed value keeps, since settled as the trimmed text in LANG-026, in the commit after the docs commits); 780 / 927 tests. Not reviewed, not pushed.
+- **Codex review r7 acted on** (28 Sept 2026, `1162b06`…docs): all six findings fixed — a language field writes every language it lists and refuses an unrecognised one (new `MetadataError::UnrecognisedLanguage`); an unrecognised `xml:lang` is `und` with the text in the new `LyricsfileMetadata::language_original`; both runners check top-level fields and every field's type (41 damaged copies refused); the copy checker needs all three PHP files per copy; the CI count step fails on a failing test run; empty label parts dropped in Rust as in PHP (+2 cases, 290, no old answer changed); Rust and PHP agree on 60,000 fresh random comparisons; 796 / 943 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 5 acted on** (28 Sept 2026, revision 6, `4245a98`…docs; the reviewer was a fresh Opus agent standing in for Codex, out of allowance until 12:35): several languages on MP3/WAV/AIFF and M4A now survive every later write (new public `tag_io::gather_languages_before_saving`, called before every save including `embed_synced`; MP4 language is one atom with one `data` atom per language, read and saved through lofty's `Ilst`); several `Language` entries in one call are all written; an unchanged value (as `read_tags` joins it) is left alone, so an `English` another tool wrote no longer blocks a save; `MetadataError` is `#[non_exhaustive]`; `Lyricsfile::parse` reads the language through the policy reader and `to_yaml` quotes language values (PyYAML read a bare `no` as false); both runners refuse a list where an object belongs (PHP decodes twice, Rust reads every struct object-only) and PHP names the case instead of exiting 255; the copy checker flags every unlisted `run-conformance.php`; UI-070 says an empty part is left out; the doc-count script matches whole numbers only. 290 cases, no answer changed; 812 / 959 tests. **Known, not fixed:** `meedya-tags-extended`'s `TagFile::save` still splits several ID3v2 languages (lofty 0.21; moving it to 0.22 changes its public API). Not reviewed, not pushed.
+- **Stand-in review of revision 6 acted on** (28 Sept 2026, revision 7, `0da214d`…docs; the reviewer was a fresh Opus agent standing in for Codex): `write_tags` judges an unchanged language against the tag it writes into, so a language `read_tags` found in a RIFF-INFO-only WAV or an APE-only MP3 is written into the new ID3v2 tag (skipped, not refused, when unrecognised); a file already holding one `TLAN` frame per language (from `TagFile::save`, #100, or pre-revision-6 saves) keeps every language through every write and `embed_synced` — new private module `id3v2_language_frames` reads the frames from the file's bytes (plain case only; anything else refuses the save rather than deletes), new public `tag_io::keep_languages_whole_before_saving`; the old "already lost" wording corrected; `Lyricsfile::to_yaml` writes the language as `parse` reads it (`English` → `und` + original) and quotes every text value (multi-line text stays a YAML block — a judgement flagged for the lead); the `language_original` doc says the first paragraph is `from_ttml`'s and `parse` differs. Issues opened: #102 (M4A writes drop extra cover images and artist values, resize atoms), #103 (`write_registry_tags` reports an M4A tag written that is not); #101 cross-referenced. Only `crates/meedya-metadata`, `crates/meedya-lyrics` and docs changed. 837 / 984 tests. Not reviewed, not pushed.
+- **Codex's review of revisions 5–7 acted on** (28 Sept 2026, revision 8, `dc28381`…docs; Codex itself reviewed `21fa942..7f944a7` — four new findings plus #102 / #103): ID3v2.3 language frames named with ID3v2.2's `TLA` (plus a zero byte), which lofty reads as `TLAN`, are merged like `TLAN` frames (two of them used to lose a language on a title write), and one inside an ID3v2.4 tag refuses the save (mutagen reads it as a language; lofty's save turned it into `TXXX:TLA`); the merge keeps a set beside the ordered list, so a crafted 100,000-value frame costs ~220,000 counted steps instead of ~5 billion comparisons; the public `keep_languages_whole_before_saving` (it read the disk just before the save and undid a caller's own language change) is replaced by `tag_io::recover_languages_after_reading` (straight after reading) and the existing `gather_languages_before_saving` (just before saving; never reads the disk) — no consumer clone used the old helper; `Lyricsfile::to_yaml` quotes text holding `\r`, U+0085, U+2028 or U+2029 even where a block would be written (U+2028/2029 blocks were misread by js-yaml); interim guards: an M4A write that would lose a value (several cover images, several values in a text atom, several rtng values, a colon inside a freeform name) is refused with nothing written (#102), and `write_registry_tags` refuses an M4A key it cannot store instead of reporting it written (#103 — with today's `namespace:name` keys, every M4A registry write with a value); real fixes stay open in both issues. Three meedya-lyrics rustdoc links mended; `cargo doc -D warnings` still fails, before and after, on 10 warnings in `meedya-lang` (protected), `meedya-audio-analysis` and `meedya-providers` (untouched this round). Only the two crates and docs changed; the five protected paths are unchanged since `7f944a7`. 853 / 1000 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 8 acted on** (28 Sept 2026, revision 9; the reviewer was a fresh Opus agent standing in for Codex, out of allowance): **every M4A save is now checked, not predicted** — `tag_io` saves to a temporary copy, new private module `mp4_save_check` reads both files' `ilst` atoms from their bytes, and the copy replaces the original (one rename) only when every atom not asked for is byte for byte unchanged and every atom asked for holds exactly what was asked (#102, #103); revision 8's list of loss cases is gone (it missed flags rewritten as text, respelled freeform names and odd cover-art types, and wrongly refused replacing a two-artist atom on purpose). "Asked for" is recorded as each write is made (`keys_written`, registry keys). **Known consequence, deliberate:** lofty rewrites 1- and 2-byte numbers (`stik`, `rtng`, `tmpo`, `akID`) as 4 bytes and a 6-byte `disk` as 8, so a title-only write to an iTunes-style file is refused until #102's real fix. Language frames spread over more than one ID3v2 tag or ID3 chunk now refuse the save. Test gaps M8b, M10, M17, M22 closed and proved with the reviewer's planted faults, plus one found by planting faults in this round's own check (the asked-for atom count); every planted fault now turns a test red. Real M4A test files (ffmpeg + mutagen) and their script are in `crates/meedya-metadata/testdata/m4a/`. Only the two crates and docs changed; the five protected paths are unchanged since `354cfd5`. 877 / 1024 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 9 acted on** (4 Oct 2026, revision 10, `f8c20c3`…docs; the reviewer was a fresh Opus agent standing in for Codex, out of allowance; built twice, because a restart on 2 Oct emptied the scratch folder holding the first, unpushed attempt): **an M4A save is now checked across the WHOLE file** — new private module `mp4_file_check`: every `mdat` byte for byte, every `stco`/`co64` entry moved exactly as far as its `mdat`, everything else in `moov` and at the top of the file unchanged (bar the tag list, the sizes on the path to it, and padding); fragmented files and a `meta` with no `ilst` refused before anything is written (lofty broke a fragmented file's audio and wrote over the handler); values measured against what the CALLER gave (track/disc 1–65535 in digits, four-digit year, compilation 1/0) and fields with no M4A atom refused by name, so **`write_acoustid_tags` / `write_replaygain_tags` now fail on every M4A file**; the copy written through its own `create_new` handle, flushed and identity-checked before the rename (new private module `save_by_copy`; Windows-only dependency `winapi-util`; it no longer keeps extended attributes on macOS); a language frame in a file with two or more ID3 tags refuses the save; the comparisons linear (32,000 atoms: 128.8 s → 0.19 s); 913 / 1060 tests. Not reviewed, not pushed. Drafts for #102, #103 and #99 are with the lead (not posted).
+- **Codex's catch-up review of revisions 8–10 acted on** (5 Oct 2026, revision 11, `7f99e4d`…docs). Codex reviewed `7f944a7..cd3ca07` as one body of work and could not run the Rust tests in its sandbox, so every finding was reproduced here first (all but the Windows one, which needs Windows) and every fix proved by a planted fault: the temporary copy is owner-only (0600) from the moment it exists (it was 0644 while checked); a `meta` shorter than its version, 1–7 bytes left over in an `ilst`, and containers nested where no M4A file has them are refused before saving (they crashed the comparison, were dropped unseen, or — at 1,000 nested `minf` — overflowed **lofty's own save**, which is why that refusal sits before the save); the whole-file walk is linear (50,000 sibling atoms took 109 s; 100,000 now 0.4 s); an error names a copy that could not be deleted; the two permission tests cannot pass by skipping, and a `co64` corruption case is tested; `check-doc-test-counts.sh` compares the stated totals only (`1 4` used to pass) and a new `scripts/test-check-doc-test-counts.sh` that CI runs proves it fails where it must; reading ID3 language frames is held to a 1 MiB budget (410 MiB → under 8 MiB on the reviewer's shapes; revision 12 found it charged text only); Windows named streams written down as lost by a save (#105). Only `crates/meedya-metadata`, the two scripts, `ci.yml` and docs changed; the five protected paths are unchanged since `cd3ca07`. 931 / 1078 tests. The Windows issue is #105.
+- **Codex's review of revision 11 acted on** (5 Oct 2026, revision 12, `e59caf4`…docs). Codex reviewed `cd3ca07..0e43b14` — not clean: 2 high, 1 medium, 3 low — and could not run anything in its sandbox, so each finding was reproduced here first and each fix proved by a planted fault: the M4A save's copy lets no access control list in (Linux: its folder's list taken off and the file's own put on, through the handles; macOS: lists only read, by name — new macOS-only dependency `exacl` — so a folder that passes entries on or a file with its own list is refused; any other Unix system: every M4A save refused), keeps the file's group or refuses, and refuses set-user-ID files; a copy moved away mid-save is reported; empty and many-valued ID3 language frames are charged against the budget and capped (a million empty frames: 52 MB → 2.3 MB, refused); the count checker fails on a missing document; the privacy tests run under an explicit 022 mask; the walk test counts real name comparisons and bytes read. Linux behaviour was run in a throwaway container. **Found, not fixed:** on macOS an M4A file on a FAT or exFAT disk cannot be saved (revision 10's identity check; the error now says so) — an issue is drafted for the lead. The five protected paths are unchanged since `0e43b14`. 945 / 1092 tests.
+
+#### Review history of the Rust work on this branch
+
+| Work | Reviewed by | Result |
+|---|---|---|
+| Revisions 5–7 (`21fa942..7f944a7`) | Codex | 4 findings, plus #102 / #103 — acted on in revision 8 |
+| Revision 8 | Stand-in (a fresh Opus agent; Codex out of allowance) | acted on in revision 9 |
+| Revision 9 | Stand-in (a fresh Opus agent; Codex out of allowance) | acted on in revision 10 |
+| Revisions 8–10 (`7f944a7..cd3ca07`) | **Codex — catch-up review** | not clean: 10 findings and 2 documentation notes — acted on in revision 11 |
+| Revision 11 (`cd3ca07..0e43b14`) | Codex | not clean: 6 findings (2 high, 1 medium, 3 low) — acted on in revision 12 |
+| Revision 12 (after `0e43b14`) | — | **not yet reviewed** |
+
+Commits after `0e43b14` are not yet reviewed.
+
+#### What happens next (set 5 Oct 2026)
+
+This repository's language-policy work is handed over to its own sessions; nothing more will
+be run for it from the MeedyaDL session.
+
+1. **Next: a review of the commits after `0e43b14`** (all of revision 12) — by Codex if it has
+   allowance, otherwise by a fresh agent, named in the table above as a stand-in.
+2. **The review loop now stops when a round finds no high or medium problems.** Low findings,
+   wording points and older faults become GitHub issues, not new rounds.
+3. **Still open:** #102 (M4A saves change atoms they were not asked to — the real fix), #103
+   (`write_registry_tags` on M4A), #104 (the PHP policy code and a very long language value),
+   #105 (Windows named streams), #106 (the copy checker's line-ending advice), #107 (an M4A
+   file on a FAT or exFAT disk on macOS can never be saved), #108 (two doc links to private items
+   fail `cargo doc` with warnings as errors; older than this work).
+4. **Waiting on the maintainer: #109**, whether to keep the macOS-only `exacl` crate. Without it,
+   every M4A save on macOS has to be refused.
+
+
+### 0.1 In one paragraph
+
+All work is on `feature/work-in-progress`, pushed, nothing uncommitted. The most recent
+feature is the new **tempo and musical key detection crate** (`meedya-audio-analysis`,
+issue #16), built and reviewed by Claude on 2026-09-09 and pushed as `aad49c7`. On
+2026-09-23 the owner re-issued the project's working rules; they are now written into
+[CLAUDE.md → Standing rules](CLAUDE.md), with a Codex mirror in [`../.OpenAI/`](../.OpenAI/)
+and [`../AGENTS.md`](../AGENTS.md). **The next step is the Codex review of the branch**,
+which the owner has lined up for 00:08 (the night of 23→24 Sept). The owner may restart the
+session before then to update Claude Code — this file is written so that is safe.
+
+### 0.2 Status board
+
+| # | Task | State |
+|---|---|---|
+| 1 | Branch consolidation, MusicBrainz Solr-10 hardening, issue sweep (2026-09-01) | ✅ Done — details §2–§4, §10 |
+| 2 | Five selected fixes #78 #79 #80 #81 #94 + review follow-ups (2026-09-02) | ✅ Done — §11 |
+| 3 | Owner commit `bcb7766` (2026-09-02): AcoustID lookups sent by POST (fingerprint no longer in the URL), `wiremock` test server, shared `build_client` with timeouts for providers, `deny.toml` + cargo-deny CI job, doc test-count guard script `scripts/check-doc-test-counts.sh` + CI job | ✅ Landed — **not yet reviewed by anyone other than its author** |
+| 4 | `meedya-audio-analysis` crate — tempo + key detection (#16), 9 commits `6ce005a`…`aad49c7` (2026-09-09) | ✅ Built, Claude-reviewed, 2 review faults fixed, docs updated, pushed. #16 still **open** |
+| 5 | Standing rules re-issued and recorded (CLAUDE.md, MEMORY.md, `.OpenAI/`, `AGENTS.md`, `DEVICE-RULES.md`) (2026-09-23) | ✅ Done this session |
+| 6 | **Codex review of the whole branch** (focus: items 3 and 4), fix → re-review until clean | ⏳ **NEXT** — owner scheduled 00:08 |
+| 7 | Thorough documentation pass (all `.md`, `.claude/`, `.OpenAI/`) | ⏳ Queued, after the review loop so docs describe reviewed code |
+| 8 | Open follow-up issues from #16's last comment: extra key profiles; better chroma; sampling several windows of long files; validating confidence thresholds on a real library; fix `deny.toml` so local `cargo-deny` accepts it | ⏳ Queued — **not yet opened as issues** (standing task says they must be) |
+| 9 | MeedyaDL consumes the tempo/key crate and deletes its 266-line silence-counting estimator | ⏳ Separate work in the MeedyaDL repo |
+| 9b | Issues **#76** (HTTP timeouts), **#84** (cargo-deny) and **#71** (doc test-count guard) look fixed by `bcb7766` but are still open. Confirm each against its acceptance criteria during the review, then close individually | ⏳ Queued |
+| 10 | Open the single PR for this branch | ⏸ Waits for owner's say-so. Target: `main` (decided 2026-09-23) |
+| — | OpenAPI / Swagger UI | ⛔ Not applicable — this is a library with no web API (owner decision 2026-09-01, re-checked 2026-09-23) |
+
+### 0.3 Questions for the owner (asked 2026-09-23)
+
+1. ~~Which branch should the eventual PR go into — `alpha` or `main`?~~ **ANSWERED
+   2026-09-23: `main`.** (The re-issued rules had said `alpha`; the owner confirmed `main`,
+   matching the 2026-09-01 decision. CI already runs for `main`, so no CI change is needed.
+   `alpha`/`beta` stay untouched — they are old markers, 75 commits behind `main`.)
+2. **Rule "all on this device"**: a cloud session cannot change the owner's own computer.
+   The rule text is ready to paste in [DEVICE-RULES.md](DEVICE-RULES.md) — the owner needs
+   to copy it into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on their Mac.
+3. **Codex availability**: this cloud container has no Codex installed and no
+   `dev-team-plugins` plugin. The Codex review loop (standing rule 5) has to run where Codex
+   is set up — the owner's machine — or the plugin needs adding to this environment.
+
+### 0.4 Measured state (2026-09-23, this container)
+
+All measured on 2026-09-23 at commit `aad49c7` (Rust 1.94.1 in the cloud container; the
+owner's Mac uses 1.98.0 — MSRV is 1.82, so both are fine):
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace --all-features --locked` | **791 passed, 0 failed** |
+| `cargo test --workspace --locked` (default features) | **644 passed, 0 failed** |
+| `cargo fmt --all -- --check` | clean |
+| `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `scripts/check-doc-test-counts.sh 644 791` | OK — docs match |
+| Workspace crates | 10 |
+| `alpha` vs `main` | `alpha` is 75 commits behind `main`, 0 of its own (re-checked with full history) |
+
+Note for cloud sessions: the clone starts **shallow** (partial history), which makes
+branch comparisons lie. Run `git fetch --unshallow origin` before comparing branches.
+
+### 0.5 How to resume cold
+
+On the owner's Mac:
+
+```bash
+cd "/Users/lance.manasse/Projects/Coding & Development/MWBM Partners Ltd/GitHub/MeedyaSuite/MeedyaSuite-core"
+export PATH="$HOME/.cargo/bin:$PATH"
+git checkout feature/work-in-progress && git pull
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features --locked   # compare with §0.4
+```
+
+In a cloud session the repo is already cloned at `/home/user/MeedyaSuite-core`; same commands.
+
+Then: check §0.3 for anything still open, and start task 6 (Codex review). Kick-off prompt for Codex:
+
+> Review every commit on `feature/work-in-progress` since `d6f7224` (i.e. `bcb7766` and the
+> nine `meedya-audio-analysis` commits). Read `AGENTS.md` and `.claude/MEMORY.md` first —
+> several things that look wrong are deliberate. Report real bugs, with a failing case for
+> each. Plain English.
+
+---
+
+> **Sections below are the history of how we got here.** They are accurate for their dates;
+> where they conflict with §0, §0 wins.
+
+## 1. Ground truth as of 2026-09-02 (superseded by §0.4)
+
+Numbers here were **measured by running cargo**, not copied from docs. Docs across the repo
+have historically disagreed (248 / 466 / 653 / 664 all appear somewhere and are all wrong).
+
+| Fact | Value | How verified |
+|---|---|---|
+| Tests on `main` | **601 passing, 0 failing** | `cargo test --workspace --all-features --locked` |
+| Tests on `feature/work-in-progress` | **575 default-feature / 720 `--all-features`, 0 failing** | same command |
+| `cargo fmt --all -- --check` | clean on both | run directly |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | **clean** (was 4 warnings; fixed, and CI now enforces) | run directly |
+| `cargo build --workspace --all-features --locked` | 0 errors | run directly |
+| Workspace crates | 9 | `ls crates` |
+| Web/HTTP-server/OpenAPI surface | **none** | no axum/actix/warp/rocket/utoipa anywhere; `bindings/` is 2 README stubs |
+
+### Toolchain note (important)
+
+**Rust was not installed on this machine** at session start. Installed via rustup:
+`~/.cargo/bin`, stable **1.98.0** (same version MeedyaDL pins). `cargo` is **not on the
+default PATH** — every command needs:
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+CI only triggers on `pull_request`/`push` to `main`, so **a WIP branch gets no CI at all**.
+Local verification is the only gate until the PR is opened.
+
+---
+
+## 2. Branch consolidation — COMPLETE
+
+### What was done
+
+Four WIP branches were audited by **full file content** (not commit messages) and
+consolidated into a single branch, `feature/work-in-progress`, based on `main`.
+
+| Former branch | Disposition | Evidence |
+|---|---|---|
+| `claude/branch-audit-musicbrainz-migration-l5h8zh` | merged | ancestor of WIP branch |
+| `claude/issue-65-identifier-registry` | merged (was already contained in the above) | ancestor |
+| `fix/musicbrainz-lucene-hardening` | merged as **semantic union** | ancestor |
+| `feat/60-syllable-schema-and-classifier` | **not merged — nothing to merge** | see below |
+
+All four remote branches were **deleted**. Archive tags were pushed first so no commit
+became unreachable:
+
+```
+archive/branch-audit-musicbrainz-migration  -> dd3dff5
+archive/issue-65-identifier-registry        -> fd2a7c5
+archive/musicbrainz-lucene-hardening        -> bc13f21
+archive/feat-60-syllable-schema             -> 21a20b3
+```
+
+Recover any of them with `git checkout -b <name> archive/<tag>`.
+
+### The critical finding — why a plain merge would have lost work
+
+The two MusicBrainz branches were **divergent siblings, not superset/subset**. Each had
+dropped features the other introduced. Taking either side wholesale would have silently
+regressed real functionality.
+
+**Only on `fix/musicbrainz-lucene-hardening`** (would have been lost by taking the audit branch):
+- 30s reqwest timeout on the MusicBrainz / ISRC / ISWC clients
+- `ProviderResult.musicbrainz_id` population
+- Genre extraction from MB `genres`/`tags`, highest-vote first (refs #73)
+- `album` → `release:"…"` and `year` → `date:NNNN` query-narrowing clauses
+
+**Only on `claude/branch-audit-…`** (would have been lost by taking the fix branch):
+- `strip_trailing_bracket_groups()` recall helper
+- ISRC normalisation + 12-char validation
+- Explicit error when no searchable field is present
+- `validate_isrc` ASCII-only fix — a **real panic** on non-ASCII alphanumeric input
+- Solr-10 forward-compat response-shape tests
+- The entire #65 identifier-types registry
+
+All 21 at-risk features were verified present after the merge by explicit grep audit.
+`main` was the weakest baseline of all three (naive `title.replace('"', "")`, no timeout,
+no `lucene.rs`).
+
+### `lucene.rs` — API unified
+
+The branches exposed **incompatible public APIs** for the same module:
+`lucene_escape`/`lucene_phrase_clause` vs `escape_lucene`/`quote_phrase`. Neither had
+shipped in a release (the module doesn't exist on `main`), so they were unified on one
+correct API. The distinction now reflects **actual Lucene semantics**, which both branches
+had conflated:
+
+| Helper | Escapes | Use for |
+|---|---|---|
+| `escape_lucene(v)` | all 19 Lucene specials | **bare / unquoted** terms |
+| `quote_phrase(v)` | only `\` and `"` | **inside a quoted phrase** |
+| `phrase_clause(f, v)` | delegates to `quote_phrase` | a whole `field:"value"` clause |
+
+Inside a quoted phrase Lucene treats `( ) : + - ?` as literal text — escaping them there
+would make the backslashes part of the searched string. Outside a phrase they are
+operators and must be escaped. The MusicBrainz docs' own `AC/DC` example escapes the
+slash for exactly this reason.
+
+Exported from `meedya-providers`: `pub use lucene::{escape_lucene, phrase_clause, quote_phrase};`
+
+### `feat/60` — fully accounted for, nothing lost
+
+Its feature work (#60) landed via PR #62; its agent configs via PR #67. Its only *additive*
+unique content was `.claude/settings.local.json` — machine-local Claude Code permission
+grants containing absolute `/Users/...` paths, which must never be committed. That file is
+now in `.gitignore`. The branch also carried a **deletion** of `.github/workflows/lint.yml`,
+deliberately **not** taken: that workflow is the actionlint CI added later by PR #64, and
+the branch simply predates it.
+
+### `alpha` / `beta` — NOT touched
+
+Both are **ancestors of `main`** (75 commits behind, zero unique commits) — effectively
+stale release pointers. They were outside the audit scope and have been left alone.
+
+> **Open recommendation for the owner**: fast-forward `alpha` and `beta` to `main`, or
+> delete them, so they stop reading as live branches. Not done — needs an explicit call.
+
+---
+
+## 3. Decisions taken by the owner this session
+
+| Question | Decision |
+|---|---|
+| PR target for the consolidated branch | **`main`** |
+| Scope of MusicBrainz code changes | **This repo only** — no code changes in MeedyaDL |
+| GitHub issues for the MeedyaDL→core MusicBrainz migration | **Log in BOTH repos** (revised mid-session; supersedes the earlier "core only, no MeedyaDL issues") |
+| OpenAPI / Swagger UI | **Skip** — no web surface exists in this workspace |
+| PR strategy | **One branch, one eventual PR.** No PR stacking. |
+
+---
+
+## 4. MusicBrainz Solr 10 migration (2026-11-30)
+
+Source: <https://blog.metabrainz.org/2026/08/31/search-upgrades-nov-30-2026/>
+
+### Ticket inventory
+
+**Breaking**: SEARCH-444 (relation-list in area/URL JSON), SEARCH-642 (drop `id` for
+cdstub/tag), SEARCH-666 (release `quality`: names replace numeric IDs), SEARCH-752
+(relationships lose the redundant `target` property), SEARCH-764 (Solr 9 → 10).
+
+**New/changed**: SEARCH-680 (genre annotations in annotation search), SEARCH-681 (new
+"Genre" search target type), SEARCH-751 + SEARCH-753 (`target-type` added to relationships
+in event/work/area/URL JSON).
+
+**Non-breaking**: SEARCH-452 (index all URL relationships), SEARCH-646 (exact-match
+priority for tag search), SEARCH-677 (disambiguation for event places / work recordings).
+
+### Our exposure (verified by reading code, not inferred)
+
+- `crates/meedya-providers/src/providers/iswc.rs` **does parse `relations`** (`MbRelation`)
+  → in the SEARCH-752/751/753 blast radius. It reads `type` and the entity-specific
+  `artist` object and **never reads `target`**, so it is already forward-compatible. A
+  forward-compat test for the new relation shape is present.
+- `musicbrainz.rs` / `isrc.rs` use the **search** endpoint, which does not return
+  relationships → not exposed to SEARCH-752.
+- We do **not** read release `quality` (SEARCH-666) or cdstub/tag `id` (SEARCH-642).
+- Forward-compat response-shape tests exist for `musicbrainz.rs` and `isrc.rs`, asserting
+  that Solr-10-shaped noise (`target-type`, string `quality`, `release-group`, `genres`)
+  parses identically.
+
+### RESOLVED: ISWC query form (was "deliberately unresolved")
+
+Settled by **live probing** `musicbrainz.org/ws/2/` on 2026-09-01, since MusicBrainz
+documents the indexed form for neither identifier:
+
+| Field | Query form | Live result |
+|---|---|---|
+| ISRC | `isrc:GBAYE0601498` (compact) | **matches** |
+| ISRC | `isrc:GB-AYE-06-01498` (hyphenated) | 0 results |
+| ISWC | `iswc:"T-304.031.869-8"` (dotted display form) | **matches** |
+| ISWC | `iswc:T3040318698` (compact) | 0 results |
+| ISWC | `iswc:"T-304031869-8"` (hyphen-only) | **parse error** |
+
+This caught a real bug: **both** prior branches were wrong about ISWC, and the
+consolidation had inherited the audit branch's hyphen-only form — a parse error in
+production. `format_iswc_dotted` now reformats to the stored display form; all three input
+forms converge on the working query, verified end-to-end live.
+
+ISRC and ISWC are therefore **deliberately asymmetric**, because MusicBrainz indexes them
+asymmetrically. Evidence is recorded in `docs/API.md`, `.claude/HISTORY.md`, and as a
+comment on issue #69 with the post-cutover re-check list.
+
+### Solr-10 ticket audit — only one ticket affects us
+
+**SEARCH-764** (Solr 9→10) affects us, and only indirectly: the risk is our own query
+construction under a stricter parser, not any response change. Verified **not** applicable:
+SEARCH-444, -642, -666, -752, -751, -753, -680, -681, -452, -646, -677 — we never call the
+area/url/cdstub/tag/annotation endpoints, never read relationship `target` or release
+`quality`, and no response struct uses `deny_unknown_fields`.
+
+Solr 10's upgrade notes document no query-parser changes visible to API clients, so **one
+conservative code path is valid on both sides of the cutover**. No runtime switching is
+needed — or possible: there is no version-negotiation header, parameter, or response field.
+
+> **Fetch note**: `tickets.metabrainz.org` HTML is behind Anubis anti-bot protection. The
+> JIRA REST API works: `https://tickets.metabrainz.org/rest/api/2/issue/SEARCH-<n>`.
+
+---
+
+## 5. Incidental findings (real, verified, not yet fixed)
+
+These were found while reading the code and are **not** covered by the consolidation:
+
+1. ~~**`rate_limiter.rs` is dead code.**~~ **Fixed by #94** — `ProviderRateLimiter` is now
+   wired across all 13 providers (see §11). No longer outstanding.
+
+2. **Likely fixed by `bcb7766`** (shared `build_client` with timeouts; #76 still open — verify then close).
+   Original finding: **10+ providers have no HTTP timeout.** These use bare `Client::new()`:
+   `tmdb`, `spotify`, `deezer`, `omdb`, `apple_music`, `itunes_store`, `apple_tv`,
+   `apple_podcasts`, `thetvdb`, `eidr`. Issue #15 covers only AcoustID — the gap is
+   workspace-wide. (`musicbrainz`, `isrc`, `iswc` now have 30s timeouts via this merge.)
+
+3. **`firstreleasedate` exists as a MusicBrainz recording search field** — "the release
+   date of the earliest release including this recording". Directly relevant to issue #74
+   (earliest-dated release selection); we currently use `date`.
+
+4. ~~**Pre-existing build warning**: unused import `MEEDYA_NAMESPACE` at
+   `crates/meedya-tags-extended/src/mik.rs:43`.~~ **Fixed by #93** — the clippy-enforcement
+   pass scoped the import to `#[cfg(test)]`, where it's actually used. No longer outstanding.
+
+---
+
+## 6. MeedyaDL ↔ core MusicBrainz consolidation (owner-requested, issues in both repos)
+
+**Intent**: the MusicBrainz *lookup mechanism* becomes central in MeedyaSuite-core so every
+Meedya app shares one implementation. App-specific workflow stays in the app.
+
+**Core cannot absorb MeedyaDL today.** Verified capability gap:
+
+| MeedyaDL needs | Core status |
+|---|---|
+| `/recording?query=isrc:…` search | present (only overlap) |
+| `/recording/{id}?inc=url-rels+recording-rels` entity lookup | **absent** — `lookup()` not overridden, returns `NotSupported` |
+| Relationship parsing → external/video URLs | **absent** in `musicbrainz.rs` |
+| URL search (`url:"…"` exact + `url:*tail` wildcard) | **absent** |
+| Platform URL classification | **absent** |
+| Rate limiting | present but **not wired** (see §5.1) |
+
+MeedyaDL has made **no** Solr-10 changes (no such commits) and builds queries by raw
+interpolation at `musicbrainz_service.rs:124`, `:533`, `:578`. It *does* already read
+`target-type` at `:809`, so its relation parsing is forward-compatible.
+
+**Recommended sequence** (do not skip step 2):
+1. ✅ Consolidate + harden core's MB *search* path — done this session.
+2. Grow core: `lookup()` with `inc=` includes, URL search, a `target-type`-first relation
+   model that tolerates the legacy shape, wire the rate limiter. **No MeedyaDL change.**
+3. Oct–Nov, pre-cutover: MeedyaDL swaps `musicbrainz_service.rs` *internals* to delegate to
+   core, keeping its public fn signatures as a thin adapter.
+4. Post-2026-11-30: validate against live Solr 10 (issue #69).
+
+**Must NOT move into core** (app-specific, violates CLAUDE.md principle #4):
+`rewrite_apple_music_storefront`, activity-log emission, progress staging.
+
+---
+
+## 6b. Documentation contract — repaired 2026-09-02
+
+`docs/API.md` had drifted badly: **12 documented signatures did not exist as written**,
+including `MetadataProvider::search` (documented returning `Result<ProviderResult, _>`; it
+returns `Result<Vec<…>, _>`) and `LyricsProvider::fetch` (documented returning `Option`;
+not-found is an `Err`). A partner app coding against the published spec would not have
+compiled. Two whole public surfaces were undocumented — `meedya_metadata::template` and the
+fact that Chromaprint generation sits behind a **non-default** cargo feature.
+
+All fixed in `68a638d`, and every markdown relative link in the repo now resolves.
+
+> **The lesson, for next session**: CLAUDE.md's standing task already said to keep API.md in
+> sync, and it drifted anyway, because nothing enforced it. Evidence added to **#30**, with
+> a suggestion: `cargo public-api` diffing catches *undocumented changes*, but most of these
+> were wrong from the start. A check that extracts the ```rust``` blocks from API.md and
+> compiles them as doctests would turn "the spec compiles" into a CI-enforced property.
+
+---
+
+## 7. Status board (as of 2026-09-02 — superseded by §0.2)
+
+| Task | State |
+|---|---|
+| Branch audit + consolidation | ✅ Complete — merged, pushed, old branches deleted, archive tags pushed |
+| `feat/60` accounted for | ✅ Complete — gitignore commit |
+| MusicBrainz Solr-10 hardening (search path) | ✅ Landed via consolidation |
+| MusicBrainz Solr-10 audit | ✅ Complete — only SEARCH-764 applies; ISWC form fixed |
+| MSRV declared (`rust-version = "1.82"`) | ✅ Complete — workspace + all 9 crates |
+| GitHub issue sweep (62 issues verified vs code) | ✅ Complete — 7 closed, 13 updated, 12 relabelled |
+| Documentation sweep | ✅ Complete — README, CLAUDE.md, CONTEXT.md, API.md, HISTORY.md |
+| MeedyaDL + core migration issues (both repos) | ✅ Complete — core #75, MeedyaDL #1119 |
+| New-work proposals | ✅ Complete — 18 proposals, issues #78–#94 opened |
+| Clippy clean + enforcing in CI | ✅ Complete — 4 warnings fixed (not suppressed), #93 closed |
+| Claude MEMORY.md / CLAUDE.md / CONTEXT.md / HISTORY.md | ✅ Complete |
+| OpenAPI / Swagger | ⛔ N/A by owner decision — no web surface |
+
+---
+
+## 8. Commits on `feature/work-in-progress` (beyond `main`)
+
+```
+b201de6 docs: sync all documentation to measured reality after consolidation
+05bc5b4 fix(meedya-providers): query ISWC in MusicBrainz's dotted display form
+7e3692c docs(api): document unified lucene API + measured test counts
+795ad77 docs(claude): add HANDOFF.md session-resumption document
+c84a003 chore(git): ignore .claude/settings.local.json
+5dc94ce merge: consolidate fix/musicbrainz-lucene-hardening (semantic union)
+d15102c merge: consolidate claude/branch-audit-musicbrainz-migration into work-in-progress
+dd3dff5 docs(context): fix stale --all-features test count (653 -> 664) in build snippet
+ee53944 feat(meedya-providers): strip trailing (…)/[…] before MusicBrainz phrase query
+8836967 fix(meedya-providers): prevent validate_isrc panic on non-ASCII alphanumeric input
+bc13f21 feat(providers): populate ProviderResult.genre from MusicBrainz results
+2d847b0 feat(providers): add request timeouts, populate musicbrainz_id, album/year in MB query
+a7354d3 fix(providers): Lucene-escape & phrase-quote MusicBrainz search queries
+97ba626 feat(meedya-providers): harden MusicBrainz search queries for the Solr 9->10 upgrade
+f72e79a fix(meedya-metadata): complete #65 — reserve GRid/ICPN, per-scheme normalisation
+fd2a7c5 feat(metadata): identifier-types registry + CommonTag expansion (#65)
+```
+
+---
+
+## 9. If you are resuming cold (2026-09-02 version — use §0.5)
+
+```bash
+cd "/Users/lance.manasse/Projects/Coding & Development/MWBM Partners Ltd/GitHub/MeedyaSuite/MeedyaSuite-core"
+export PATH="$HOME/.cargo/bin:$PATH"
+git checkout feature/work-in-progress && git pull
+cargo test --workspace --all-features --locked   # expect 720 passing, 0 failing
+```
+
+Then read §7 for what is outstanding.
+
+---
+
+## 10. Issue state after the 2026-09-01 verification sweep
+
+All 62 issues (open + closed) were checked against **actual file contents**, not commit
+messages or docs.
+
+**Closed as verified-complete** (7): #6 (bundled `tags.toml`), #7 (duplicate of #2), #8
+(config-driven registry), #9 (codec detection), #13 (`extract_json_value` hardening), #14
+(credential storage — all four fixes present; the file moved to `meedya-providers`), #15
+(AcoustID timeout).
+
+**Updated with corrected state** (13): #2, #4, #5, #11, #17, #45, #52, #53, #61, #68, #69,
+#73, #74. **Relabelled** (12). **No closed issue needed reopening** — 21 were spot-verified
+as genuinely done.
+
+### New issues opened this session
+
+| # | Subject |
+|---|---|
+| #75 | Core absorbs the shared MusicBrainz lookup mechanism (**blocks** MeedyaDL#1119) |
+| #76 | 11 HTTP clients with no timeout (workspace gap left by #15) |
+| #77 | Three divergent copies of ISRC normalisation |
+| #78–#94 | The 18 ranked review proposals (rank 4 folded into #76) |
+| MeedyaDL#1119 | MeedyaDL delegates its MusicBrainz service to core |
+
+> **Correction on #76**: its original body listed `meedya-lyrics/lrclib.rs` as already
+> covered. That was an *inference* from it using `Client::builder()` rather than a reading —
+> it has **no** timeout. Corrected in a comment; the real count is 11, not 10.
+
+---
+
+## 11. COMPLETE — five fixes (#78, #79, #80, #81, #94)
+
+Owner selected these on 2026-09-01; all five landed as separate commits on
+`feature/work-in-progress` and all five issues are closed.
+
+| Issue | Subject | Commit |
+|---|---|---|
+| #78 | year byte-slice panic in 11 provider parsers | `eb70ddd` |
+| #79 | insert-then-unwrap panic on unsupported tag type | `bce3c6c` |
+| #81 | ReplayGain subprocess unbounded + orphaned child | `e3a1026` |
+| #80 | API keys leaked via reqwest error `Display` | `125011f` |
+| #94 | rate limiter wired to nothing | `1639e7a` |
+
+Measured after all five (plus review follow-ups): **575** default-features / **720** `--all-features`, 0 failing.
+fmt clean; clippy clean under the enforcing CI invocation.
+
+### Corrections to the issue premises found during implementation
+
+Three of the five issue bodies were wrong in ways that changed the fix. Recorded here
+because the issue body is the spec:
+
+- **#79** — blast radius is wider and non-uniform. Untagged MP4/Ogg/WavPack **panic**;
+  untagged FLAC/APE/MPC do **not** panic but write into a read-only Id3v2 tag and fail later
+  at save. And **no new error variant was needed**, contrary to the issue — using
+  `primary_tag_type()` removes the fallible path entirely.
+- **#81** — the issue cites `meedya-codecs`' ffprobe/mediainfo as the correct counter-pattern.
+  **They were also broken**: `tokio::time::timeout` around `Command::output()` does *not*
+  kill the child without `kill_on_drop`, so both leaked a runaway process on every timeout.
+  Fixed there too.
+- **#80** — only **3** capture points were actually vulnerable (tmdb, omdb, acoustid — all
+  query-param secrets). spotify/thetvdb/eidr use header auth and were never exposed;
+  meedya-db uses a header; LRCLIB has no secret.
+- **#78** — no corrections. A workspace-wide sweep found **zero** further instances of the
+  byte-slice bug class. Near-miss worth remembering: `meedya-metadata/src/writer.rs:142` is
+  safe *only* because it uses `to_ascii_lowercase` (byte-length-preserving); `to_lowercase`
+  there would reintroduce the bug.
+
+### Two non-obvious design points in #94 — do not "simplify" these away
+
+1. **Limiters are keyed by HOST BUDGET, not provider name.** `musicbrainz.org` is shared by
+   musicbrainz+isrc+iswc; `itunes.apple.com` by apple_music+apple_tv+itunes_store+
+   apple_podcasts. Per-provider-name limiters would give the four Apple providers 4× Apple's
+   per-IP allowance while looking correct. Pinned by tests.
+2. **MusicBrainz uses `per_second(1)`, not `per_minute(60)`.** governor's per-minute quota
+   permits an immediate 60-request burst — exactly what MusicBrainz forbids, and it answers
+   bursts with 503s. `per_minute_burst_capacity_equals_rpm` documents the trap.
+
+Defaults live in a process-global `OnceLock` table so limiters are shared **across provider
+instances** — a per-instance limiter is useless when batch apps construct providers per task.
+
+Follow-up filed: **#95** — governor's default clock breaks `wasm32`, which now matters
+because the limiter is load-bearing. Blocks #29.
+
+---
+
+## 12. Originally proposed ranking — all five since implemented, see §11
+
+This section originally read "Nothing here has been implemented — these are proposals,"
+ranked by value-for-effort. That is now **stale and contradicts §11**: all five (issues #78,
+#79, #80, #81 and #94) landed as separate commits and are closed. Kept only as a historical
+record of the original ranking rationale; do not treat anything below as outstanding.
+
+1. **#78** — `d[..4.min(d.len())]` year extraction panics on multi-byte UTF-8 dates, in
+   **11 provider parsers**. Same bug class as the `validate_isrc` panic already fixed. `S`
+2. **#79** — insert-then-`unwrap()` panics when lofty silently refuses an unsupported tag
+   type. Tagging a freshly-downloaded untagged M4A is a first-class MeedyaSuite flow. `S`
+3. **#80** — API keys leak into error text: `reqwest`'s `Display` appends the full URL
+   including secret query params, so keys reach logs and bug reports. `S`
+4. **#81** — ReplayGain's FFmpeg subprocess has no timeout; one bad file freezes an album
+   scan. `S`
+5. **#94** — `rate_limiter.rs` is fully built and wired to **nothing**. First real batch run
+   risks getting partner apps throttled or banned. `M`
+
+Full ranked list with evidence is in each issue body (all now closed).

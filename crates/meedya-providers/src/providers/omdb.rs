@@ -5,6 +5,8 @@
 // Ported from MeedyaManager crates/mm-providers/src/video/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,12 +14,14 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::PROVIDER_ID;
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{CoverArtInfo, ProviderResult, SearchQuery};
 
-fn net_err(e: reqwest::Error) -> ProviderError {
-    ProviderError::NetworkError(e.to_string())
-}
+// net_err lives in providers::mod (see MeedyaSuite-core#80): it strips the
+// query string before formatting a reqwest error, since this provider's
+// `apikey` query param would otherwise leak into the error text.
+use super::{build_client, leading_year, net_err};
 
 fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
     ProviderError::Other(format!("parse error: {context}: {e}"))
@@ -32,6 +36,7 @@ pub struct OmdbProvider {
     client: Client,
     base_url: String,
     api_key: Option<String>,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl OmdbProvider {
@@ -41,10 +46,24 @@ impl OmdbProvider {
 
     pub fn with_base_url(api_key: Option<String>, base_url: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
+            // No provider-specific User-Agent needed here (OMDb
+            // authenticates via an API-key query parameter); build_client
+            // applies the crate's shared default plus its timeout
+            // (MeedyaSuite-core#76).
+            client: build_client(""),
             base_url: base_url.into(),
             api_key,
+            limiter: default_limiter_for("omdb"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     fn configured(&self) -> bool {
@@ -84,10 +103,7 @@ impl OmdbProvider {
         let results = items
             .into_iter()
             .map(|r| {
-                let year = r
-                    .year
-                    .as_deref()
-                    .and_then(|y| y[..4.min(y.len())].parse::<u32>().ok());
+                let year = r.year.as_deref().and_then(leading_year);
                 let cover_art = r
                     .poster
                     .as_deref()
@@ -170,6 +186,8 @@ impl MetadataProvider for OmdbProvider {
             params.push(("y", y.to_string()));
         }
 
+        // Throttle against this provider's shared upstream budget (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&self.base_url)

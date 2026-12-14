@@ -5,6 +5,9 @@
 // Ported from MeedyaManager crates/mm-providers/src/identifiers/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,12 +15,13 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::{DURATION_SECS, PROVIDER_ID};
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{ProviderResult, SearchQuery};
 
-fn net_err(e: reqwest::Error) -> ProviderError {
-    ProviderError::NetworkError(e.to_string())
-}
+// net_err lives in providers::mod (see MeedyaSuite-core#80): centralised
+// so every provider redacts a reqwest error's query string uniformly.
+use super::{leading_year, net_err};
 
 fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
     ProviderError::Other(format!("parse error: {context}: {e}"))
@@ -26,7 +30,12 @@ fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
 /// Validate ISRC format: 2 country + 3 registrant + 2 year + 5 designation = 12 chars.
 /// Accepts hyphens as separators (e.g. `GB-AYE-06-01498`).
 pub fn validate_isrc(isrc: &str) -> bool {
-    let normalised: String = isrc.chars().filter(|c| c.is_alphanumeric()).collect();
+    // Filter to ASCII alphanumerics only: a real ISRC is always ASCII, and
+    // this guarantees `normalised` is one byte per char so the byte-index
+    // checks and slices below never straddle a UTF-8 boundary. Using the
+    // Unicode `is_alphanumeric` here would admit multi-byte chars (e.g. a
+    // 12-byte / <12-char string) and panic on `normalised[..2]`.
+    let normalised: String = isrc.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     normalised.len() == 12
         && normalised[..2].chars().all(|c| c.is_ascii_alphabetic())
         && normalised[2..5].chars().all(|c| c.is_ascii_alphanumeric())
@@ -34,15 +43,28 @@ pub fn validate_isrc(isrc: &str) -> bool {
         && normalised[7..12].chars().all(|c| c.is_ascii_digit())
 }
 
+/// Normalise an ISRC to its canonical, hyphen-free, uppercase 12-character
+/// form (e.g. `gb-aye-06-01498` -> `GBAYE0601498`). Callers should validate
+/// with [`validate_isrc`] first; this does not itself check length or shape.
+pub fn normalise_isrc(isrc: &str) -> String {
+    isrc.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
 /// Looks up ISRC identifiers via MusicBrainz recording search.
 ///
 /// Endpoint: `https://musicbrainz.org/ws/2/recording/?query=isrc:<ISRC>`
 /// Auth:     None (but User-Agent required)
-/// Limits:   30 RPM
+/// Limits:   ~1 req/sec — MusicBrainz's documented anonymous average, held
+///           as one `musicbrainz.org` budget shared with the sibling
+///           MusicBrainz-backed providers, not a per-provider allowance
 pub struct IsrcProvider {
     client: Client,
     base_url: String,
     user_agent: String,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl IsrcProvider {
@@ -58,13 +80,26 @@ impl IsrcProvider {
             } else {
                 user_agent.clone()
             })
+            // Without an explicit timeout reqwest waits indefinitely; a
+            // stalled MusicBrainz connection would hang the caller's task.
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("reqwest ClientBuilder failed — TLS initialisation error");
         Self {
             client,
             base_url: base_url.into(),
             user_agent,
+            limiter: default_limiter_for("isrc"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     /// True if a User-Agent string is configured. Required by MusicBrainz API.
@@ -122,7 +157,7 @@ impl IsrcProvider {
                 let album = first_release.and_then(|r| r.title.clone());
                 let year = first_release
                     .and_then(|r| r.date.as_deref())
-                    .and_then(|d| d[..4.min(d.len())].parse::<u32>().ok());
+                    .and_then(leading_year);
 
                 let mut result = ProviderResult::new(provider_name);
                 result.title = rec.title;
@@ -132,6 +167,7 @@ impl IsrcProvider {
                 result.isrc = rec.isrcs.and_then(|v| v.into_iter().next());
 
                 if let Some(id) = rec.id {
+                    result.musicbrainz_id = Some(id.clone());
                     result
                         .metadata
                         .insert(PROVIDER_ID.into(), Value::String(id));
@@ -189,20 +225,29 @@ impl MetadataProvider for IsrcProvider {
             )));
         }
 
+        let normalised = normalise_isrc(isrc);
+
         debug!(
             provider = "isrc",
-            isrc = isrc,
+            isrc = &normalised,
             "Sending ISRC lookup request"
         );
 
         let limit = query.max_results.unwrap_or(10).to_string();
         let url = format!("{}/ws/2/recording/", self.base_url);
+        // Throttle: musicbrainz.org allows ~1 req/sec on average, one
+        // budget shared with the sibling providers (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&url)
             .header("Accept", "application/json")
             .query(&[
-                ("query", &format!("isrc:{isrc}")),
+                // `normalise_isrc` has already reduced this to ASCII
+                // alphanumerics only, so it contains no Lucene special
+                // characters and needs neither escaping nor phrase-quoting
+                // — it is a single, safe token by construction.
+                ("query", &format!("isrc:{normalised}")),
                 ("limit", &limit),
                 ("fmt", &"json".to_owned()),
             ])
@@ -254,6 +299,26 @@ mod tests {
     }
 
     #[test]
+    fn validate_isrc_non_ascii_alphanumeric_does_not_panic() {
+        // Regression: `is_alphanumeric` (Unicode) admitted multi-byte chars,
+        // then byte-slicing `normalised[..2]` panicked on a non-char-boundary.
+        // "あAYE060149" is 12 bytes / 10 chars and all-Unicode-alphanumeric.
+        assert!(!validate_isrc("あAYE060149"));
+        assert!(!validate_isrc("ⅦBAYE060149")); // Roman-numeral 'Ⅶ' is alphanumeric
+        assert!(!validate_isrc("１２AYE0601498")); // fullwidth digits
+    }
+
+    #[test]
+    fn normalise_isrc_strips_hyphens_and_uppercases() {
+        assert_eq!(normalise_isrc("gb-aye-06-01498"), "GBAYE0601498");
+    }
+
+    #[test]
+    fn normalise_isrc_already_normalised_is_unchanged() {
+        assert_eq!(normalise_isrc("GBAYE0601498"), "GBAYE0601498");
+    }
+
+    #[test]
     fn isrc_provider_name() {
         assert_eq!(IsrcProvider::new("App/1.0").id(), "isrc");
     }
@@ -276,6 +341,40 @@ mod tests {
                 "releases": [{"title": "The Wall", "date": "1979-11-30"}],
                 "isrcs": ["GBAYE7900498"],
                 "length": 382000
+            }]
+        }"#;
+        let results = IsrcProvider::parse_recordings("isrc", json).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title.as_deref(), Some("Comfortably Numb"));
+        assert_eq!(results[0].isrc.as_deref(), Some("GBAYE7900498"));
+        assert_eq!(results[0].artist.as_deref(), Some("Pink Floyd"));
+        assert_eq!(results[0].musicbrainz_id.as_deref(), Some("mb-rec-1"));
+    }
+
+    /// Forward-compat fixture: same valid shape plus Solr 10 announcement
+    /// noise (relation `target-type`, release `quality`, `release-group`,
+    /// unknown `genres`) — our serde-derive structs ignore all of it.
+    #[test]
+    fn isrc_provider_parse_recordings_solr10_shape() {
+        let json = r#"{
+            "recordings": [{
+                "id": "mb-rec-1",
+                "title": "Comfortably Numb",
+                "artist-credit": [{"artist": {"name": "Pink Floyd"}}],
+                "releases": [{
+                    "title": "The Wall",
+                    "date": "1979-11-30",
+                    "quality": "normal",
+                    "release-group": {"id": "rg-1", "primary-type": "Album"}
+                }],
+                "isrcs": ["GBAYE7900498"],
+                "length": 382000,
+                "genres": [{"name": "progressive rock", "count": 12}],
+                "relations": [{
+                    "type": "performer",
+                    "target-type": "artist",
+                    "artist": {"id": "x", "name": "Y"}
+                }]
             }]
         }"#;
         let results = IsrcProvider::parse_recordings("isrc", json).unwrap();
