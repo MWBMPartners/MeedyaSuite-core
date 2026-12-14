@@ -326,3 +326,54 @@ fn round_trip_many_shapes() {
         assert_eq!(decode_block(&encode_block(&v, None).unwrap()).unwrap(), v);
     }
 }
+
+#[test]
+fn duplicate_keys_are_refused_when_parsing() {
+    assert_eq!(
+        parse_summary(br#"{"a":1,"a":2}"#),
+        Err(BlockError::BadPayload)
+    );
+    assert_eq!(
+        parse_summary(br#"{"x":{"a":1,"b":2,"a":3}}"#),
+        Err(BlockError::BadPayload)
+    );
+    assert_eq!(parse_summary(br#"{"a":1} x"#), Err(BlockError::BadPayload));
+    assert_eq!(
+        parse_summary(br#"{"b":[1,{"c":true}],"a":2}"#).unwrap(),
+        json!({"a": 2, "b": [1, {"c": true}]})
+    );
+}
+
+#[test]
+fn parse_summary_refuses_very_deep_nesting() {
+    let deep = "[".repeat(100_000);
+    assert_eq!(parse_summary(deep.as_bytes()), Err(BlockError::BadPayload));
+}
+
+#[test]
+fn only_one_lf_or_crlf_is_stripped() {
+    assert_eq!(strip_trailing_newline("abc\n"), "abc");
+    assert_eq!(strip_trailing_newline("abc\r\n"), "abc");
+    assert_eq!(strip_trailing_newline("abc"), "abc");
+    assert_eq!(strip_trailing_newline("abc\r"), "abc\r");
+    assert_eq!(strip_trailing_newline("abc\n\r"), "abc\n\r");
+    assert_eq!(strip_trailing_newline("abc\n\n"), "abc\n");
+    let block = encode_block(&sample(), Some(NONCE)).unwrap();
+    assert!(decode_block(strip_trailing_newline(&format!("{block}\r\n"))).is_ok());
+    assert!(decode_block(strip_trailing_newline(&format!("{block}\n"))).is_ok());
+    assert_eq!(
+        decode_block(strip_trailing_newline(&format!("{block}\r"))),
+        Err(BlockError::NotABlock)
+    );
+}
+
+#[test]
+fn a_huge_length_field_is_refused_not_wrapped() {
+    let block = encode_block(&sample(), Some(NONCE)).unwrap();
+    let mut bytes = STANDARD.decode(block).unwrap();
+    bytes[22..26].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(
+        decode_block(&STANDARD.encode(&bytes)),
+        Err(BlockError::NotABlock)
+    );
+}

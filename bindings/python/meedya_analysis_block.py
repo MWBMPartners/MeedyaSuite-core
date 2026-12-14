@@ -182,7 +182,9 @@ def decode_block(text, key=TEST_KEY, key_id=TEST_KEY_ID):
     try:
         value = json.loads(raw.decode("ascii"), object_pairs_hook=_no_dupes,
                            parse_float=_no_float, parse_constant=_no_float)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError, MemoryError):
+        # Very deep nesting makes json.loads raise RecursionError; the Rust
+        # reader answers bad-payload for it too.
         raise BlockError("bad-payload")
     if canonical_payload(value) != raw:
         raise BlockError("bad-payload")

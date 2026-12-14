@@ -10,6 +10,7 @@ The helper cross-check only makes sense for a helper built with the public test
 key; it is skipped when the variable is not set.
 """
 
+import base64
 import json
 import os
 import random
@@ -73,6 +74,33 @@ class VectorTests(unittest.TestCase):
             bad[i] ^= 0x01
             with self.assertRaises(m.BlockError):
                 m.decode_block(base64.b64encode(bytes(bad)).decode())
+
+    def test_very_deep_nesting_is_bad_payload_not_a_crash(self):
+        # 100 000 opening brackets sealed as a valid block: json.loads raises
+        # RecursionError, which must come out as bad-payload.
+        raw = b"[" * 100000
+        block = base64.b64encode(m.seal_raw(m.deflate_raw(raw), bytes(16))).decode()
+        with self.assertRaises(m.BlockError) as cm:
+            m.decode_block(block)
+        self.assertEqual(cm.exception.reason, "bad-payload")
+
+    @unittest.skipUnless(HELPER, "set MEEDYA_ANALYSIS_HELPER to a test-key helper build")
+    def test_helper_refuses_duplicate_keys_on_encode(self):
+        for text in ('{"a":1,"a":2}', '{"x":{"a":1,"b":2,"a":3}}'):
+            code, out, err = run_helper("encode", text)
+            self.assertEqual((code, out, err), (3, "", "bad-payload\n"))
+        code, out, err = run_helper("encode", '{"a":1,"b":2}')
+        self.assertEqual((code, err), (0, ""))
+
+    @unittest.skipUnless(HELPER, "set MEEDYA_ANALYSIS_HELPER to a test-key helper build")
+    def test_helper_decode_accepts_only_lf_or_crlf_at_the_end(self):
+        block = m.encode_block({"a": [1]}, bytes(16))
+        for ok in (block, block + "\n", block + "\r\n"):
+            code, out, err = run_helper("decode", ok)
+            self.assertEqual((code, err), (0, ""), repr(ok[-3:]))
+        for bad in (block + "\r", block + "\n\r", block + "\n\n", block + "\r\r\n"):
+            code, out, err = run_helper("decode", bad)
+            self.assertEqual((code, out, err), (3, "", "not-a-block\n"), repr(bad[-4:]))
 
     @unittest.skipUnless(HELPER, "set MEEDYA_ANALYSIS_HELPER to a test-key helper build")
     def test_helper_decodes_vectors_and_reference_decodes_helper(self):

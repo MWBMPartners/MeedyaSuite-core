@@ -133,8 +133,8 @@ they use this same code:
 
 | Command | stdin | stdout | Exit |
 |---|---|---|---|
-| `meedya-analysis-block encode` | a JSON payload (any key order or spacing; it is made canonical) | the base64 block and a newline | 0 |
-| `meedya-analysis-block decode` | a base64 block (one trailing newline allowed) | the canonical JSON payload and a newline | 0 |
+| `meedya-analysis-block encode` | a JSON payload (any key order or spacing; it is made canonical; a repeated object key is refused as `bad-payload`) | the base64 block and a newline | 0 |
+| `meedya-analysis-block decode` | a base64 block (exactly one trailing newline, LF or CR LF, allowed; a lone CR is refused as `not-a-block`) | the canonical JSON payload and a newline | 0 |
 
 A refusal prints only the reason word on stderr and exits with **3**. Wrong arguments print
 `usage` and exit **2**. `no-random` (exit **4**, encode only) means the system gave no random

@@ -56,9 +56,10 @@ fn main() -> ExitCode {
                 Ok(b) => b,
                 Err(e) => return refuse(e),
             };
-            let value = match serde_json::from_slice(&input) {
+            // Refuses a repeated object key instead of keeping the last one.
+            let value = match meedya_analysis_block::parse_summary(&input) {
                 Ok(v) => v,
-                Err(_) => return refuse(BlockError::BadPayload),
+                Err(e) => return refuse(e),
             };
             match encode_block(&value, None) {
                 Ok(block) => {
@@ -78,8 +79,8 @@ fn main() -> ExitCode {
             let Ok(text) = std::str::from_utf8(&input) else {
                 return refuse(BlockError::NotABlock);
             };
-            let text = text.strip_suffix('\n').unwrap_or(text);
-            let text = text.strip_suffix('\r').unwrap_or(text);
+            // Exactly one trailing LF or CR LF; a lone CR stays and is refused.
+            let text = meedya_analysis_block::strip_trailing_newline(text);
             match decode_block(text) {
                 Ok(v) => match meedya_analysis_block::canonical_payload(&v) {
                     Ok(json) => {

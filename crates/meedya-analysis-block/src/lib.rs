@@ -311,7 +311,10 @@ pub fn encode_block(summary: &Summary, nonce: Option<[u8; 16]>) -> Result<String
 /// Scrambles `packed` and wraps it in header and keyed check. The version and
 /// key id are parameters so tests can build blocks a real writer never would.
 fn seal(version: u8, id: u8, nonce: &[u8; 16], mut packed: Vec<u8>) -> Result<Vec<u8>, BlockError> {
-    let total = HEADER_BYTES + packed.len() + TAG_BYTES;
+    let total = HEADER_BYTES
+        .checked_add(packed.len())
+        .and_then(|n| n.checked_add(TAG_BYTES))
+        .ok_or(BlockError::TooLarge)?;
     if total > MAX_BLOCK_BYTES {
         return Err(BlockError::TooLarge);
     }
@@ -402,7 +405,12 @@ pub fn decode_block(text: &str) -> Result<Summary, BlockError> {
     let mut nonce = [0u8; 16];
     nonce.copy_from_slice(&bytes[6..22]);
     let len = u32::from_be_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]) as usize;
-    if bytes.len() != HEADER_BYTES + len + TAG_BYTES {
+    // checked_add: on a 32-bit system a length field near u32::MAX would wrap.
+    let expected = HEADER_BYTES
+        .checked_add(len)
+        .and_then(|n| n.checked_add(TAG_BYTES))
+        .ok_or(BlockError::NotABlock)?;
+    if bytes.len() != expected {
         return Err(BlockError::NotABlock);
     }
     let (enc_key, mac_key) = subkeys(id);
@@ -422,6 +430,84 @@ pub fn decode_block(text: &str) -> Result<Summary, BlockError> {
         return Err(BlockError::BadPayload);
     }
     Ok(value)
+}
+
+/// Removes exactly one trailing line end from block text: `\n` or `\r\n`.
+/// A lone `\r`, or a second line end, is left in place, so the text then fails
+/// as base64 and [`decode_block`] answers `not-a-block`.
+pub fn strip_trailing_newline(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+/// Parses JSON text into a summary, refusing a repeated object key with
+/// `bad-payload` (plain `serde_json` would silently keep the last one). Any
+/// other parse failure, including nesting past serde_json's own depth limit,
+/// is `bad-payload` too. This only parses: call [`check_payload`] (or
+/// [`encode_block`]) for the format rules.
+pub fn parse_summary(input: &[u8]) -> Result<Summary, BlockError> {
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+    use serde::Deserializer;
+    use std::fmt;
+
+    struct Strict;
+    impl<'de> DeserializeSeed<'de> for Strict {
+        type Value = Value;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+            d.deserialize_any(StrictVisitor)
+        }
+    }
+    struct StrictVisitor;
+    impl<'de> Visitor<'de> for StrictVisitor {
+        type Value = Value;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a JSON value")
+        }
+        fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+            Ok(Value::Bool(b))
+        }
+        fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
+            Ok(Value::from(n))
+        }
+        fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
+            Ok(Value::from(n))
+        }
+        fn visit_f64<E>(self, n: f64) -> Result<Value, E> {
+            Ok(Value::from(n))
+        }
+        fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+            Ok(Value::String(s.to_owned()))
+        }
+        fn visit_unit<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(x) = seq.next_element_seed(Strict)? {
+                items.push(x);
+            }
+            Ok(Value::Array(items))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut out = serde_json::Map::new();
+            while let Some(k) = map.next_key::<String>()? {
+                if out.contains_key(&k) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                let v = map.next_value_seed(Strict)?;
+                out.insert(k, v);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(input);
+    let v = Strict
+        .deserialize(&mut de)
+        .map_err(|_| BlockError::BadPayload)?;
+    de.end().map_err(|_| BlockError::BadPayload)?;
+    Ok(v)
 }
 
 #[doc(hidden)]
