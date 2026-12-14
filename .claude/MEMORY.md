@@ -163,6 +163,109 @@ Also: `supports_tag_type(Id3v2)` is **too permissive** as a guard — lofty repo
 read-only supported for FLAC/APE/MPC, so those pass the check and then fail at `save`. Use
 `primary_tag_type() != Id3v2` when you need *writable* Id3v2.
 
+## lofty: several languages, and what the M4A route loses (policy branch, 2026-09-28)
+
+These refusals are deliberate. Do not "fix" them by letting the save go ahead.
+
+- **ID3v2 language frames.** lofty keeps only the LAST of several language frames, so every
+  save in `tag_io` (and `meedya-lyrics`' `embed_synced`) first reads them from the file's bytes
+  (`id3v2_language_frames`) and merges them. A language frame is `TLAN`, `TLA` in an ID3v2.2
+  tag, or `TLA` plus a zero byte in an ID3v2.3 tag — lofty reads all of those as `TLAN`. The
+  same `TLA`-and-zero inside an **ID3v2.4** tag is NOT a language to lofty (mutagen says it is),
+  and lofty's save turns it into `TXXX:TLA`, so it refuses the save. Anything the reader cannot
+  read safely refuses too.
+- **Two steps, in this order**, for a caller saving its own lofty `TaggedFile`:
+  `recover_languages_after_reading` straight after reading (it reads the disk), then
+  `gather_languages_before_saving` just before saving (it never reads the disk). A single
+  helper doing both before the save undid the caller's own language edits; it was removed.
+- **A language frame in a file with more than one ID3v2 tag** (an MP3's tags one after another,
+  a WAV or AIFF file's several ID3 chunks) refuses the save: lofty reads and rewrites only one of
+  them, so merging left the languages in two places, swapping order save after save (revision 9),
+  and a language in the OTHER tag was never seen — a write of `deu` "succeeded" while the file
+  kept `eng` (revision 10: refused whenever ANY of the tags holds a language frame).
+- **M4A (#102, #103): every save is CHECKED, not predicted (revision 9).** Every M4A write
+  except the language atom goes through lofty's format-neutral `Tag`, and that route changes
+  atoms nobody asked for — the first value only, flags rewritten as text, freeform names
+  respelled, unusual cover-art types dropped, 1- and 2-byte numbers rewritten as 4, a 6-byte
+  `disk` as 8. Revision 8 LISTED such cases and the stand-in review found more, so the list is
+  gone: `tag_io` saves to a temporary copy, `mp4_save_check` reads the `ilst` atoms of both
+  files from their bytes, and the copy replaces the original (one rename) only when every atom
+  not asked for is byte for byte unchanged and every atom asked for holds exactly what was asked,
+  nothing beside it. "Asked for" is RECORDED as each write is made (`keys_written`, the registry
+  keys), not guessed from which values changed — writing the artist replaces the whole `©ART`
+  atom on purpose, even when the value was already first. One deliberate exception: several
+  language atoms are mended into one, checked value by value. **Consequence:** a typical
+  iTunes / Apple Music file — and any file whose disc number mutagen wrote (GAMDL, Picard,
+  beets: a 6-byte `disk`) — is refused even for a title-only write, until the real fix (a route
+  that keeps those atoms) — still open in #102. `write_registry_tags` also refuses
+  `namespace:name` keys an M4A file cannot store (#103), and an ISRC registry write on a file
+  holding one ISRC atom (the copy would hold two). Real test files for all of this are in
+  `crates/meedya-metadata/testdata/m4a/` and `testdata/id3/` (made by ffmpeg + mutagen; the
+  scripts are beside them, and re-create every file byte for byte).
+- **M4A, revision 10: the WHOLE saved file is checked, not just its tags** (`mp4_file_check`).
+  lofty does NOT correct every offset — it broke the audio of a fragmented file and wrote the
+  tag list over the handler of a `meta` with no `ilst`, both while the tag check passed. Now the
+  copy must also prove: every `mdat` byte for byte the same; every `stco`/`co64` entry moved by
+  exactly as much as the `mdat` it points into; everything else in `moov` byte for byte the same
+  (except the `ilst` contents, the size fields on `moov`→`udta`→`meta`→`ilst`, and `free`/`skip`
+  in `udta`/`meta`); every other top-level atom the same, in order. Fragmented files (`moof`,
+  `mfra`, `sidx`, `mvex`) and a `meta` with parts but no `ilst` are refused before anything is
+  written — and the comparison refuses a fragmented file by itself too, because (a)–(d) alone
+  PASS one (every `moof` is unchanged, which is exactly the damage). Values are measured against
+  what the CALLER gave (track/disc numbers 1–65535 in digits; a four-digit year; compilation `1`
+  or `0`), and a field with no M4A atom (`Arranger`, `AcoustId`, `ReplayGainReferenceLoudness`)
+  is refused by name — so `write_acoustid_tags` / `write_replaygain_tags` fail on every M4A
+  file. The copy is written through the `create_new` handle (`save_by_copy`), flushed, and both
+  names checked (device+inode; Windows file index via `winapi-util`) before the rename; it no
+  longer keeps extended attributes on macOS. The comparisons count their steps and are linear.
+- **M4A, revision 11 (Codex's catch-up review of revisions 8–10).** The copy is created
+  owner-only (0600) — it was 0644, readable by every account while checked — and gets the
+  original's permissions only just before the rename (Windows: the folder's access rules,
+  written down). Refused before saving: a `meta` holding fewer than 4 bytes (it crashed the
+  comparison), 1–7 bytes left over at the end of an `ilst` (lofty dropped them unseen), and a
+  container lofty follows (`moov`, `udta`, `moof`, `trak`, `mdia`, `minf`, `stbl`) sitting
+  where no M4A file has one. **lofty's own SAVE recurses into those containers with no depth
+  limit and overflowed the stack at 1,000 nested `minf`** — so that refusal must stay in
+  `refuse_what_a_save_would_damage`, BEFORE the save; a fix in the comparison alone cannot
+  protect `write_tags`. The comparison follows only the fixed path `moov → trak → mdia → minf
+  → stbl`, numbers each container's atoms once (a `Place` chain, words made only for a
+  difference), and reads the files without a buffered reader (it threw its buffer away at every
+  jump). Every error path deletes the copy (`TempCopy::discard`) and names it when it cannot.
+  Two test-only aids: `WHILE_THE_COPY_EXISTS` (look at the copy mid-save) and
+  `permissions_are_ignored_here` (a permission test may only skip when this is shown).
+- **M4A, revision 12 (Codex's review of revision 11).** New private module `access_rules`: the
+  copy lets no access control list in. Linux/Android: its folder's list is taken off before a
+  byte is written and the file's own put on before the rename, through the handles (`rustix`).
+  macOS: lists are only READ, by name, each read bracketed by the identity check (`exacl`,
+  macOS-only — the workspace keeps `unsafe` out; writing by name, `/dev/fd/N` and raw `acl_*`
+  were rejected); a folder that passes entries on to new files, a file with a list of its own,
+  or a copy that got one, is refused. Any other Unix system: every M4A save is refused. The
+  copy gets the file's group, then its list, then its bits (that order; refused if the group
+  cannot be given and the file lets its group in); set-user-ID/set-group-ID files are refused.
+  A copy counts as deleted only when its count of names is 0 (Unix); a moved copy is reported.
+  **Known limit:** on macOS a FAT/exFAT disk changes a file's number once data is written, so
+  the identity check (revision 10) refuses every M4A save there and leaves the copy — now said
+  in the error; the likely fix (compare with the handle's CURRENT number) awaits the lead.
+  Test aids: `rerun_with_the_usual_mask` (a child process under umask 022), `AtomName` +
+  `NAME_WORK` (counted name comparisons), a counting reader. CI runs on Linux only, so every
+  test must exist on macOS and Linux alike (branch inside, print a reason) or the documented
+  counts differ.
+- **ID3 language frames, revisions 11–12: a 1 MiB budget, charged for more than text.** Tags are
+  found by their headers, looked at a block at a time (a 3-byte carry, so a name across a block
+  join counts once), and only language frames' contents are read, within a 1 MiB budget for the
+  whole file — charged each frame's bytes AND a fixed 64 bytes for every language frame (empty
+  ones too) and every value; at most 256 language frames in a tag, 1,024 in a file. Until revision
+  12 only text was charged ("at most 1 MiB held" was false: a million empty frames, 52 MB). An
+  empty frame is passed over, as lofty passes over it. The budget applies only when there is
+  something to merge — one large `TLAN` is never read here. lofty's own
+  read comes FIRST (it holds each frame whole, up to its 16 MiB allocation limit) and its save
+  of an MP3/WAV/AIFF reads the whole file — this guard cannot bound either.
+- **The documented-test-count check reads labelled totals only** (revision 11): "Total: N
+  tests", "N tests passing", "(N tests;", "sum to N", "M with --all-features" on such a line,
+  "(sum M)", and `cargo test --workspace [--all-features]  # N tests` comments. Reword a total
+  out of those forms and the check FAILS ("states no total") — on purpose.
+  `scripts/test-check-doc-test-counts.sh` proves it fails where it must; CI runs it.
+
 ## tokio: `timeout` alone does not kill a child process
 
 `tokio::time::timeout` around `Command::output()` unblocks the caller but leaves the child

@@ -229,6 +229,10 @@ Each issue has its own commit; see commit messages for full per-issue API detail
 
 `docs/API.md` workspace overview table updated with new module lists + test counts. CLAUDE.md standing task says "in the same commit as the code change" — bundled into the end-of-batch docs commit here (matches the precedent set by the 2026-05-18 batch).
 
+## 2026-10-11 — Cross-application preservation planning
+
+Added documentation-only integration requirements and README navigation in draft PR #111, tracked by issue #110. The central specs contract and six consumer briefs cover native 608/708, timelines, stereo/HDR, metadata/Kodi provenance, typed relationships, configurable content-aware deduplication and evidence. No API, crate, dependency, bindings or implemented support changed. Independent Codex-agent semantic review was clean; external-system review and implementation remain separate. GitHub saved-file readback passed. Local execution tools failed to start, so no local Cargo/media tests ran. Consumer adoption must pin reviewed contract revisions.
+
 ---
 
 ## 2026-08-03 — #65 identifier-types registry + CommonTag growth path (branch `claude/issue-65-identifier-registry`)
@@ -672,6 +676,227 @@ available in the cloud container.
 
 **Addendum (same day):** owner answered the first open question — the eventual PR targets
 **`main`**, not `alpha`. Recorded in CLAUDE.md rule 8, HANDOFF §0, AGENTS.md and `.OpenAI/CONTEXT.md`.
+
+## 2026-09-28 — Language policy, revision 8: Codex's review of revisions 5–7
+
+On `feature/bcp47-language-policy` (issue #99). Codex reviewed the 21 commits `21fa942..7f944a7`
+and found four new problems, plus the two M4A problems already recorded as #102 and #103. All
+acted on, in `crates/meedya-metadata` and `crates/meedya-lyrics` only (the shared policy files
+that eight other repositories pin at `aaaa585` were not touched):
+
+- **Old `TLA` language frames.** lofty reads a frame named `TLA` plus a zero byte, inside an
+  ID3v2.3 tag, as `TLAN`; the frame reader looked only for `TLAN`, so two such frames lost a
+  language on a title write (reproduced, checked with mutagen). Names are now read exactly as
+  lofty reads them and merged. Measured along the way: inside an ID3v2.4 tag lofty does NOT read
+  that name as a language (mutagen does), and its save turns it into `TXXX:TLA` — so such a
+  frame refuses the save.
+- **Quadratic merge.** A set beside the ordered list; a test counts comparisons and hash steps
+  (no clock) and fails if the old list search comes back.
+- **The combined public helper undid a caller's edits** because it read the disk just before
+  the save. Split into `recover_languages_after_reading` (straight after reading) and
+  `gather_languages_before_saving` (just before saving). No consumer used the old one; removed.
+- **Lyricsfile YAML.** The review's example (U+0085 after a newline) was already escaped by the
+  YAML library on the Rust side, but U+2028/U+2029 were written raw inside a block, and js-yaml
+  (YAML 1.2) misread them. All four "other" line breaks now force quoting.
+- **#102 / #103 interim guards** (the lead's decision: refuse instead of losing). While
+  building the #102 guard, a further loss on the same route was found and refused too: a
+  freeform atom whose name holds a colon is renamed (`Meedya:Mood` → `Meedya`).
+
+Decision recorded: the doc-build check with `-D warnings` fails before and after this round on
+warnings in three crates this round may not touch; the two touched crates now pass it.
+853 / 1000 tests. Not yet reviewed; not pushed.
+
+## 2026-09-28 — Language policy, revision 9: the stand-in review of revision 8
+
+On `feature/bcp47-language-policy` (issue #99). Codex was out of allowance, so a fresh Opus agent
+reviewed revision 8 in its place, with real files before and after each write and planted faults.
+Acted on in `crates/meedya-metadata` and `crates/meedya-lyrics` only; the five protected paths
+were not touched.
+
+- **M4A saves are checked, not predicted (#102, #103).** Revision 8 refused a LIST of the ways
+  lofty's M4A route loses data. The review found more on real files tagged by mutagen: a
+  title-only write turned the `pgap`/`hdvd`/`shwm` flags into the text "0" (mutagen then read
+  `pgap` as true), respelled freeform atoms (`Mood` → `MOOD`, `isrc` → `ISRC`), and dropped a
+  `covr` atom whose second value had an odd data type — all the cover art. The lead decided: stop
+  predicting, check. New private module `mp4_save_check`: the save is made on a temporary copy in
+  the same folder, both files' `ilst` atoms are read from their bytes, and the copy replaces the
+  original (one rename) only when every atom not asked for is byte for byte unchanged and every
+  atom asked for holds exactly what was asked, with nothing of that name beside it. What was
+  "asked for" is recorded as each write is made (a scratch write into an empty tag finds the
+  keys), so writing the artist on a two-artist atom is a deliberate replacement and allowed —
+  revision 8's list refused it, and is gone. One exception kept on purpose: several language
+  atoms are mended into one, checked value by value.
+- **The price, measured:** lofty also rewrites 1- and 2-byte whole numbers (`stik`, `rtng`,
+  `tmpo`, `akID`) as 4 bytes, and a 6-byte `disk` as 8. A file tagged the way iTunes and Apple
+  Music tag files is therefore refused even for a title-only write, until #102's real fix (a
+  route that keeps those atoms). That is the decision working as specified, and it is written
+  into #102, the docs and a test.
+- **Language frames in more than one ID3v2 tag or ID3 chunk** refuse the save: lofty rewrites
+  only one of them, so merging left the languages in two places, their order flipping from one
+  save to the next (the reviewer's WAV). The module comment that said "Nothing is deleted" was
+  corrected.
+- **Test gaps closed**, each proved by re-planting the reviewer's fault: the order inside
+  `edit_and_save` (M10), the four line breaks listed in the test itself (M22), two track
+  numbers in one atom (M17's case, now checked by the comparison), a frame name ending in a zero
+  byte (M8b). Planting faults in this round's own check found one more gap (the asked-for
+  comparison's atom count could be removed with every test still green); closed the same way.
+  Every other planted fault — the reviewer's that still apply, and thirteen new ones against
+  the check (skip the type, skip the locale, first value only, save in place, never replace,
+  keep the temporary copy, …) — turns a test red.
+
+Real test files — made by ffmpeg, tagged by mutagen, a few shapes edited byte by byte — are in
+`crates/meedya-metadata/testdata/m4a/`, with the script that makes them. 877 / 1024 tests. Not
+yet reviewed; not pushed.
+
+## 2026-10-04 — Language policy, revision 10: the stand-in review of revision 9
+
+On `feature/bcp47-language-policy` (issue #99). Codex was out of allowance, so a fresh Opus agent
+reviewed revision 9 in its place, with real files made by ffmpeg, Apple's AVFoundation, and
+planted faults. Acted on in `crates/meedya-metadata` only; the five protected paths were not
+touched. (Built twice: the Mac restarted on 2 October and emptied the scratch folder holding the
+first, unpushed attempt, so every commit was made again from the pushed head and every proof
+re-run.)
+
+- **The whole saved file is checked, not just its tags (#102).** Revision 9 compared only the
+  `ilst` atoms and trusted lofty with the rest. The review showed lofty does not correct every
+  offset: a title-only save broke the audio of a fragmented file (565 decode errors), and wrote
+  the tag list over the handler of a `meta` with no `ilst` (ffprobe and AVFoundation then read no
+  tags). New private module `mp4_file_check`: the copy must also prove every `mdat` byte for byte
+  the same, every `stco`/`co64` entry moved exactly as far as its `mdat`, everything else in
+  `moov` byte for byte the same (except the `ilst` contents, the sizes on the path to it, and
+  padding in `udta`/`meta`), and every other top-level atom the same, in order. Fragmented files
+  and a `meta` with no tag list are refused before anything is written. Measured: with those
+  refusals removed, the four checks alone PASSED a fragmented save (every `moof` is unchanged —
+  that is the damage), so the comparison refuses a fragmented file by itself too.
+- **What the caller gave is what must be stored.** Revision 9 compared with lofty's own
+  conversion, so track number 70000 on a file holding track 3 of 12 was accepted and the track
+  number lost. Now track/disc numbers and totals must be 1–65535 in digits, a year four digits,
+  compilation `1`/`0`; and a field with no M4A atom (`Arranger`, `AcoustId`,
+  `ReplayGainReferenceLoudness`, found from lofty's conversion of every `CommonTag`; `Producer`
+  and `Engineer` ARE stored) is refused by name — so `write_acoustid_tags` and
+  `write_replaygain_tags` now fail on every M4A file.
+- **The copy is made safely.** New private module `save_by_copy`: the copy is written through
+  the handle `create_new` returned (revision 9 reopened the name with `std::fs::copy`, which
+  follows a link put there meanwhile), lofty saves into that handle, and before the rename the
+  copy is flushed (`sync_all`) and both names checked to still be the right files (device and
+  inode; on Windows the file index, through the new Windows-only dependency `winapi-util`).
+  Read-only files and unwritable folders get plain messages. What a copy-then-rename loses is
+  written down (hard links, owner and group, access lists, extended attributes — now on macOS
+  too — creation time, a hidden copy left if the program is killed, the whole file copied).
+- **Language frames in a file with two or more ID3 tags or chunks** refuse the save whenever ANY
+  of them holds one (revision 9 needed two holding them; one in the second tag still lost).
+- **Linear work.** The comparison searched the whole tag for every key: 128.8 s for the review's
+  32,000-atom file. Now maps are built once; both comparisons count their steps and a test shows
+  linear growth; 0.19 s measured.
+- **Messages and tests.** A refusal never shows "before" and "after" as the same; every one of
+  the review's surviving planted faults (A1, A4, A5, A8–A13, A16, A17, B11) now turns a test red,
+  as does weakening each of the new checks. Real test files: `testdata/m4a/` gained a plain tone
+  file, two chapter files (moov before and after mdat), a fragmented file and a mutagen-cleared
+  file; new `testdata/id3/` with the review's ID3 shapes; both scripts re-create every file byte
+  for byte. 913 / 1060 tests (`meedya-metadata` 201 → 237). Not yet reviewed; not pushed.
+
+## 2026-10-05 — Language policy, revision 11: Codex's catch-up review of revisions 8–10
+
+On `feature/bcp47-language-policy` (issue #99). Codex, back with allowance, reviewed revisions
+8–10 (`7f944a7..cd3ca07`) as one body of work. Its sandbox could not build, so it ran no Rust
+test; every finding was therefore reproduced here BEFORE it was fixed, with a test or a probe,
+and every fix proved by a planted fault. The five protected paths were not touched.
+
+- **The temporary copy is private from the moment it exists** (finding 1). It was made 0644, so
+  a 0600 recording could be read by every other account while the save was checked — and after
+  a refusal, until the copy was deleted. Now created 0600 by the call that makes it, before a
+  byte is copied in; the original's permissions only just before the rename. A test seam
+  (`WHILE_THE_COPY_EXISTS`) lets a test look at the copy while it exists. Windows has no such
+  bits: the copy gets its folder's access rules — written down, not changed.
+- **A short `meta` box is refused, never a crash** (finding 2). One holding 0–3 bytes was taken
+  to have its four bytes of version and flags; the comparison read past it and subtracted the
+  ends of a turned-round stretch — "attempt to subtract with overflow" in a debug build, through
+  `write_tags` too. Now refused as "cannot be checked", and every compared stretch is checked
+  before its ends are subtracted.
+- **Bytes left over in a tag list refuse the save** (finding 3). 1–7 bytes after the last atom
+  of an `ilst` were passed over by the reader and dropped by lofty's save, unseen by both
+  comparisons; a title-only write was accepted and the bytes were gone.
+- **Containers nested without limit are refused, before lofty saves** (finding 5). The
+  comparison followed a `mdia`/`minf`/`stbl` inside any of them, with no limit (10,000 nested:
+  stack overflow). Reproducing it showed lofty's OWN save overflows at 1,000, so the refusal had
+  to come before the save: the check before saving now walks every container lofty follows
+  (with a list, not by calling itself) and refuses one out of place; the comparison follows only
+  the fixed path `moov → trak → mdia → minf → stbl`.
+- **The whole-file comparison is linear** (finding 4). Each atom's place was written out and
+  numbered by searching all the atoms beside it: 12,500 / 25,000 / 50,000 sibling atoms took 7 /
+  31 / 109 seconds. Now places are a borrowed chain made into words only for a difference, names
+  are counted once per container, the files are read through their own handles (a buffered
+  reader threw its 64 KiB buffer away at every jump), and the walk counts its steps: 100,000
+  atoms, 800,025 steps, 0.4 s.
+- **An error names a copy that could not be deleted** (finding 7). Every error path now deletes
+  the copy explicitly (`TempCopy::discard`); if that fails — reproduced with the folder made
+  read-only after the copy was made — the error names it. `Drop` stays as a silent last resort.
+- **Tests that cannot pass by skipping, and a real `co64` case** (finding 8). Both permission
+  tests passed with their guards broken (reproduced); now they require the refusal unless the
+  environment is shown, by trying, to ignore permissions.
+- **The documented-test-count check compares the stated totals** (finding 9).
+  `check-doc-test-counts.sh 1 4` passed; now only labelled totals count, every one must match,
+  and each document must state one of each kind. New `scripts/test-check-doc-test-counts.sh`
+  proves it fails where it must; CI runs it before measuring.
+- **Reading ID3 language frames holds at most 1 MiB** (finding 10). Every tag, and every
+  WAV/AIFF ID3 chunk whole, was read into memory: a small tag in a 400 MiB chunk, or four
+  100 MiB MP3 tags, took the program to 410 MiB (measured with `/usr/bin/time`). Now tags are
+  found by headers, looked at a block at a time, and only language frames are read, within a
+  1 MiB budget for the file — the same files under 8 MiB. lofty's own first read, and its save,
+  are written down as beyond this guard. (Corrected in revision 12: only the text was charged, so
+  "at most 1 MiB held" was not true — a million empty frames took 52 MB.)
+- **Windows named streams** (finding 6): a save by copy drops a file's NTFS named streams; now
+  in the list of what a save by copy loses. Detecting them and refusing is #105 (filed); not
+  tried on Windows.
+- **Docs**: the exceptions to "unchanged" stated (top-level `free`/`skip` may change; atoms of
+  different names may be reordered); counts, `docs/API.md`, the notes and the handoff updated.
+
+931 / 1078 tests (`meedya-metadata` 237 → 255). Not yet reviewed.
+
+## 2026-10-05 — Language policy, revision 12: Codex's review of revision 11
+
+On `feature/bcp47-language-policy` (issue #99). Codex reviewed revision 11 (`cd3ca07..0e43b14`):
+not clean — 2 high, 1 medium, 3 low. Its sandbox could not run anything, so each finding was
+reproduced here first, with a test or a probe, and each fix proved by a planted fault. The five
+protected paths were not touched.
+
+- **The copy lets no access control list in, and keeps the file's own — or refuses** (finding 1).
+  Reproduced on macOS: a private recording in a folder whose list passes "everyone may read" on
+  to new files was saved, and the copy — then the saved file — carried that entry; a file kept
+  0640 in a group of its own came back in its folder's group. New private module `access_rules`:
+  on Linux the copy's inherited list is taken off before a byte is written and the file's own put
+  on before the rename, through the open handles (`rustix`, already in the lockfile); on macOS
+  lists can only be read here, by name (new macOS-only dependency `exacl`, a safe wrapper — the
+  workspace keeps `unsafe` out), so a folder that passes entries on, a file with a list of its
+  own, or a copy that got one is refused; on any other Unix system every M4A save is refused. The
+  copy is given the file's group before its list and bits (refused if it cannot be and the file
+  lets its group in), and a set-user-ID or set-group-ID file is refused. Tried and rejected:
+  writing lists by name on macOS; going through `/dev/fd/N` (a write reaches the open file, a
+  read shows nothing); calling `acl_*` directly. exacl's `uuid` is held at 1.20.0 for Rust 1.82.
+- **Empty and many-valued ID3 language frames are charged** (finding 2). Only the text was
+  charged: a million empty `TLAN` frames took the program from 2 MB to 52 MB and were let
+  through; one frame of half a million one-letter values, 26 MB. Now 64 bytes for every language
+  frame and every value, at most 256 language frames in a tag and 1,024 in a file, and an empty
+  frame passed over as lofty passes over it: both files refused, at 2.3 MB and 4.3 MB.
+- **A copy moved away mid-save is reported** (finding 3). A name that was gone, or named another
+  file, counted as the copy deleted; now only a count of names of 0 does (Unix), and otherwise
+  the error says what became of it.
+- **The count checker fails when a document is missing** (finding 4): `DOC_COUNTS_ROOT=/dev/null`
+  passed. Its self-test also had a variable clash — it tested one missing document four times.
+- **The privacy tests cannot pass with the fix removed** (finding 5): they run in a child process
+  under an explicit 022 mask and check the copy's list as well as its bits.
+- **The walk test counts the real work** (finding 6): every atom-name comparison through a
+  counted `AtomName` type, every byte through a counting reader; the old search put back (354 s,
+  and green before) and the old buffering now fail within a second. Its ratio check on name
+  comparisons was dropped afterwards: the hash maps' random seed moves that count a little.
+- **Found, not fixed:** on macOS an M4A file on a FAT or exFAT disk cannot be saved — such a disk
+  changes a file's number once data is written into it, so revision 10's identity check refuses
+  every save there and leaves the copy (silently, until this revision). The messages and docs now
+  say so; an issue is drafted for the lead.
+- Linux was run, not only compiled: the crate's tests, and the Linux planted faults, in a
+  throwaway container as an ordinary account.
+
+945 / 1092 tests (`meedya-metadata` 255 → 269). Not yet reviewed.
 
 ---
 

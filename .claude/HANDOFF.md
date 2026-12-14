@@ -5,7 +5,7 @@
 > **Update rule**: amend this file *as work lands*, not at the end. If a session is interrupted, this file is the only thing that survives.
 > Codex / other AIs: start at [`../AGENTS.md`](../AGENTS.md), which points here.
 
-**Last updated**: 2026-09-23 (evening, UK)
+**Last updated**: 2026-10-05 (revision 12 of the language-policy work, §0.0; the rest of §0 is as of 2026-09-23)
 **Active branch**: `feature/work-in-progress` — the one and only working branch
 **Eventual PR target**: `main` (owner re-confirmed 2026-09-23)
 **Open PR**: none
@@ -13,6 +13,73 @@
 ---
 
 ## 0. CURRENT POSITION — read this first
+
+### 0.0 Separate branch in flight: `feature/bcp47-language-policy` (from 28 Sept 2026)
+
+The owner asked (27–28 Sept) for one shared language policy, **MWBM-MEDIA-LANG 1.0.0**, across
+nine repositories, with this repository holding the master copy — issue **#99**. The owner
+decided that this work gets its OWN branch in every repository, cut from that repository's
+working branch, rather than landing on `feature/work-in-progress` directly (other sessions
+were active). So this is a deliberate, owner-approved exception to "one branch only".
+
+- Branch `feature/bcp47-language-policy`, cut from `feature/work-in-progress` at `82a45b3`.
+- **Merge it back with a merge commit, never a squash:** other repositories pin full commits of
+  this branch in their `MWBM-MEDIA-LANG.lock`, and a squash would make those commits vanish.
+- Contents: `docs/standards/` (policy, index, data + schema), `tests/fixtures/` (test cases +
+  schema), `scripts/media-lang/` (data generator, copy checker), then `crates/meedya-lang`
+  (Rust) and `bindings/php/media-language/` (PHP).
+- The coordinating notes for the whole cross-repository effort are in MeedyaDL's
+  `.github/HANDOFF.md` (branch `feature/bcp47-language-policy` there).
+- The doc test-count guard (`scripts/check-doc-test-counts.sh`) will need its numbers updated
+  when the crate's tests land — measure, never guess.
+- **`meedya-lyrics` and `meedya-metadata` brought into line with the policy** (28 Sept 2026,
+  commits `649bde2`/`767fe7e`/`aeec2fe`): `embed::DEFAULT_LANGUAGE` no longer guesses English
+  (it is `XXX`, ID3's own "not known" marker) and a new `embed::id3_language()` helper builds a
+  real one from any language value; TTML `xml:lang` is read through the LANG-002 reader instead
+  of stored raw; `CommonTag::Language` is written per TRACK-070 (ISO 639-2 terminology code, or
+  `und`, on ID3v2; the canonical tag, or the original text unchanged, everywhere else) instead
+  of being passed straight through. +20 tests (736 / 883 measured, doc-count guard passes). Not
+  yet independently reviewed. Does not reach MeedyaDL, which pins `meedya-lyrics` from `main`.
+- **Policy revision 4** (28 Sept 2026, `813f4e4`…docs): six rules settled + 20 cases (288, no old answer changed); Rust review findings fixed (+`RoleItem`, serde — API break for implementers), PHP updated, both runners refuse damaged case files, copy checker needs all three PHP files; Rust and PHP agree on every one of 210,736 random comparisons plus 217,219 aimed at whitespace (the one gap, the text a whitespace-only malformed value keeps, since settled as the trimmed text in LANG-026, in the commit after the docs commits); 780 / 927 tests. Not reviewed, not pushed.
+- **Codex review r7 acted on** (28 Sept 2026, `1162b06`…docs): all six findings fixed — a language field writes every language it lists and refuses an unrecognised one (new `MetadataError::UnrecognisedLanguage`); an unrecognised `xml:lang` is `und` with the text in the new `LyricsfileMetadata::language_original`; both runners check top-level fields and every field's type (41 damaged copies refused); the copy checker needs all three PHP files per copy; the CI count step fails on a failing test run; empty label parts dropped in Rust as in PHP (+2 cases, 290, no old answer changed); Rust and PHP agree on 60,000 fresh random comparisons; 796 / 943 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 5 acted on** (28 Sept 2026, revision 6, `4245a98`…docs; the reviewer was a fresh Opus agent standing in for Codex, out of allowance until 12:35): several languages on MP3/WAV/AIFF and M4A now survive every later write (new public `tag_io::gather_languages_before_saving`, called before every save including `embed_synced`; MP4 language is one atom with one `data` atom per language, read and saved through lofty's `Ilst`); several `Language` entries in one call are all written; an unchanged value (as `read_tags` joins it) is left alone, so an `English` another tool wrote no longer blocks a save; `MetadataError` is `#[non_exhaustive]`; `Lyricsfile::parse` reads the language through the policy reader and `to_yaml` quotes language values (PyYAML read a bare `no` as false); both runners refuse a list where an object belongs (PHP decodes twice, Rust reads every struct object-only) and PHP names the case instead of exiting 255; the copy checker flags every unlisted `run-conformance.php`; UI-070 says an empty part is left out; the doc-count script matches whole numbers only. 290 cases, no answer changed; 812 / 959 tests. **Known, not fixed:** `meedya-tags-extended`'s `TagFile::save` still splits several ID3v2 languages (lofty 0.21; moving it to 0.22 changes its public API). Not reviewed, not pushed.
+- **Stand-in review of revision 6 acted on** (28 Sept 2026, revision 7, `0da214d`…docs; the reviewer was a fresh Opus agent standing in for Codex): `write_tags` judges an unchanged language against the tag it writes into, so a language `read_tags` found in a RIFF-INFO-only WAV or an APE-only MP3 is written into the new ID3v2 tag (skipped, not refused, when unrecognised); a file already holding one `TLAN` frame per language (from `TagFile::save`, #100, or pre-revision-6 saves) keeps every language through every write and `embed_synced` — new private module `id3v2_language_frames` reads the frames from the file's bytes (plain case only; anything else refuses the save rather than deletes), new public `tag_io::keep_languages_whole_before_saving`; the old "already lost" wording corrected; `Lyricsfile::to_yaml` writes the language as `parse` reads it (`English` → `und` + original) and quotes every text value (multi-line text stays a YAML block — a judgement flagged for the lead); the `language_original` doc says the first paragraph is `from_ttml`'s and `parse` differs. Issues opened: #102 (M4A writes drop extra cover images and artist values, resize atoms), #103 (`write_registry_tags` reports an M4A tag written that is not); #101 cross-referenced. Only `crates/meedya-metadata`, `crates/meedya-lyrics` and docs changed. 837 / 984 tests. Not reviewed, not pushed.
+- **Codex's review of revisions 5–7 acted on** (28 Sept 2026, revision 8, `dc28381`…docs; Codex itself reviewed `21fa942..7f944a7` — four new findings plus #102 / #103): ID3v2.3 language frames named with ID3v2.2's `TLA` (plus a zero byte), which lofty reads as `TLAN`, are merged like `TLAN` frames (two of them used to lose a language on a title write), and one inside an ID3v2.4 tag refuses the save (mutagen reads it as a language; lofty's save turned it into `TXXX:TLA`); the merge keeps a set beside the ordered list, so a crafted 100,000-value frame costs ~220,000 counted steps instead of ~5 billion comparisons; the public `keep_languages_whole_before_saving` (it read the disk just before the save and undid a caller's own language change) is replaced by `tag_io::recover_languages_after_reading` (straight after reading) and the existing `gather_languages_before_saving` (just before saving; never reads the disk) — no consumer clone used the old helper; `Lyricsfile::to_yaml` quotes text holding `\r`, U+0085, U+2028 or U+2029 even where a block would be written (U+2028/2029 blocks were misread by js-yaml); interim guards: an M4A write that would lose a value (several cover images, several values in a text atom, several rtng values, a colon inside a freeform name) is refused with nothing written (#102), and `write_registry_tags` refuses an M4A key it cannot store instead of reporting it written (#103 — with today's `namespace:name` keys, every M4A registry write with a value); real fixes stay open in both issues. Three meedya-lyrics rustdoc links mended; `cargo doc -D warnings` still fails, before and after, on 10 warnings in `meedya-lang` (protected), `meedya-audio-analysis` and `meedya-providers` (untouched this round). Only the two crates and docs changed; the five protected paths are unchanged since `7f944a7`. 853 / 1000 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 8 acted on** (28 Sept 2026, revision 9; the reviewer was a fresh Opus agent standing in for Codex, out of allowance): **every M4A save is now checked, not predicted** — `tag_io` saves to a temporary copy, new private module `mp4_save_check` reads both files' `ilst` atoms from their bytes, and the copy replaces the original (one rename) only when every atom not asked for is byte for byte unchanged and every atom asked for holds exactly what was asked (#102, #103); revision 8's list of loss cases is gone (it missed flags rewritten as text, respelled freeform names and odd cover-art types, and wrongly refused replacing a two-artist atom on purpose). "Asked for" is recorded as each write is made (`keys_written`, registry keys). **Known consequence, deliberate:** lofty rewrites 1- and 2-byte numbers (`stik`, `rtng`, `tmpo`, `akID`) as 4 bytes and a 6-byte `disk` as 8, so a title-only write to an iTunes-style file is refused until #102's real fix. Language frames spread over more than one ID3v2 tag or ID3 chunk now refuse the save. Test gaps M8b, M10, M17, M22 closed and proved with the reviewer's planted faults, plus one found by planting faults in this round's own check (the asked-for atom count); every planted fault now turns a test red. Real M4A test files (ffmpeg + mutagen) and their script are in `crates/meedya-metadata/testdata/m4a/`. Only the two crates and docs changed; the five protected paths are unchanged since `354cfd5`. 877 / 1024 tests. Not reviewed, not pushed.
+- **Stand-in review of revision 9 acted on** (4 Oct 2026, revision 10, `f8c20c3`…docs; the reviewer was a fresh Opus agent standing in for Codex, out of allowance; built twice, because a restart on 2 Oct emptied the scratch folder holding the first, unpushed attempt): **an M4A save is now checked across the WHOLE file** — new private module `mp4_file_check`: every `mdat` byte for byte, every `stco`/`co64` entry moved exactly as far as its `mdat`, everything else in `moov` and at the top of the file unchanged (bar the tag list, the sizes on the path to it, and padding); fragmented files and a `meta` with no `ilst` refused before anything is written (lofty broke a fragmented file's audio and wrote over the handler); values measured against what the CALLER gave (track/disc 1–65535 in digits, four-digit year, compilation 1/0) and fields with no M4A atom refused by name, so **`write_acoustid_tags` / `write_replaygain_tags` now fail on every M4A file**; the copy written through its own `create_new` handle, flushed and identity-checked before the rename (new private module `save_by_copy`; Windows-only dependency `winapi-util`; it no longer keeps extended attributes on macOS); a language frame in a file with two or more ID3 tags refuses the save; the comparisons linear (32,000 atoms: 128.8 s → 0.19 s); 913 / 1060 tests. Not reviewed, not pushed. Drafts for #102, #103 and #99 are with the lead (not posted).
+- **Codex's catch-up review of revisions 8–10 acted on** (5 Oct 2026, revision 11, `7f99e4d`…docs). Codex reviewed `7f944a7..cd3ca07` as one body of work and could not run the Rust tests in its sandbox, so every finding was reproduced here first (all but the Windows one, which needs Windows) and every fix proved by a planted fault: the temporary copy is owner-only (0600) from the moment it exists (it was 0644 while checked); a `meta` shorter than its version, 1–7 bytes left over in an `ilst`, and containers nested where no M4A file has them are refused before saving (they crashed the comparison, were dropped unseen, or — at 1,000 nested `minf` — overflowed **lofty's own save**, which is why that refusal sits before the save); the whole-file walk is linear (50,000 sibling atoms took 109 s; 100,000 now 0.4 s); an error names a copy that could not be deleted; the two permission tests cannot pass by skipping, and a `co64` corruption case is tested; `check-doc-test-counts.sh` compares the stated totals only (`1 4` used to pass) and a new `scripts/test-check-doc-test-counts.sh` that CI runs proves it fails where it must; reading ID3 language frames is held to a 1 MiB budget (410 MiB → under 8 MiB on the reviewer's shapes; revision 12 found it charged text only); Windows named streams written down as lost by a save (#105). Only `crates/meedya-metadata`, the two scripts, `ci.yml` and docs changed; the five protected paths are unchanged since `cd3ca07`. 931 / 1078 tests. The Windows issue is #105.
+- **Codex's review of revision 11 acted on** (5 Oct 2026, revision 12, `e59caf4`…docs). Codex reviewed `cd3ca07..0e43b14` — not clean: 2 high, 1 medium, 3 low — and could not run anything in its sandbox, so each finding was reproduced here first and each fix proved by a planted fault: the M4A save's copy lets no access control list in (Linux: its folder's list taken off and the file's own put on, through the handles; macOS: lists only read, by name — new macOS-only dependency `exacl` — so a folder that passes entries on or a file with its own list is refused; any other Unix system: every M4A save refused), keeps the file's group or refuses, and refuses set-user-ID files; a copy moved away mid-save is reported; empty and many-valued ID3 language frames are charged against the budget and capped (a million empty frames: 52 MB → 2.3 MB, refused); the count checker fails on a missing document; the privacy tests run under an explicit 022 mask; the walk test counts real name comparisons and bytes read. Linux behaviour was run in a throwaway container. **Found, not fixed:** on macOS an M4A file on a FAT or exFAT disk cannot be saved (revision 10's identity check; the error now says so) — an issue is drafted for the lead. The five protected paths are unchanged since `0e43b14`. 945 / 1092 tests.
+
+#### Review history of the Rust work on this branch
+
+| Work | Reviewed by | Result |
+|---|---|---|
+| Revisions 5–7 (`21fa942..7f944a7`) | Codex | 4 findings, plus #102 / #103 — acted on in revision 8 |
+| Revision 8 | Stand-in (a fresh Opus agent; Codex out of allowance) | acted on in revision 9 |
+| Revision 9 | Stand-in (a fresh Opus agent; Codex out of allowance) | acted on in revision 10 |
+| Revisions 8–10 (`7f944a7..cd3ca07`) | **Codex — catch-up review** | not clean: 10 findings and 2 documentation notes — acted on in revision 11 |
+| Revision 11 (`cd3ca07..0e43b14`) | Codex | not clean: 6 findings (2 high, 1 medium, 3 low) — acted on in revision 12 |
+| Revision 12 (after `0e43b14`) | — | **not yet reviewed** |
+
+Commits after `0e43b14` are not yet reviewed.
+
+#### What happens next (set 5 Oct 2026)
+
+This repository's language-policy work is handed over to its own sessions; nothing more will
+be run for it from the MeedyaDL session.
+
+1. **Next: a review of the commits after `0e43b14`** (all of revision 12) — by Codex if it has
+   allowance, otherwise by a fresh agent, named in the table above as a stand-in.
+2. **The review loop now stops when a round finds no high or medium problems.** Low findings,
+   wording points and older faults become GitHub issues, not new rounds.
+3. **Still open:** #102 (M4A saves change atoms they were not asked to — the real fix), #103
+   (`write_registry_tags` on M4A), #104 (the PHP policy code and a very long language value),
+   #105 (Windows named streams), #106 (the copy checker's line-ending advice), #107 (an M4A
+   file on a FAT or exFAT disk on macOS can never be saved), #108 (two doc links to private items
+   fail `cargo doc` with warnings as errors; older than this work).
+4. **Waiting on the maintainer: #109**, whether to keep the macOS-only `exacl` crate. Without it,
+   every M4A save on macOS has to be refused.
+
 
 ### 0.1 In one paragraph
 

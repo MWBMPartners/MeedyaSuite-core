@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-13 (`feature/meedyameta-analysis-block`: new `meedya-analysis-block` crate, the `.meedyameta` analysis block; test counts re-measured). Before that: 2026-09-09 (`feature/work-in-progress`: new `meedya-audio-analysis` crate — tempo and musical key detection, issue #16 — wired into `meedya-core` behind a non-default `audio-analysis` feature; test counts re-measured). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-10-05 (`feature/bcp47-language-policy`: the fixes for Codex's review of revision 11 — the temporary copy an M4A save is made on lets no access control list in (on Linux its folder's list is taken off and the file's own put on; on macOS a folder that passes entries on, or a file with a list of its own, is refused; on any other Unix system every M4A save is refused), keeps the file's group or refuses, and refuses a file with the set-user-ID or set-group-ID permission; a copy moved away mid-save is reported, never counted as deleted; empty and many-valued ID3 language frames are charged against the memory budget, and capped; the documented-test-count check fails when a document is missing; an M4A file on a FAT or exFAT disk on macOS cannot be saved yet, and the error now says why (#102). Earlier the same day: the fixes for Codex's catch-up review of revisions 8–10 — the temporary copy an M4A save is checked on is private (owner-only) from the moment it exists, and an error names a copy that could not be deleted; an M4A file whose metadata box is too short for its version, whose tag list ends with bytes belonging to no atom, or whose containers are nested where no M4A file has them is refused before anything is written, instead of stopping the program or losing those bytes; the whole-file comparison takes work in step with the file; reading a file's ID3 language frames is held to a 1 MiB budget; the documented-test-count check compares the stated totals only (#102). Before that, on 2026-10-04: the fixes for the stand-in review of revision 9 — every M4A save is checked across the whole file (the audio, every chunk offset, every atom outside the tags), a fragmented M4A file or one whose metadata box has no tag list is refused before anything is written, a value an M4A file would not store exactly as given (or a field it has no atom for) is refused, the temporary copy is written through its own handle, flushed and checked before the rename, and a language frame in a file with two or more ID3 tags refuses the save (#102). Before that, on 2026-09-28: the fixes for the stand-in review of revision 8 — every `tag_io` write to an M4A file is made on a temporary copy and compared atom by atom with the original, and replaces it only when nothing not asked for would change and everything asked for is stored exactly (#102, #103; this refuses most iTunes-style files until #102's real fix), and a write to an MP3, WAV or AIFF file whose language frames sit in more than one ID3v2 tag or ID3 chunk is refused. Before that the same day: the fixes for Codex's review of revisions 5–7 — old `TLA` language frames in an ID3v2.3 tag are merged like `TLAN` ones, and one in an ID3v2.4 tag refuses the save; merging a file's language frames takes work in step with the values; the one public helper that undid a caller's own language change is replaced by two steps, `tag_io::recover_languages_after_reading` (straight after reading) and `gather_languages_before_saving` (just before saving); an M4A write that would lose a value is refused (#102), and `write_registry_tags` refuses an M4A key it cannot store instead of reporting it written (#103); `Lyricsfile::to_yaml` quotes text holding a carriage return, U+0085, U+2028 or U+2029 even where it would have written a block. Before that the same day: the fixes for the stand-in review of revision 6 — `write_tags` judges an unchanged language against the tag it writes into, so a language `read_tags` found in a WAV file's RIFF INFO list or an MP3's APE tag is carried into the new ID3v2 tag instead of being lost; a file that already holds one `TLAN` frame per language keeps every language through every save (a file whose repeated frames cannot be read is refused rather than saved); `Lyricsfile::to_yaml` writes the language as `parse` reads it and quotes every text value. Before that the same day: the fixes for the stand-in review of revision 5 — every write in `tag_io` keeps a file's languages whole (new `tag_io::gather_languages_before_saving`; MP4 languages are one atom with one `data` atom each), several `Language` entries in one call are all written, an unchanged language value is left alone, `MetadataError` is `#[non_exhaustive]`, `Lyricsfile::parse` reads the language through the policy reader and `to_yaml` quotes language values. Before that the same day: the fixes for Codex's review r7 — `CommonTag::Language` writes every language a value lists and refuses an unrecognised one with the new `MetadataError::UnrecognisedLanguage`; an unrecognised `xml:lang` becomes `und` with the text kept in the new `LyricsfileMetadata::language_original`; `label` leaves out an empty part. Before that the same day: `meedya-lang` brought into line with policy revision 4 — a shared `RoleItem` trait under `TrackItem`/`PresentationItem`/`SelectableTrack`, serde on the public data types, `from_legacy_three_letter_all`, `SidecarParts::ignored`, `TagMatch::distance` as `usize`, `SubtitleMode`/`Role` words and defaults, and the behaviour fixes listed in its section. Before that the same day: `meedya-lyrics` and `meedya-metadata` brought into line with the Media Language & BCP 47 Policy, `MWBM-MEDIA-LANG` — `embed::DEFAULT_LANGUAGE`/`embed::id3_language`, `xml:lang` reading, and `CommonTag::Language` writing all now go through the shared `meedya-lang` crate rather than guessing or passing values through unchanged). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -20,6 +20,7 @@
   - [`meedya-db`](#meedya-db)
   - [`meedya-audio-analysis`](#meedya-audio-analysis)
   - [`meedya-fingerprint`](#meedya-fingerprint)
+  - [`meedya-lang`](#meedya-lang)
   - [`meedya-library-import`](#meedya-library-import)
   - [`meedya-lyrics`](#meedya-lyrics)
   - [`meedya-metadata`](#meedya-metadata)
@@ -43,20 +44,21 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
 | `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 67 | Experimental |
-| `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 10 | Stable |
+| `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 12 | Stable |
+| `meedya-lang` | `tag`, `canonical`, `roles`, `tracks`, `presentation`, `matching`, `select`, `sidecar` | 120 | Stable — fixture-conformance tested against `tests/fixtures/bcp47-language-policy-v1.json` (290 cases) |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
-| `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 130 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 115 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
+| `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 157 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 269 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 59 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 180 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 658 tests** with default features, **805** with `--all-features` (the CI configuration). All passing, 0 failing.
+**Total: 959 tests** with default features, **1106** with `--all-features` (the CI configuration). All passing, 0 failing.
 
-> These are **measured** figures — `cargo test --workspace [--all-features]` run against `feature/work-in-progress` on 2026-09-02 — not carried forward from a previous edit. For reference, `main` measures 601 with `--all-features`.
+> These are **measured** figures — `cargo test --workspace [--all-features] --locked` run against `feature/bcp47-language-policy` on 2026-10-05, after the fixes for Codex's review of revision 11 (revision 12; `meedya-metadata` +14 tests, 269 measured on its own with and without `--all-features`, no other crate changed: a million empty ID3 language frames and half a million tiny values refused within the budget, their peak memory measured; empty frames passed over as lofty passes over them, through `write_tags` on a real MP3; the frame caps; a copy moved away mid-save reported, through `write_tags`; access control lists and groups on the copy, through `write_tags` on real files, on macOS and - in a Linux container - on Linux; the set-user-ID refusal; the privacy tests run under an explicit 022 mask; the walk test counting real name comparisons and bytes read). Before that, 931 / 1078 on 2026-10-05, after the fixes for Codex's catch-up review of revisions 8–10 (revision 11; `meedya-metadata` +18 tests, 255 measured on its own with and without `--all-features`, no other crate changed: the temporary copy private while it exists, seen through a test seam; a short `meta`, bytes left over in a tag list and containers nested without limit refused, on built files and through `write_tags` on a real file; the whole-file walk counted linear over 100,000 atoms; a copy that cannot be deleted named in the error; permission tests that cannot pass by skipping and a `co64` case; ID3 language frames read within a 1 MiB budget on made-up files of hundreds of megabytes). Before that, 913 / 1060 on 2026-10-04, after the fixes for the stand-in review of revision 9 (revision 10; `meedya-metadata` +36 tests: the whole saved M4A file checked — the audio, every chunk offset, every atom outside the tags — on built files and on real files with audio and chapters made by ffmpeg (a fragmented file and a lofty-cleared file refused untouched; a plain and two chapter files saved with identical audio, offsets moved correctly, chapters kept); the copy made through its own handle and checked before the rename; values measured against what the caller gave and fields with no M4A atom refused by name; a language frame in a file with two ID3 tags or chunks refused, on real MP3 and WAV files; step counts showing the comparisons linear; messages that never show before and after as the same; the review's surviving planted faults each caught; no other crate changed). Before that, on 2026-09-28, 877 / 1024, after the fixes for the stand-in review of revision 8 (revision 9; `meedya-metadata` +24 tests: every M4A save checked atom by atom on a temporary copy — the checker's own tests, and real files made by ffmpeg and tagged by mutagen that must be refused and left untouched (flags, respelled freeform names, cover art with an odd type, a type or locale changed alone, two track numbers, an iTunes-style file, a registry value duplicated or overridden, a value lofty would drop) or written with every other atom unchanged (one value per atom, a two-artist atom replaced on purpose, a link followed); language frames in two ID3v2 tags or ID3 chunks refused; the order inside `edit_and_save` pinned; a frame name ending in a zero byte; `meedya-lyrics` unchanged in number, one test now lists its four line breaks itself) — not carried forward from a previous edit. Every per-crate figure was also measured on its own (`cargo test -p <crate> [--all-features] --locked`), and the per-crate figures add up to the totals. For reference, the previous measurements were 877 / 1024 (after the fixes for the stand-in review of revision 8), 853 / 1000 (after the fixes for Codex's review of revisions 5–7), 837 / 984 (after the fixes for the stand-in review of revision 6), 812 / 959 (after the fixes for the stand-in review of revision 5), 796 / 943 (after the fixes for Codex's review r7), 780 / 927 (after policy revision 4), 736 / 883 (after bringing `meedya-lyrics` and `meedya-metadata` into line with the policy), 716 / 863 (after `meedya-lang` was added), and 644 / 791 (before `meedya-lang`).
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured): `meedya-analysis-block` 14 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 15 · `meedya-library-import` 30 · `meedya-lyrics` 130 · `meedya-metadata` 115 · `meedya-providers` 199 · `meedya-tags-extended` 180.
+Per-crate, `--all-features` (measured): `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 269 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1106). The table above gives default-features figures, which sum to 959.
 
 ---
 
@@ -293,7 +295,7 @@ Note that the decoder has no Opus support, and high-efficiency AAC decodes as it
 
 ### `meedya-fingerprint`
 
-Audio fingerprinting and loudness analysis. Returns analysis results — callers handle tag-writing (typically via `meedya-metadata::tag_io::write_acoustid_tags` and `write_replaygain_tags`).
+Audio fingerprinting and loudness analysis. Returns analysis results — callers handle tag-writing (typically via `meedya-metadata::tag_io::write_acoustid_tags` and `write_replaygain_tags`; on an M4A file both are refused, because an M4A file has no atom for the AcoustID item or the reference loudness they always write — write the other fields with `write_tags` there).
 
 #### Public re-exports
 
@@ -376,6 +378,207 @@ media under a path that is not valid UTF-8 analyses normally.
 
 ---
 
+### `meedya-lang`
+
+The shared Rust implementation of policy **MWBM-MEDIA-LANG** — see
+[`docs/standards/media-language-bcp47-policy.md`](../docs/standards/media-language-bcp47-policy.md)
+for the normative rules. Identifies, orders, matches and selects languages for audio tracks,
+subtitle tracks, lyrics, translations and multilingual metadata. Synchronous, no I/O, no
+network — the only dependencies are `serde` (derives on the public data types, so an app can
+store them or send them over IPC) and `serde_json` (to parse the reference data compiled into
+the crate, `docs/standards/data/bcp47-language-data-v1.json`, embedded byte-for-byte via
+`include_str!`).
+
+**Two orders, kept as two separate algorithms on purpose**: [`canonical::sort_canonical`] is
+Part A, the order things are *stored* in (a file, a database) — it depends only on the
+language tags, so every machine agrees. [`presentation::sort_for_presentation`] is Part B, the
+order a *menu* shows to a person — it depends on their preferences and interface language, and
+must never be written back into stored content. The policy forbids implementing both with one
+comparison function, and this crate doesn't.
+
+#### Public re-exports
+
+```rust
+pub use canonical::{sort_canonical, LanguageItem};
+pub use matching::{match_tags, MatchLevel, TagMatch};
+pub use presentation::{
+    label, sort_for_presentation, subtitle_menu, Accessibility, MenuEntry, PresentationContext,
+    PresentationItem, PresentationKind,
+};
+pub use roles::{role_rank, Role, RoleItem, TrackType, UnknownWordError};
+pub use select::{
+    compare_identifiers, select_audio, select_subtitle, DuplicateIdentifierError, SelectableTrack,
+    SubtitleMode,
+};
+pub use sidecar::{build_sidecar_name, parse_sidecar_name, InvalidSidecarNumber, SidecarParts};
+pub use tag::{
+    canonicalise, from_legacy_three_letter, from_legacy_three_letter_all, from_posix_locale,
+    iso639_2_code, iso639_2_write, Extension, Iso639Form, Iso639Write, LanguageTag, TagKind,
+    TagNote,
+};
+pub use tracks::{sort_tracks, TrackItem};
+pub use embedded_data_version; // the reference-data version this build was compiled against
+```
+
+#### The item traits
+
+```rust
+pub trait LanguageItem { fn language(&self) -> &LanguageTag; fn is_original(&self) -> bool { false } }
+pub trait RoleItem: LanguageItem { fn roles(&self) -> &[Role] { &[] } }
+pub trait TrackItem: RoleItem { fn track_type(&self) -> TrackType; }
+pub trait PresentationItem: RoleItem { fn kind(&self) -> Option<PresentationKind> { None } }
+pub trait SelectableTrack: RoleItem {
+    type Id: Clone + Eq + Hash + AsRef<str>;
+    fn id(&self) -> Self::Id;
+    fn is_default(&self) -> bool { false }
+}
+```
+
+`language()`, `is_original()` and `roles()` are each declared exactly once, so one app track
+type can implement `TrackItem`, `PresentationItem` and `SelectableTrack` together and still call
+`track.roles()` without naming a trait. **Breaking change (policy revision 4):** before it,
+all three traits declared their own `roles()` and `SelectableTrack` its own `language()` and
+`is_original()`. An implementation now writes `impl LanguageItem` + `impl RoleItem` (an empty
+`impl RoleItem for T {}` for an item with no roles) and drops those methods from the other
+impls.
+
+#### Key modules
+
+- **`tag`** — `canonicalise(&str) -> LanguageTag` (LANG-001, never panics: anything not a
+  well-formed tag comes back `TagKind::Malformed` with its trimmed text kept, not guessed at).
+  `from_legacy_three_letter` reads an old ISO 639-2 field (LANG-002 — `eng` → `en`, `fre-ca` →
+  `fr-CA`, `XXX` → `und`, unrecognised → `None`); for a field holding several null-separated
+  values it gives the first (the primary language), and `from_legacy_three_letter_all` gives
+  every one as `Vec<Option<LanguageTag>>` — one entry per value, in order, `None` for an
+  unrecognised one, entry 0 always equal to what `from_legacy_three_letter` returns.
+  `from_posix_locale` converts an OS locale name (LANG-004 — `en_US.UTF-8` → `en-US`; only
+  LANG-001's four whitespace characters are trimmed, so a no-break space makes it malformed).
+  `iso639_2_code`/`iso639_2_write` produce the bibliographic/terminology forms for writing an old
+  three-letter field back out (TRACK-070; only a three-letter `qaa`–`qtz` code is written as
+  itself — `qb` writes `und`). A `TagNote` on `LanguageTag.notes` records anything worth telling
+  a person about a tag — an unregistered subtag, one deprecated with no replacement, one replaced
+  during canonicalisation — without ever refusing to use the tag itself. `LanguageTag` equality
+  and hashing use `tag` and `kind` only, never `notes` (so `canonicalise("iw") ==
+  canonicalise("he")`); an ordinary tag ending in a private-use part keeps it in
+  `private_use` (`en-x-foo` → `["foo"]`).
+- **`canonical`** — Part A's comparator: `sort_canonical<T: LanguageItem>` implements LANG-010
+  to LANG-027 (original-language promotion, ordering by primary language code, specificity,
+  stability).
+- **`roles`** / **`tracks`** — `TrackType`, `Role`, the shared `RoleItem` trait, and
+  `sort_tracks<T: TrackItem>`, the role-aware variant of Part A's ordering for container tracks
+  (TRACK-050, TRACK-060; roles never reorder malformed values among themselves, LANG-026).
+  `Role::as_str()`, `Display` and `FromStr` use the policy's words (`alternate`,
+  `audio_description`, `commentary`, `sdh`, `forced`, `other`); an unknown word is an
+  `UnknownWordError` (TRACK-050 says to treat it as `other`: `word.parse().unwrap_or(Role::Other)`).
+- **`presentation`** — Part B's comparator: `sort_for_presentation<T: PresentationItem>`
+  (UI-020 to UI-050 — preferences, then the original, then everything else by localised name,
+  which the crate never invents itself; the caller's closure compares names only, and the crate
+  itself breaks a tie by primary language code), `subtitle_menu` (UI-060, prepends a fixed
+  "Off"; `MenuEntry` is always `Clone`/`Copy`, and `PartialEq`/`Eq` when the item type is), and
+  `label` (UI-070, builds a menu label from structured data, each role once; an empty part —
+  empty channels, an empty role name, an empty language name — adds nothing, not even a separator).
+- **`matching`** — `match_tags(&LanguageTag, &LanguageTag) -> TagMatch` (MATCH-010 to
+  MATCH-040): exact, general, specific, related or none, with a distance count for the
+  first two (`TagMatch::distance` is a `usize` — it was a `u8`, which wrapped past 255). A
+  malformed value matches nothing, not even an identical one. `MatchLevel` derives `Ord` so the
+  best match sorts first.
+- **`select`** — `select_audio`/`select_subtitle` (AUTO-010 to AUTO-040): automatic selection,
+  never influenced by list order — every tie-break bottoms out in the track's own identifier
+  (compared per `compare_identifiers`: ASCII-digit-only identifiers first, as numbers of any
+  length — no number type, so a 40-digit identifier still counts — then as text; everything
+  else after, as text) or a position in stored order among *all* tracks of the type, computed
+  from an identifier-sorted copy, never a position in whatever slice the caller happened to
+  pass. Malformed preferences are ignored, and all-malformed preferences count as none; when
+  every audio track is commentary or other, commentary ranks first; forced-only mode matches a
+  private-use or grandfathered audio tag to a forced track with exactly that tag. Both return
+  `Result<Option<T::Id>, DuplicateIdentifierError>` — two tracks sharing an identifier is
+  refused rather than guessed at. `SubtitleMode` defaults to `Automatic` and has `as_str()`,
+  `Display` and `FromStr` with the policy's words (`automatic`, `always`, `forced_only`, `off`).
+- **`sidecar`** — `build_sidecar_name`/`parse_sidecar_name` (TEXT-030): sidecar file naming
+  (`Film.en-GB.sdh.srt`) and reading one back, both through the old three-letter reader — so
+  `eng` in a file name is understood, and a builder given `fre` writes `Film.fr.srt` (and
+  `Film.und.srt` for a value the reader does not recognise): what it writes is what the reader
+  reads back. `build_sidecar_name` returns `Result<String, InvalidSidecarNumber>` — a
+  clash-avoiding number outside 2..=999,999,999 is refused rather than silently written into an
+  unreadable name. `SidecarParts::ignored` lists the parts that were neither a role word nor a
+  number (`Film.en.sdh.backup.srt` → `["backup"]`), which TEXT-030 says should be reported.
+
+#### Serialisation
+
+The public data types derive serde's `Serialize` and `Deserialize`: `LanguageTag`, `TagKind`,
+`Extension`, `TagNote`, `Iso639Form`, `Iso639Write`, `MatchLevel`, `TagMatch`, `Role`,
+`TrackType`, `UnknownWordError`, `Accessibility`, `PresentationContext`, `PresentationKind`,
+`SubtitleMode`, `DuplicateIdentifierError`, `SidecarParts`, `InvalidSidecarNumber`. Words
+match the policy's test cases (`TagKind` → `ordinary`/`grandfathered`/`privateuse`/`malformed`;
+`Role` → `audio_description` …; `SubtitleMode` → `forced_only` …). `MenuEntry` is not
+serialisable — it borrows the items it lists. Deserialising a `LanguageTag` trusts its fields
+as given; for storage, keep the canonical `tag` text and read it back through `canonicalise`
+or `from_legacy_three_letter`.
+
+#### Typical usage
+
+```rust
+use meedya_lang::{
+    canonicalise, select_audio, sort_canonical, sort_tracks, Accessibility, LanguageItem,
+    LanguageTag, Role, RoleItem, SelectableTrack, TrackItem, TrackType,
+};
+
+struct Track { id: String, tag: LanguageTag, roles: Vec<Role>, original: bool }
+impl LanguageItem for Track {
+    fn language(&self) -> &LanguageTag { &self.tag }
+    fn is_original(&self) -> bool { self.original }
+}
+impl RoleItem for Track {
+    fn roles(&self) -> &[Role] { &self.roles }
+}
+impl TrackItem for Track {
+    fn track_type(&self) -> TrackType { TrackType::Audio }
+}
+impl SelectableTrack for Track {
+    type Id = String;
+    fn id(&self) -> String { self.id.clone() }
+}
+
+let mut tracks = vec![
+    Track { id: "a".into(), tag: canonicalise("en-US"), roles: vec![], original: false },
+    Track { id: "b".into(), tag: canonicalise("ja"), roles: vec![], original: true },
+];
+sort_canonical(&mut tracks); // Japanese (the original) comes first
+sort_tracks(&mut tracks);    // the same, role-aware, for container tracks
+let chosen = select_audio(&tracks, &[canonicalise("en")], &Accessibility::default());
+assert_eq!(chosen, Ok(Some("a".to_string())));
+```
+
+#### Conformance
+
+Every rule the policy defines has a fixture-driven test in
+`crates/meedya-lang/tests/conformance.rs`, which loads
+`tests/fixtures/bcp47-language-policy-v1.json` (290 cases) — the same file the PHP
+implementation runs against — and fails loudly (collecting every mismatch, not just the first)
+rather than stopping at the first one. Besides comparing each case's answer, it also checks: a
+canonical-form **stability** property (canonicalising a `canonicalise` case's non-null answer
+again must return it completely unchanged); that no section was silently skipped (the number of
+cases actually run must equal the number the file has); that the fixture file names no section
+this harness does not know how to run, and that none of the sections it needs is empty (policy
+8.1); that the file's own fields are right (`policy`, `policy_version`, a `fixtures_version` of
+three dot-separated numbers, a `data_version` matching the embedded data, a string `$schema`); and
+that every case matches the schema's shape — a missing required field (including inside a nested
+`expected` object and in every item and track), a field the schema does not allow (so an
+`error: true` flag in a section with no refusal cases), a value of the wrong type (including `null`
+where the schema allows none, such as an optional `description` or a track's `original`, and a
+JSON list where the schema wants an object: serde would otherwise read a struct from a list, so
+`accessibility: []` passed as "no preferences" until the stand-in review of revision 5), or an
+`error` flag that is not `true` or sits on a case that does not expect `null` fails the run, naming
+the case, rather than being quietly defaulted or ignored. Twenty-one `harness_refuses::*` tests
+prove that by running the harness on damaged copies of the real case file — eighteen with one
+damage each, and three that each run a table of damaged copies (ten to the top-level fields,
+thirty-one to field types and nulls, fourteen with a list where an object belongs or the other way
+round). The harness's stand-in collation compares names only, so the
+crate's own tie-break by language code (UI-040) is what the tied-name case checks. A unit test separately asserts the crate's embedded copy of the reference
+data is byte-for-byte identical to the master copy under `docs/standards/`.
+
+---
+
 ### `meedya-library-import`
 
 Ingest playback bounds and metadata from external library databases. Emits a normalized `LibraryEntry` stream; the consuming app matches entries to local files and applies them (typically via `meedya_metadata::playback_bounds`).
@@ -447,7 +650,7 @@ LRCLIB client, LRC parser/writer, sidecar + tag-embed writes.
 #### Public re-exports
 
 ```rust
-pub use embed::{embed, embed_synced, DEFAULT_LANGUAGE};
+pub use embed::{embed, embed_synced, id3_language, DEFAULT_LANGUAGE};
 pub use error::{Error, Result};
 pub use lyrics::{Lyrics, SyncedLine};
 pub use provider::lrclib::LrclibProvider;
@@ -485,8 +688,9 @@ Implementation: `LrclibProvider` (calls lrclib.net).
 
 - **`sidecar::write(media: &Path, lyrics: &Lyrics) -> Result<Option<PathBuf>>`** — writes a `.lrc` file next to `media`. Returns `Ok(None)` (not an error) when `lyrics` has no synced lines to write; `Ok(Some(path))` with the sidecar path on success.
 - **`embed::embed(media: &Path, lyrics: &Lyrics) -> Result<bool>`** — plain-text tag-embed via `meedya-metadata` (USLT for ID3v2, `LYRICS` for Vorbis, `©lyr` for MP4).
-- **`embed::embed_synced(media: &Path, lyrics: &Lyrics, lang: [u8; 3]) -> Result<()>`** — synchronised ID3v2 SYLT frame. ID3v2-only by design; errors with `Error::UnsupportedForSync` on other formats. Encoding: UTF-16 with BOM; timestamp format: milliseconds. Recommended pattern: call both `embed()` and `embed_synced()` — the former handles cross-format plain text, the latter adds SYLT where applicable.
-- **`embed::DEFAULT_LANGUAGE`** — `*b"eng"`, the ISO-639-2 default for callers without a known language code.
+- **`embed::embed_synced(media: &Path, lyrics: &Lyrics, lang: [u8; 3]) -> Result<()>`** — synchronised ID3v2 SYLT frame. ID3v2-only by design; errors with `Error::UnsupportedForSync` on other formats. Encoding: UTF-16 with BOM; timestamp format: milliseconds. Recommended pattern: call both `embed()` and `embed_synced()` — the former handles cross-format plain text, the latter adds SYLT where applicable. Takes `meedya_metadata::tag_io`'s two language steps — `recover_languages_after_reading` straight after reading the file, `gather_languages_before_saving` just before saving it — so a file listing several languages keeps them all in one `TLAN` frame — including a file that already held one `TLAN` frame per language (before the stand-in review of revision 5, adding lyrics cut several languages down to the last one; before the stand-in review of revision 6, it still did so for a file whose languages were already split into several frames). When such split frames cannot be read, it fails with `Error::Metadata(MetadataError::WriteError(..))` and saves nothing.
+- **`embed::DEFAULT_LANGUAGE`** — `*b"XXX"`, ID3's own "language not known" marker (policy MWBM-MEDIA-LANG's LANG-003: an unknown language is never guessed). Changed from `*b"eng"` — the old value silently claimed English.
+- **`embed::id3_language(value: &str) -> [u8; 3]`** — turns a BCP 47 tag or an old three-letter code into the ISO 639-2 terminology code the SYLT frame's language field wants, via the shared `meedya-lang` reader; falls back to `DEFAULT_LANGUAGE` when `value` does not resolve to a real language. Use this to build `embed_synced`'s `lang` argument instead of hand-writing three bytes.
 
 #### `lrc` module
 
@@ -519,6 +723,53 @@ pub fn classify_ttml_granularity(..) -> TtmlGranularity;
 `Unknown` is the parse-failure signal (XML parse error or empty input) — treated as "lowest
 known granularity," i.e. it still needs upgrading if a syllable-capable source is reachable.
 Consumers matching on `TtmlGranularity` must handle all four variants.
+
+**Language (policy MWBM-MEDIA-LANG).** `LyricsfileMetadata::language` is always a canonical
+BCP 47 tag or `None`, never free text, when it comes from this crate. Both `Lyricsfile::from_ttml`
+(reading `xml:lang`) and `Lyricsfile::parse` (reading a file's `language`) go through the LANG-002
+reader: a recognised value is stored canonicalised (`EN-gb` → `en-GB`, `eng` → `en`); an
+unrecognised one (`zzz`, `English`, `en_GB`, empty) is stored as `und`, with the text kept,
+exactly as found, in the new field **`LyricsfileMetadata::language_original: Option<String>`**
+(LANG-002: "the original text SHOULD be kept alongside"); an absent (or, in YAML, `null`) value
+leaves both `None`. From `from_ttml`, `language_original` is set ONLY when `language` is `und`
+for an unrecognised value. `parse` differs: when the file already has a `language_original`, it
+is kept exactly as it is — so an unrecognised `language` then becomes `und` and its own text is
+not kept a second time, and a recognised `language` can come with a `language_original` — and
+`parse` never changes or removes a `language_original` the file gives. `to_yaml` applies the
+same reading as `parse` to its own copy before writing (stand-in review of revision 6): a struct
+built by hand with `language: English` is written as `language: 'und'` with
+`language_original: 'English'`, and `eng` as `en`, so a file never holds a name or an old code
+as its language and `parse` reads back exactly what was written; the struct is not changed. `language_original` is a MeedyaSuite addition to LRCGET's
+schema, written to YAML only when present; readers that ignore unknown keys (this module's stated
+forward-compatibility policy) still read it. Adding the field is a breaking change for code that
+builds `LyricsfileMetadata` with a struct literal: add `language_original: None`. (Changed after
+Codex's review r7: the unrecognised text used to be stored as the language itself; changed after
+the stand-in review of revision 5: `parse` used to store a file's `language` text as it was.)
+
+**Every text value is quoted.** `Lyricsfile::to_yaml` writes every text value in quotes — the
+version, title, artist, album, `language`, `language_original`, every line's, word's and
+syllable's text, and the plain lyrics (`title: 'no'`, `language: 'no'`). The YAML library this
+crate uses follows YAML 1.2 and would write `no` bare, but a YAML 1.1 reader (PyYAML; older Ruby
+and JavaScript libraries) reads a bare `no` — a song called "No", or Norwegian — as false, and
+likewise `yes`, `on`, `off`, `y` and `n` (and `~`/`null` as nothing, `12:30` as a number). The
+language values were quoted after the stand-in review of revision 5; the review of revision 6
+found `title: no` and `artist: yes` read as false and true, so every text value is quoted now.
+Single quotes are used when every character may appear in them, double quotes with escapes
+otherwise. One exception: text holding a line break that the YAML library writes as a block
+(`plain: |-` followed by the lines) stays a block — no YAML reader reads a block as anything but
+text, and it keeps multi-line lyrics readable and editable one line per line, as LRCGET writes
+them. Text holding a carriage return, NEXT LINE (U+0085), LINE SEPARATOR (U+2028) or PARAGRAPH
+SEPARATOR (U+2029) is never left as a block, though: a block holds such a character as it is,
+and readers disagree about it (a YAML 1.1 reader turns some into a plain line break; js-yaml, a
+YAML 1.2 reader, read the next line's indent into the text after U+2028, or failed), so it is
+quoted, the character written as an escape (`\u2028`) — found by Codex's review of revisions
+5–7; measured before the fix, the library wrote `"a\nb\u{2028}c"` as a block holding the
+character. Checked with PyYAML 6.0.3 and serde_yaml: 65 awkward values (the review's 55 plus ten
+line-break cases), each in all ten text fields and in the language, read back as the text
+written; and 20 values holding those four characters (alone, and before and after an ordinary
+line break) read back exactly by serde_yaml, PyYAML 6.0.3 and js-yaml 4.1.1. Every file therefore reads `title: 'Hello'` where it used to read `title: Hello`; both
+are the same string to any YAML reader. Serialising the struct with `serde_yaml` directly
+bypasses this — use `to_yaml`.
 
 Modules: `lyricsfile` (model + YAML I/O), `lyricsfile_ttml` (Apple Music TTML import,
 including `lyricOffset` extraction — see #61), `lyricsfile_lrc` (LRC bridge),
@@ -556,9 +807,31 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
   - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>`
-  - `write_registry_tags(path: &Path, registry: &TagRegistry, json_source: &serde_json::Value, scope: TagScope) -> Result<usize>` — returns the number of tags written
-  - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>`
-  - `write_replaygain_tags(path: &Path, result: &ReplayGainResult, album_result: Option<&AlbumGainResult>) -> Result<()>`
+  - `write_registry_tags(path: &Path, registry: &TagRegistry, json_source: &serde_json::Value, scope: TagScope) -> Result<usize>` — returns the number of tags written. **On an M4A file it refuses** with `MetadataError::WriteError`, naming the key, and saves nothing, when a key it would write cannot be stored as a proper MP4 freeform atom (`----:mean:name`): lofty leaves such a key out of the saved file without a word, and the call used to return `Ok(1)` for a file that gained nothing (#103; found by the stand-in review of revision 6 and Codex's review of revisions 5–7). The keys this function builds today are `namespace:name` (`MeedyaMeta:ISRC`), so every registry write to an M4A file that has a value to write is refused until #103's real fix; other formats are unchanged. A key in the proper form is checked like every M4A write (next item): a value that would be left beside an older atom of the same name (a file already holding two ISRC atoms), or put back over by the file's own languages (a registry key aimed at `----:com.apple.iTunes:LANGUAGE`), refuses the call instead of being reported written (the stand-in review of revision 8).
+  - **Every M4A write is checked before it replaces the file (#102).** Every M4A write in `tag_io` (the language atom apart) goes through lofty's format-neutral `Tag`, and that route changes things nobody asked it to change. Revision 8 refused a LIST of such cases; the stand-in review of revision 8 found more the list missed (the `pgap`/`hdvd`/`shwm` flags rewritten as text, freeform names respelled, cover art with an unusual data type dropped), so no list decides. `write_tags`, `write_replaygain_tags`, `write_acoustid_tags` and `write_registry_tags` save an M4A file to a **temporary copy** in the same folder and compare it with the original; the copy replaces the original (in one rename) only when:
+    - **its tags** — every atom the call did not ask to change is byte for byte as it was (same name — a freeform atom's `mean` and `name` exactly — same values in the same order, each with the same data type, locale and bytes), and every atom it did ask to change holds exactly what was asked, the language atom included, with nothing else of that name beside it. Atoms of DIFFERENT names may come out in a different order: lofty's save moves an atom it rewrites to the end of the tag list, and no reader depends on that order. The order of atoms of the same name, and of the values inside one atom, is compared;
+    - **and the rest of the file** (since the stand-in review of revision 9, which found a save damaging what lies outside the tags while the tag check passed): every `mdat` (the audio) is byte for byte the same; every chunk offset in every `stco`/`co64` table equals its old value plus exactly how far the audio it points into moved; everything else in `moov` is byte for byte the same apart from the tag list itself, the size fields on the path `moov` → `udta` → `meta` → `ilst`, and `free`/`skip` padding in `udta` and `meta`; and every other atom at the top of the file is byte for byte the same, in the same order — except `free`/`skip` padding at the top of the file, which the save may add, remove or resize (it holds nothing). The one addition allowed is the `udta`/`meta` lofty makes for a file with no tags yet, checked to hold exactly its standard handler and the tag list.
+
+    Otherwise the call fails with `MetadataError::WriteError`, naming what would have changed and how, and the original is left byte for byte as it was. When an atom would change but reads the same in words, the message says so and says what differs (revision 9's message could read "now the text "Album"; after saving, the text "Album""). Writing a field replaces its whole atom on purpose: `write_tags(Artist, "Carol")` on a file whose `©ART` holds `Alice` and `Bob` is allowed and reads back `Carol`. One change nobody asked for is allowed because it loses nothing, and is checked value by value: a file with one language atom per language (revision 5's form) has them put into one atom, every value kept in order.
+  - **Refused before anything is written** (the stand-in review of revision 9): a **fragmented** M4A file (any `moof`, `mfra` or `sidx` atom, or `mvex` in `moov` — the way streaming tools write M4A), because lofty moves its pieces without correcting where each says its audio starts, and the audio no longer decodes (measured: hundreds of decode errors after a title-only write); and a file whose **metadata box has no tag list** (`meta` holding its handler but no `ilst` — what a tag removal through lofty itself leaves), because lofty would write the tag list over the handler, after which ffprobe and Apple's AVFoundation read no tags at all. A file mutagen cleared, which keeps an empty tag list, is saved normally. Since Codex's catch-up review of revisions 8–10 (revision 11), also refused before anything is written: a file with one of the containers lofty's save follows down (`moov`, `udta`, `moof`, `trak`, `mdia`, `minf`, `stbl`) sitting where no M4A file has one — a `minf` inside a `minf`, say — because lofty follows them with no limit on how deep (measured: 1,000 nested `minf` atoms stopped the program inside lofty's save); and, as a file whose tags "cannot be checked", one whose `meta` box holds fewer than the four bytes of version and flags it must start with (the whole-file comparison used to read past it and stop the program in a build that checks for overflow) or whose tag list ends with 1 to 7 bytes belonging to no atom (the save dropped them, and neither comparison saw it).
+  - **What the caller gives is what must be stored** (revision 10). On an M4A file a value the file would not store exactly as given is refused before anything is written, whatever the file holds: track and disc numbers and their totals must be whole numbers from 1 to 65535 in digits only (`70000` used to be accepted and the track number lost); a year must be four digits, 1000 to 9999 (lofty keeps an existing full date's month and day, so `2021` over `2019-03-01` stores `2021-03-01` — a full date can be written as `ReleaseDate`); the compilation flag must be `1` or `0`; every other field is checked to be stored as the text given. A field an M4A file has no atom for is refused by name instead of being left out without a word: found from lofty 0.22.4's own conversion of every `CommonTag`, these are `Arranger`, `AcoustId` (the `Acoustid Id` item) and `ReplayGainReferenceLoudness` (`REPLAYGAIN_REFERENCE_LOUDNESS`). (`Producer` and `Engineer` ARE stored, as `----:com.apple.iTunes:PRODUCER` and `…:ENGINEER`; an older note here said otherwise.) So **`write_acoustid_tags` and `write_replaygain_tags` are refused on every M4A file** — each always writes one of those fields. Write the gains and peaks, or the MusicBrainz recording ID, with `write_tags`.
+  - **What this refuses in practice.** lofty's route also rewrites 1- and 2-byte whole numbers (`stik`, `rtng`, `tmpo`, `akID`) as 4 bytes, a 6-byte `disk` atom as 8, and the gapless flag as text. iTunes and Apple Music files typically hold all of those, so a write to them is refused, even a title-only one. The 6-byte `disk` is also the form **mutagen** writes, so the same refusal reaches **any file whose disc number was written by mutagen** — GAMDL, Picard and beets all write through it — not just iTunes and Apple Music files. And a **registry write of an ISRC** (`write_registry_tags` with the key `----:com.apple.iTunes:ISRC`) on a file that already holds ONE ISRC atom is refused: lofty keeps the old atom and adds the new one beside it, so the copy would hold two (`write_tags(Isrc, …)` replaces it normally). The real fix — a route that keeps these atoms as they are — is still open in #102.
+  - **How the copy is made, and what saving by copy costs.** The file is opened once, for reading and writing (a file this program may not write to is refused with a plain message). The copy is a NEW file made with `create_new` — a name already taken, by a file or a symbolic link, is never opened or written through — and filled through the handle that call returned. It is **private from the moment it exists**: on Unix it is made readable and writable by its owner only (0600), before anything is copied into it, and gets the original's permission bits only just before the rename (revision 11: it used to be made with the usual permissions, 0644, so the whole of a private recording could be read by other accounts while the save was checked, even when the save was then refused). Nor does an **access control list** let anyone in (revision 12, after Codex's review of revision 11): a folder can pass such a list on to every new file made in it, whatever its permission bits — on macOS a folder whose list passed on "everyone may read" made the copy of a private recording, and then the saved file, readable by every account. Now, before a byte is written into the copy: on Linux whatever list it got from its folder is taken off, through its open handle; on macOS, where lists are only read here (by name, each read checked before and after against the open file — nothing is written by name), a folder that passes any entry on to new files is refused before a copy is made, and so is a copy that got one anyway; on any other Unix system (iOS, iPadOS, the BSDs), which this program has no way to read lists on, every M4A save is refused. Ordinary folders (a home folder, Music, Documents, whose "deny delete" entry is not passed on) and disks that keep no lists at all are not affected. Windows has no such permission bits: there the copy gets whatever access rules its folder gives every new file, which may let others read it where the original's own rules did not, while it exists and — since a file's own rules are not copied — after the save too. lofty saves into that same handle (revision 10: revision 9 filled it with `std::fs::copy`, which opened the name again and would follow a link put there meanwhile). Before the rename the copy gets the original's group (its owner stays whoever saved it; when the group cannot be given and the original lets its group in at all, the save is refused — revision 12: a file kept 0640 in a group of its own used to come back in its folder's group, readable by everyone in that one), then the original's own access control list (Linux; on macOS an original that has one is refused, before the copy is made and again here, since it cannot be carried over there), then the original's permission bits — in that order, so the copy never lets in more than the original — is flushed to the disk (`sync_all`), and both names are checked to still name the files the handles hold (device and inode on Unix; volume serial number and file index on Windows) — refused if either was swapped. A symbolic link to the file is followed first, so the file it points to is the one replaced. A file with the set-user-ID or set-group-ID permission is refused (revision 12: they are permissions for programs, which a media file should never carry, and a copy would either hand them to a new file owned by whoever saved it or drop them without a word). The folder must be writable: saving makes a copy beside the file, and an unwritable folder gets a plain message saying so. Compared with writing into the file, a save by copy **loses**: other names for the same file (a hard link keeps the OLD tags); the owner, when the program saving is not the file's owner (the new file is the saver's — the group is kept, or the save refused, since revision 12); on Windows, the file's own access rules (the saved file has its folder's; on Linux they are carried over, and on macOS a file with any is refused, since revision 12); extended attributes, on Linux and on macOS (Finder tags and comments among them); the creation time; and, **on Windows (NTFS), any named alternate data stream** beside the file's contents (`song.m4a:notes` — where some programs keep notes, or where a download came from): only the file's main stream is copied, so such streams are gone after the save, and nothing detects them first, so the save goes ahead without a word (Codex's catch-up review of revisions 8-10; worked out from the calls used, not tried on Windows). It **cannot** close the instant between the name check and the rename (a rename works on names), and the flush does not cover the folder itself, so a power cut soon after a save can still undo the rename — the file then has its old tags, never half of a file. On every refusal and error the copy is deleted by its name before the error is returned — only while that name still names the copy (a file put at its name meanwhile is someone else's and is left alone) — and it counts as deleted only when nothing names it any more (on Unix its open handle says so: the file's count of names is 0; elsewhere, only when this program deleted it by its own name). Otherwise the error — then always a `WriteError` — says what became of it: deleting it failed (its folder made read-only meanwhile, say), and it is named so it can be deleted by hand; or it was moved, or given another name, while the save was being checked, so it was left wherever it went, which this program does not know (revision 11: a failed deletion used to be ignored without a word; revision 12, after Codex's review of revision 11: a copy moved away used to count as deleted). The check of the name and the deletion are two steps on a name, so a file swapped in at that very instant would be deleted instead. If the program is killed or crashes mid-save, the copy cannot be deleted at all. Wherever it stays beside the file, it is a hidden file named `.meedya-tag-save-<process id>-<number>.tmp` (the original untouched), and can be deleted by hand. Every save copies the whole file, and lofty reads the whole file into memory, so saving a large file is slow. **On macOS, an M4A file on a FAT or exFAT disk** (a USB stick, a memory card) **cannot be saved at all for now**: such a disk gives an empty file a stand-in number and changes it once data is written, so the check before the rename sees the copy as replaced and refuses the save — and, since its name no longer seems to name it, the copy is left beside the file and the error says so (found in revision 12; since revision 10 this happened with no word about the copy; not fixed yet).
+  - `write_acoustid_tags(path, result: &AcoustIdResult) -> Result<()>` — refused on an M4A file (it always writes the `Acoustid Id` item, which an M4A file has no atom for; see above).
+  - `write_replaygain_tags(path: &Path, result: &ReplayGainResult, album_result: Option<&AlbumGainResult>) -> Result<()>` — refused on an M4A file (it always writes the reference loudness, which an M4A file has no atom for; see above).
+  - **Keeping a file's languages whole through your own save** — two steps, taken at two different moments, by a caller that reads and saves a lofty `TaggedFile` itself instead of calling `write_tags` (every save in `tag_io`, and `meedya-lyrics`' `embed_synced`, takes both):
+
+    ```rust
+    let mut tagged_file = lofty::read_from_path(path)?;
+    tag_io::recover_languages_after_reading(&mut tagged_file, path)?; // 1: straight after reading
+    // … your own changes, languages included …
+    tag_io::gather_languages_before_saving(&mut tagged_file);        // 2: just before saving
+    tagged_file.save_to_path(path, WriteOptions::default())?;
+    ```
+
+    The order matters, and is why these are two functions. Until Codex's review of revisions 5–7 there was one helper, `keep_languages_whole_before_saving`, called just before the save; because it read the languages from the disk at that moment, it put the file's old languages back over the caller's own change (a language replaced with `deu` came back as `eng` and `fra`; a language deleted on purpose came back). It was on this unreleased branch only, and no consuming app used it (checked in every consumer clone), so it was **removed**, not kept alongside.
+  - `recover_languages_after_reading(tagged_file: &mut lofty::file::TaggedFile, path: &Path) -> Result<(), MetadataError>` — **new (Codex's review of revisions 5–7). Step 1: call straight after reading `tagged_file` from `path`, before changing anything.** When the file holds its languages in several ID3v2 language frames — one `TLAN` frame per language (as this crate wrote files before revision 6, and as `meedya-tags-extended`'s `TagFile::save` still does, #100), or the older names lofty also reads as `TLAN` (`TLA` in an ID3v2.2 tag, and `TLA` followed by a zero byte in an ID3v2.3 tag) — lofty has read only the last of them. The frames are read straight from the file's bytes and every language, in file order, replaces what lofty read (exact repeats and empty values dropped). Called after a change to the languages, it would undo that change — hence "straight after reading". It reads only the plain case — frame headers (sizes plain in ID3v2.3, synchsafe in 2.4), the text-encoding byte, null-separated values, all read as lofty reads them — and only when the names occur at least twice in the file's ID3v2 tags. A file whose repeated frames it cannot read (an unsynchronised tag, an extended header, a compressed or encrypted frame, an unknown encoding, text that does not decode, a frame running past its tag, a frame name lofty would not accept), or that holds a `TLA`-and-zero frame in an ID3v2.4 tag (mutagen reads that as a language, lofty does not, and lofty's save turns it into an ordinary `TXXX:TLA` text frame), makes it fail with `MetadataError::WriteError`, saying why: do not save then, because the save would lose languages. The work grows in step with the number of values (a crafted frame of 100,000 values used to take some five billion comparisons; since revision 12 such a frame is refused by the memory budget below, and the merge stays in step with whatever is let through). What it reads into memory is bounded (revisions 11 and 12): the tags are found by their headers alone, each tag is looked at a block at a time, and only the language frames' contents are read — within a budget of 1 MiB for the whole file, which is charged each frame's bytes and also a fixed 64 bytes for every language frame (an empty one too) and for every value in one. More than the budget, or more than 256 language frames in one tag or 1,024 in the file, and it fails with `MetadataError::WriteError`. An empty language frame is passed over, as lofty passes over it, and nothing is kept for it. (It used to read every tag, and every WAV/AIFF ID3 chunk whole, into memory: a WAV whose ID3 chunk held a small tag in 400 MiB of padding took the program to 410 MiB; now under 8 MiB. And until revision 12 only the text was charged, so "at most 1 MiB held", which this said, was not true: a million empty `TLAN` frames took the program to 52 MB and were let through, half a million one-letter values in one frame to 26 MB; both are now refused, measured at no more than 2 MB above the program's own use. What is held while reading stays within a few times the budget — decoding a frame's text can briefly double it.) The budget applies only when there is something to merge: a file with one language frame (in one tag) is not read here at all, however large that frame is. It cannot bound lofty's own reading, which comes first (`read_tags` and every write read the file through lofty before calling this): lofty holds each ID3v2 frame whole while reading it, up to its 16 MiB allocation limit, and lofty's save of an MP3, WAV or AIFF file reads the whole file into memory.
+  - `gather_languages_before_saving(tagged_file: &mut lofty::file::TaggedFile)` — **new (stand-in review of revision 5). Step 2: call just before saving.** Joins every language item of the file's ID3v2 (and APE) tag into one null-separated item, so the save writes one `TLAN` frame holding every language. lofty reads such a frame as one item per language and would save one frame each, of which a reader keeps only the last. It works only on what `tagged_file` holds and **never reads the file**, so whatever the caller changed is what is saved. On its own (without step 1) it cannot see the languages of a file that already holds several `TLAN` frames (lofty reads only the last), so a save would delete the others — they are not "already lost" beforehand, as this entry once said; mutagen still reads them all. It does not reach `meedya-tags-extended`'s `TagFile::save`, which uses lofty 0.21 (see the note under `meedya-tags-extended`).
 - **`tag_registry`** — `TagDefinition`, `TagRegistry`, `TagScope`, `TagValueType`, `AtomTarget` for declarative tag mapping loaded from TOML.
 - **`json_path`** — Dot-path extraction (`extract_json_value`, `value_to_string`) with array indexing for API JSON → tag-value pipelines.
 
@@ -627,7 +900,7 @@ Downstream crates matching on `CommonTag` must add a `_ =>` wildcard arm (a comp
 | `MusicBrainzWorkId` | `MusicBrainz Work Id` | `MUSICBRAINZ_WORKID` | `TXXX:MusicBrainz Work Id` |
 | `Iswc` | `ISWC` | `ISWC` | `TXXX:ISWC` (lofty has no dedicated ISWC key) |
 | `Subtitle` | `SUBTITLE` | `SUBTITLE` | `TIT3` |
-| `Language` | `LANGUAGE` | `LANGUAGE` | `TLAN` |
+| `Language` | `LANGUAGE`¹ | `LANGUAGE`¹ | `TLAN`¹ |
 | `Lyricist` | `LYRICIST` | `LYRICIST` | `TEXT` |
 | `Conductor` | `CONDUCTOR` | `CONDUCTOR` | `TPE3` |
 | `Remixer` | `REMIXER` | `REMIXER` | `TPE4` |
@@ -637,6 +910,18 @@ Downstream crates matching on `CommonTag` must add a `_ =>` wildcard arm (a comp
 | `Mixer` | `MIXER` | `MIXER` | `TIPL:mix` |
 
 `Performer` and `Translator` were deliberately **excluded**: `Performer` has no lofty 0.22 ID3v2 write mapping (ID3v2 models it as the multi-valued, instrument-qualified TMCL frame — a flat-string variant would silently no-op on MP3); `Translator` has no standard frame in any container and stays an iHymns-domain concept in its own mirror.
+
+¹ **`Language`'s write is not a plain pass-through** (policy MWBM-MEDIA-LANG, TRACK-070). `write_tags` reads the caller's value with the LANG-002 reader for several values (`meedya_lang::from_legacy_three_letter_all`) first, so a value listing several languages separated by a null character (`"eng\0fra"`) has **every** language written, in order — and so do several `Language` entries in one call (`[(Language, "eng"), (Language, "fra")]`), which are written together, once, in order (each used to replace the one before, until the stand-in review of revision 5). On ID3v2 (which has no full-tag language field — only `TLAN`) each becomes its ISO 639-2 **terminology** three-letter code (`und` for a language with no ISO 639-2 code of its own), all in one `TLAN` frame separated by null characters (ID3v2.4's multi-value form); on Vorbis `LANGUAGE` (a free-text field) each becomes its canonical BCP 47 tag, one field per language; on MP4 the canonical tags go in **one** `----:com.apple.iTunes:LANGUAGE` atom holding one `data` atom per language (the form iTunes, mutagen and mp4ameta write, and the one ffprobe takes its first value from — revision 5 wrote one atom per language, and ffprobe showed the last); on APE, the canonical tags go in one item separated by null characters (APEv2's list form). **A value the reader does not recognise — `zzz`, a name such as `English`, a locale name such as `en_GB`, an empty value — is refused** with `MetadataError::UnrecognisedLanguage { value, problem }`, whose message says what was wrong and gives examples (`en`, `pt-BR`, `und` for not known); one unrecognised value among several refuses them all, and the whole `write_tags` call writes nothing to the file. **But a value identical to what the tag being written already holds is left alone** — that tag's language values joined with null characters, compared as text — not checked, converted or rewritten, exactly as if no `Language` entry had been given; so reading a file whose `LANGUAGE` another tool set to `English`, changing the title and writing every field back works (it used to refuse the whole save). Only a changed value is checked. The tag being written is the file's main tag, which is not always the one `read_tags` reads: for a WAV file holding only a RIFF INFO list, or an MP3 holding only an APE tag, `read_tags` reports that tag's language, and a write goes into a new ID3v2 tag. A value carried back exactly as `read_tags` returned it is then written into the ID3v2 tag when it is recognised, and skipped — neither written nor refused — when it is not; the other tag keeps its language. (Stand-in review of revision 6: the comparison used to be made against the tag `read_tags` read, so such a value counted as unchanged, the new tag got no language, and `read_tags` then reported none.) `und`, `mul`, `zxx`, `mis`, local-use (`qaa`–`qtz`), private-use and grandfathered tags are recognised and written normally. (Changed after Codex's review r7: before, only the first of several languages was written, and an unrecognised value was written unchanged — or as `und` on ID3v2.) **Every write keeps the file's languages whole** — `write_tags`, `write_replaygain_tags`, `write_acoustid_tags` and `write_registry_tags` alike: an unrelated write used to cut several ID3v2 languages down to the last one (lofty splits the `TLAN` frame on reading and saved one frame per language) and to delete every MP4 value but the first (lofty's format-neutral tag keeps only an atom's first `data` atom); MP4 files are now read and saved through lofty's own `Mp4File`/`Ilst` for the language atom, and an MP4 file written by revision 5, with one atom per language, is mended on its next save. An ID3v2 file (MP3, WAV, AIFF) that already holds one `TLAN` frame per language — written by this crate before revision 6, or by `meedya-tags-extended`'s `TagFile::save` (#100) — also keeps every language through every write, merged into one frame, and `read_tags` returns them all (stand-in review of revision 6: lofty reads only the last such frame, and the next save deleted the rest) — and so does a file whose language frames carry the older names lofty also reads as `TLAN` (`TLA` in an ID3v2.2 tag, `TLA` followed by a zero byte in an ID3v2.3 tag; Codex's review of revisions 5–7, which found two such frames still losing a language); when those frames cannot be read (an unsynchronised tag, a compressed frame, an unknown text encoding and the like), or an ID3v2.4 tag holds a `TLA`-and-zero frame (a language to mutagen, which lofty's save would turn into an ordinary `TXXX:TLA` text frame), or the language frames are in more than one ID3v2 tag (an MP3 file's tags one after another, or several ID3 chunks of a WAV or AIFF file — lofty's save rewrites only one of them, so merging left the languages in two places, in an order that changed from one save to the next; the stand-in review of revision 8), the write fails with `MetadataError::WriteError`, saying why, and saves nothing. `read_tags` returns every language the file lists, one entry per language (one entry with null characters between the values for APE); on MP4 every `data` atom is now returned, not just the first. **A caller reading `CommonTag::Language` back MUST pass each entry through `meedya_lang::from_legacy_three_letter_all` (or `from_legacy_three_letter` for the primary language only) before treating it as a language**; the raw value could be a three-letter code, a BCP 47 tag, or text another tool wrote.
+
+#### `MetadataError` is `#[non_exhaustive]` (policy MWBM-MEDIA-LANG, this branch)
+
+**Two breaking changes for a crate that matches every `MetadataError` variant**, taken together
+on purpose: the variant `UnrecognisedLanguage { value: String, problem: String }` was added
+(after Codex's review r7 — see footnote ¹), and the enum is now `#[non_exhaustive]` (after the
+stand-in review of revision 5). A `match` on `MetadataError` in another crate needs a `_ =>` arm.
+Because the enum was already changing, callers take one break now instead of one per future
+variant: from here on, adding a variant does not break them. Matches inside `meedya-metadata`
+are not affected, and nothing else in this workspace matches every variant.
 
 ```rust
 impl CommonTag {
@@ -979,6 +1264,8 @@ impl TagFile {
 
 Lofty preserves unrecognised frames automatically. Open → edit standard fields → save will round-trip Serato/Rekordbox/Traktor blobs untouched.
 
+**Known fault, not yet fixed: several languages on an ID3v2 file do not survive `save`.** Measured on a real MP3 (stand-in review of revision 5): a file whose one `TLAN` frame lists `por`, `deu` and `zho` comes back from `open` → `save` with three `TLAN` frames, and lofty then reads only the last (`zho`). It is the fault `meedya-metadata`'s `gather_languages_before_saving` fixes for that crate's saves, but this crate is built on lofty **0.21**, whose `TaggedFile` is a different type that helper cannot take; moving this crate to lofty 0.22 changes the lofty types its public API hands out (`inner`, `primary_tag`, …), so it is left for a separate change. Until then, a caller that needs several languages kept should not save such a file through `TagFile`. Since the stand-in review of revision 6, a file split this way is mended by `meedya-metadata`'s next save (`tag_io` writes and `embed_synced` read every split frame back and write one), and `read_tags` returns every language; it is `TagFile::save` itself that still splits them (#100).
+
 #### `model::ExtendedTags`
 
 ```rust
@@ -1173,6 +1460,8 @@ pub const SIDECAR_SCHEMA_VERSION; pub const SIDECAR_SUFFIX;
 1. fingerprint::AcoustIdClient::new(...).lookup(&fingerprint, duration_seconds)?
    → AcoustIdResult
 2. metadata::tag_io::write_acoustid_tags(&path, &acoustid_result)?
+   // refused on an M4A file (no atom for the AcoustID item): there, write
+   // CommonTag::MusicBrainzRecordingId with write_tags instead
 ```
 
 ### ReplayGain analysis + tagging
@@ -1185,6 +1474,8 @@ pub const SIDECAR_SCHEMA_VERSION; pub const SIDECAR_SUFFIX;
     then let album_result = analyzer.compute_album_gain(&tracks); // Option<AlbumGainResult>
     and call write_replaygain_tags(&track_path, &track_result, album_result.as_ref())? per
     track (album_result is threaded through the same call, not a separate write)
+   // refused on an M4A file (no atom for the reference loudness): there, write
+   // the gains and peaks with write_tags instead
 ```
 
 ### Lyrics fetch + write
@@ -1264,6 +1555,8 @@ pub const SIDECAR_SCHEMA_VERSION; pub const SIDECAR_SUFFIX;
 | **Experimental** | (none currently) | — |
 
 As of **0.2.0** (#65), `CommonTag` is `#[non_exhaustive]` — downstream exhaustive matches over it stop compiling (the one deliberate breaking change this bump carries) and every variant added from here on is non-breaking. `identifier_types` is a new additive module; its types (`IdentifierScope`/`IdentifierStatus`/`IdentifierValidation`) are also `#[non_exhaustive]` from day one.
+
+On `feature/bcp47-language-policy` (policy MWBM-MEDIA-LANG), `meedya_metadata::MetadataError` gained the variant `UnrecognisedLanguage` and became `#[non_exhaustive]` — both breaking for a crate that matches every variant, taken together so that later variants are not (see "`MetadataError` is `#[non_exhaustive]`" under `meedya-metadata`). More changes on that branch alter what existing calls produce without changing any signature: `Lyricsfile::to_yaml` writes every text value in quotes (the language values since the stand-in review of revision 5, every other text value since revision 6 — a file that said `title: Hello` now says `title: 'Hello'`; multi-line text stays a YAML block) and writes the language as `parse` reads it (revision 6: `English` goes out as `und` with the text in `language_original`); `Lyricsfile::parse` reads a file's language through the policy's reader (see the Lyricsfile section); and a `tag_io` write to an ID3v2 file holding several `TLAN` frames that cannot be read now fails with `MetadataError::WriteError` instead of saving (revision 6), as does one to an ID3v2.4 file holding an old `TLA` language frame (Codex's review of revisions 5–7). Also from that review: a `tag_io` write to an M4A file that would lose a value (several cover images, several values in one text atom, a colon inside a freeform atom's name) fails with `MetadataError::WriteError` instead of saving (#102), and `write_registry_tags` on an M4A file fails with `MetadataError::WriteError` instead of returning a count of tags it did not store (#103) — with today's `namespace:name` keys, whenever it has a value to write. From the stand-in review of revision 8: every `tag_io` write to an M4A file is made on a temporary copy and compared atom by atom with the original, and fails with `MetadataError::WriteError` whenever anything not asked for would change or something asked for would not be stored — which, in practice, includes most files tagged by iTunes or Apple Music (see `tag_io` above); a successful M4A save now replaces the file with a new one (a hard link keeps the old tags, and the folder must be writable); and a `tag_io` write to an MP3, WAV or AIFF file whose language frames are in more than one ID3v2 tag or ID3 chunk fails the same way instead of merging them. From the stand-in review of revision 9 (revision 10): an M4A save is checked across the whole file, not just its tags, and fails with `MetadataError::WriteError` when the audio, a chunk offset or any atom outside the tags would change; a fragmented M4A file, or one whose metadata box has no tag list, fails before anything is written; on an M4A file a track or disc number or total outside 1–65535 (or not in digits), a year that is not four digits, or a compilation flag other than `1`/`0` fails instead of being dropped or changed, and so does a field the file has no atom for (`Arranger`, `AcoustId`, `ReplayGainReferenceLoudness`) — which makes `write_acoustid_tags` and `write_replaygain_tags` fail on every M4A file; a read-only M4A file fails with `WriteError` rather than `LoftyError`; an M4A save no longer keeps extended attributes on macOS either (the copy is written through its own handle); and a write to an MP3, WAV or AIFF file with two or more ID3v2 tags or ID3 chunks fails whenever ANY of them holds a language frame, not only when two do. From Codex's catch-up review of revisions 8–10 (revision 11): an M4A file whose `meta` box holds fewer than four bytes, whose tag list ends with 1 to 7 bytes belonging to no atom, or which has containers nested where no M4A file has them (a `minf` inside a `minf`, say) fails with `MetadataError::WriteError` before anything is written — the first used to stop the program in a build that checks for overflow, the second to lose those bytes, the third to crash it in lofty's save; when a failed M4A save cannot delete its temporary copy, the error is a `WriteError` naming the copy, even where the failure itself was an I/O error (which otherwise still comes back as `IoError`); and a write to an MP3, WAV or AIFF file whose two or more language frames need more than a 1 MiB reading budget fails with `WriteError` (since Codex's review of revision 11 that budget counts a fixed 64 bytes for every language frame and every value as well as the text, and more than 256 language frames in one tag or 1,024 in a file fail too; a file with only one language frame is not read by this check at all, however large the frame — lofty reads it, within its own 16 MiB limit). From Codex's review of revision 11 (revision 12): an M4A save fails with `WriteError` on macOS when the file's folder passes access control list entries on to new files, or the file has a list of its own (lists are only read there); on any Unix system other than macOS, Linux and Android every M4A save fails with `WriteError` (this program has no way to read lists there); a file with the set-user-ID or set-group-ID permission fails, and so does one whose group the copy cannot be given when it lets its group in; on Linux a file's own list is now kept, and on every Unix system its group; the error for a failed M4A save also says when its temporary copy was moved away and not deleted; and an M4A file on a FAT or exFAT disk on macOS fails (as it has since revision 10), the error now saying why and where the copy was left. `tag_io::recover_languages_after_reading` is new (additive); `tag_io::keep_languages_whole_before_saving`, added by revision 6 on this unreleased branch, was removed again after Codex's review of revisions 5–7 (it undid a caller's own language change; see `tag_io` above) — no consuming app used it.
 
 All crates share workspace `version = "0.2.0"` (bumped from `0.1.0` by #65). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
 

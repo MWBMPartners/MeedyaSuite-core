@@ -318,6 +318,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exacl"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22be12de19decddab85d09f251ec8363f060ccb22ec9c81bc157c0c8433946d8"
+dependencies = [
+ "bitflags 2.11.1",
+ "log",
+ "scopeguard",
+ "uuid",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,6 +1138,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "meedya-lang"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "meedya-library-import"
 version = "0.2.0"
 dependencies = [
@@ -1141,6 +1161,7 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "lofty 0.22.4",
+ "meedya-lang",
  "meedya-metadata",
  "quick-xml 0.36.2",
  "reqwest",
@@ -1155,18 +1176,22 @@ dependencies = [
 name = "meedya-metadata"
 version = "0.2.0"
 dependencies = [
+ "exacl",
  "lofty 0.22.4",
  "log",
  "meedya-codecs",
  "meedya-fingerprint",
+ "meedya-lang",
  "mp4ameta",
  "regex",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "strum",
  "tempfile",
  "thiserror 2.0.18",
  "toml",
+ "winapi-util",
 ]
 
 [[package]]
@@ -2807,6 +2832,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
+name = "uuid"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee48d38b119b0cd71fe4141b30f5ba9c7c5d9f4e7a3a8b4a674e4b6ef789976f"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3009,6 +3044,15 @@ name = "winapi-i686-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"
