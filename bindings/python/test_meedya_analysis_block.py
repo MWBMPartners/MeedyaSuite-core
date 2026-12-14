@@ -76,9 +76,10 @@ class VectorTests(unittest.TestCase):
                 m.decode_block(base64.b64encode(bytes(bad)).decode())
 
     def test_very_deep_nesting_is_bad_payload_not_a_crash(self):
-        # 100 000 opening brackets sealed as a valid block: json.loads raises
-        # RecursionError, which must come out as bad-payload.
-        raw = b"[" * 100000
+        # A million nested brackets (2 MB, under the 4 MiB cap) sealed as a
+        # valid block: json.loads raises RecursionError (Python 3.9 already at
+        # 100 000 deep), which must come out as bad-payload.
+        raw = b"[" * 1000000 + b"]" * 1000000
         block = base64.b64encode(m.seal_raw(m.deflate_raw(raw), bytes(16))).decode()
         with self.assertRaises(m.BlockError) as cm:
             m.decode_block(block)
