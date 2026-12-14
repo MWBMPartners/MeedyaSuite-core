@@ -104,7 +104,7 @@ The first failure decides the reason word. Nothing is unpacked until the tag has
 | 6 | key id this reader does not have | `unknown-key` |
 | 7 | length field does not match the block | `not-a-block` |
 | 8 | tag does not match | `bad-tag` |
-| 9 | not a complete deflate stream | `bad-compression` |
+| 9 | not a complete deflate stream, or bytes after its end | `bad-compression` |
 | 10 | unpacks past 4 MiB | `too-large` |
 | 11 | not valid UTF-8 JSON, breaks section 4, or not canonical | `bad-payload` |
 

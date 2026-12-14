@@ -107,7 +107,7 @@ pub enum BlockError {
     /// The block is over 256 KiB, or unpacks to over 4 MiB.
     #[error("too-large")]
     TooLarge,
-    /// The compressed data is not a valid deflate stream.
+    /// The compressed data is not a complete deflate stream, or has bytes after its end.
     #[error("bad-compression")]
     BadCompression,
     /// The unpacked data is not an allowed payload.
@@ -339,7 +339,7 @@ fn seal(version: u8, id: u8, nonce: &[u8; 16], mut packed: Vec<u8>) -> Result<Ve
 
 /// Unpacks a raw deflate stream, giving up once the output would pass
 /// [`MAX_UNPACKED_BYTES`]. The stream must also finish properly: a stream cut
-/// short is `bad-compression`, not a short answer.
+/// short, or followed by extra bytes, is `bad-compression`.
 fn inflate_capped(packed: &[u8]) -> Result<Vec<u8>, BlockError> {
     let mut d = Decompress::new(false);
     let mut out: Vec<u8> = Vec::new();
@@ -360,6 +360,11 @@ fn inflate_capped(packed: &[u8]) -> Result<Vec<u8>, BlockError> {
             return Err(BlockError::TooLarge);
         }
         if status == Status::StreamEnd {
+            // Bytes after the end of the stream make a second reading of the
+            // same block possible, so they are refused (D-414).
+            if (d.total_in() as usize) != packed.len() {
+                return Err(BlockError::BadCompression);
+            }
             return Ok(out);
         }
         if d.total_in() == in_before && produced == 0 {

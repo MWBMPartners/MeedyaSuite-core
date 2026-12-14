@@ -1137,6 +1137,11 @@
    "name": "truncated-deflate"
   },
   {
+   "block": "TVNBQgH/AAECAwQFBgcICQoLDA0ODwAAAHjlvjiruf3P2vSlVy6vS+3umj3GNm0mfe3FPjP/VkKtYGLwuFgEpTl42ADd2v9ykgxi1bk9t8OMjfwR2jnrNh/R1PVau4TNIcgENeHq53mbUrteQC+sBqtPd/R1Aq1jMqPRcRVMKc7CtylnNxn8dGrgFsQEx3nTjd2N7qA+x0o8lvjiOf9ey774MOxfFevKxNZy9xLCthHZ6w==",
+   "expect": "bad-compression",
+   "name": "bytes-after-compressed-data"
+  },
+  {
    "block": "TVNBQgH/AAECAwQFBgcICQoLDA0ODwAAAAsDZrPxif8LrabFmZc5rpr5bkhIf+iP4Jqa1e+TjdRZoDclciJY+1peJM6F",
    "expect": "bad-payload",
    "name": "float"

@@ -79,6 +79,8 @@ refuse("bad-compression", "bad-compression",
        b64(m.seal_raw(b"\xff\xff\xff\xff not deflate", NONCE)))
 refuse("truncated-deflate", "bad-compression",
        b64(m.seal_raw(m.deflate_raw(m.canonical_payload(SUMMARY))[:-6], NONCE)))
+refuse("bytes-after-compressed-data", "bad-compression",
+       b64(m.seal_raw(m.deflate_raw(m.canonical_payload(SUMMARY)) + b"\x00\x01", NONCE)))
 refuse("float", "bad-payload", raw_payload_block(b'{"a":1.5}'))
 refuse("exponent", "bad-payload", raw_payload_block(b'{"a":1e3}'))
 refuse("free-text", "bad-payload", raw_payload_block(b'{"a":"hello world"}'))

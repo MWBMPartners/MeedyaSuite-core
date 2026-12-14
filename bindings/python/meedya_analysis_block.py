@@ -179,6 +179,8 @@ def decode_block(text, key=TEST_KEY, key_id=TEST_KEY_ID):
         raise BlockError("bad-compression")
     if len(raw) > MAX_UNPACKED_BYTES:
         raise BlockError("too-large")
+    if d.unused_data:
+        raise BlockError("bad-compression")  # bytes after the end of the stream
     try:
         value = json.loads(raw.decode("ascii"), object_pairs_hook=_no_dupes,
                            parse_float=_no_float, parse_constant=_no_float)
