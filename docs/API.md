@@ -14,6 +14,7 @@
 
 - [Workspace overview](#workspace-overview)
 - [Crate APIs](#crate-apis)
+  - [`meedya-analysis-block`](#meedya-analysis-block)
   - [`meedya-codecs`](#meedya-codecs)
   - [`meedya-core`](#meedya-core)
   - [`meedya-db`](#meedya-db)
@@ -38,6 +39,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 
 | Crate | Public modules | Tests | Stability |
 |---|---|---|---|
+| `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 14 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
@@ -50,17 +52,49 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 59 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 180 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 945 tests** with default features, **1092** with `--all-features` (the CI configuration). All passing, 0 failing.
+**Total: 959 tests** with default features, **1106** with `--all-features` (the CI configuration). All passing, 0 failing.
 
 > These are **measured** figures — `cargo test --workspace [--all-features] --locked` run against `feature/bcp47-language-policy` on 2026-10-05, after the fixes for Codex's review of revision 11 (revision 12; `meedya-metadata` +14 tests, 269 measured on its own with and without `--all-features`, no other crate changed: a million empty ID3 language frames and half a million tiny values refused within the budget, their peak memory measured; empty frames passed over as lofty passes over them, through `write_tags` on a real MP3; the frame caps; a copy moved away mid-save reported, through `write_tags`; access control lists and groups on the copy, through `write_tags` on real files, on macOS and - in a Linux container - on Linux; the set-user-ID refusal; the privacy tests run under an explicit 022 mask; the walk test counting real name comparisons and bytes read). Before that, 931 / 1078 on 2026-10-05, after the fixes for Codex's catch-up review of revisions 8–10 (revision 11; `meedya-metadata` +18 tests, 255 measured on its own with and without `--all-features`, no other crate changed: the temporary copy private while it exists, seen through a test seam; a short `meta`, bytes left over in a tag list and containers nested without limit refused, on built files and through `write_tags` on a real file; the whole-file walk counted linear over 100,000 atoms; a copy that cannot be deleted named in the error; permission tests that cannot pass by skipping and a `co64` case; ID3 language frames read within a 1 MiB budget on made-up files of hundreds of megabytes). Before that, 913 / 1060 on 2026-10-04, after the fixes for the stand-in review of revision 9 (revision 10; `meedya-metadata` +36 tests: the whole saved M4A file checked — the audio, every chunk offset, every atom outside the tags — on built files and on real files with audio and chapters made by ffmpeg (a fragmented file and a lofty-cleared file refused untouched; a plain and two chapter files saved with identical audio, offsets moved correctly, chapters kept); the copy made through its own handle and checked before the rename; values measured against what the caller gave and fields with no M4A atom refused by name; a language frame in a file with two ID3 tags or chunks refused, on real MP3 and WAV files; step counts showing the comparisons linear; messages that never show before and after as the same; the review's surviving planted faults each caught; no other crate changed). Before that, on 2026-09-28, 877 / 1024, after the fixes for the stand-in review of revision 8 (revision 9; `meedya-metadata` +24 tests: every M4A save checked atom by atom on a temporary copy — the checker's own tests, and real files made by ffmpeg and tagged by mutagen that must be refused and left untouched (flags, respelled freeform names, cover art with an odd type, a type or locale changed alone, two track numbers, an iTunes-style file, a registry value duplicated or overridden, a value lofty would drop) or written with every other atom unchanged (one value per atom, a two-artist atom replaced on purpose, a link followed); language frames in two ID3v2 tags or ID3 chunks refused; the order inside `edit_and_save` pinned; a frame name ending in a zero byte; `meedya-lyrics` unchanged in number, one test now lists its four line breaks itself) — not carried forward from a previous edit. Every per-crate figure was also measured on its own (`cargo test -p <crate> [--all-features] --locked`), and the per-crate figures add up to the totals. For reference, the previous measurements were 877 / 1024 (after the fixes for the stand-in review of revision 8), 853 / 1000 (after the fixes for Codex's review of revisions 5–7), 837 / 984 (after the fixes for the stand-in review of revision 6), 812 / 959 (after the fixes for the stand-in review of revision 5), 796 / 943 (after the fixes for Codex's review r7), 780 / 927 (after policy revision 4), 736 / 883 (after bringing `meedya-lyrics` and `meedya-metadata` into line with the policy), 716 / 863 (after `meedya-lang` was added), and 644 / 791 (before `meedya-lang`).
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured): `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 269 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1092). The table above gives default-features figures, which sum to 945.
+Per-crate, `--all-features` (measured): `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 269 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1106). The table above gives default-features figures, which sum to 959.
 
 ---
 
 ## Crate APIs
+
+### `meedya-analysis-block`
+
+The one shared implementation of the block kept in `.meedyameta` entries under
+`extensions["com.meedyasuite.analysis"]` (MeedyaMuxer D-348, D-388, D-389). Compressed, scrambled
+with a key built into MeedyaSuite products, sealed with a keyed check. **Not encryption**: anyone
+with the key can read or forge a block; it holds only whole numbers about pictures and sound, and a
+block that passes its check is still untrusted. Format: [`docs/specs/analysis-block.md`](specs/analysis-block.md).
+
+```rust
+pub type Summary = serde_json::Value;                 // an object that passes check_payload
+pub fn encode_block(summary: &Summary, nonce: Option<[u8; 16]>) -> Result<String, BlockError>;
+pub fn decode_block(text: &str) -> Result<Summary, BlockError>;
+pub fn canonical_payload(v: &serde_json::Value) -> Result<Vec<u8>, BlockError>;
+pub fn check_payload(v: &serde_json::Value) -> Result<(), BlockError>;
+pub fn uses_test_key() -> bool;                        // true: built with the PUBLIC test key
+pub fn key_id() -> u8;
+pub enum BlockError { NotABlock, NewerVersion, UnknownKey, BadTag, TooLarge, BadCompression, BadPayload, NoRandom }
+impl BlockError { pub fn reason(&self) -> &'static str }   // "not-a-block" ... "bad-payload" ("no-random": writing only)
+pub const MAX_BLOCK_BYTES: usize = 262_144;           pub const MAX_UNPACKED_BYTES: usize = 4_194_304;
+```
+
+`nonce` is for tests and vectors; pass `None` in products. The key is added at build time from the
+file named by `MEEDYA_ANALYSIS_KEY_FILE` (never in the repository); without it the crate uses the
+public test key (feature `test-key`, on by default).
+
+Helper program for non-Rust apps: `meedya-analysis-block encode` (JSON on stdin, base64 block on
+stdout) and `meedya-analysis-block decode` (block on stdin, canonical JSON on stdout). Exit 0 on
+success; on refusal exit 3 with only the reason word on stderr; `usage` exit 2; `no-random` exit 4.
+Size-optimised build: `cargo build --profile release-helper -p meedya-analysis-block`.
+
+---
 
 ### `meedya-codecs`
 

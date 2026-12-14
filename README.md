@@ -12,6 +12,7 @@ Written in Rust. Distributable to all Meedya apps via:
 
 | Crate | Purpose | Status | Tests |
 |---|---|---|---|
+| [`meedya-analysis-block`](crates/meedya-analysis-block) | The compressed, keyed-check-sealed chapter-analysis block kept in `.meedyameta` entries, plus a small helper program for non-Rust apps (format: `docs/specs/analysis-block.md`). Not encryption. | Implemented | 14 |
 | [`meedya-codecs`](crates/meedya-codecs) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, media classification, FFprobe + MediaInfo integration | Implemented | 47 |
 | [`meedya-metadata`](crates/meedya-metadata) | Two coexisting tag-I/O surfaces: lofty-backed multi-format (`CommonTag`, `tag_io`, `tag_registry`) and `mp4ameta`-backed sandbox-safe registry for the Apple Music tagging flow. Includes `playback_bounds` (soft start/stop atoms), codec ID tags, the cross-repo `identifier_types` registry (scope→slug→validation vocabulary, #65), and a filename `template` engine. | Implemented | 255 |
 | [`meedya-tags-extended`](crates/meedya-tags-extended) | Multi-format tag I/O foundation with DJ metadata support. `ExtendedTags` model, `MusicalKey` (Camelot/Open Key/traditional), `CuePoint`/`LoopPoint`/`BeatGrid`, standard BPM+key+comment read/write, **Mixed In Key reader** (`mik` module). Other proprietary readers (Serato/Rekordbox/Traktor/VDJ) pending fixture-based sessions. | Implemented | 180 |
@@ -24,7 +25,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 945 tests passing** (1092 with `--all-features`, the CI configuration), workspace builds clean.
+**Total: 959 tests passing** (1106 with `--all-features`, the CI configuration), workspace builds clean.
 
 ## Quick Start
 
@@ -32,7 +33,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (945 tests; 1092 with --all-features)
+# Run the full test suite (959 tests; 1106 with --all-features)
 cargo test --workspace
 
 # Build a single crate
@@ -63,7 +64,7 @@ meedya-db            = { git = "https://github.com/MWBMPartners/MeedyaSuite-core
 meedya-core = { git = "https://github.com/MWBMPartners/MeedyaSuite-core", features = ["full"] }
 ```
 
-**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 11 crates; driven by `Option::is_none_or`).
+**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 12 crates; driven by `Option::is_none_or`).
 
 ## What's Shared
 
@@ -175,6 +176,7 @@ The `mp4ameta`-backed surface in `meedya-metadata` is sandbox-safe (no subproces
 ```text
 Cargo.toml                          # Workspace root with shared dependencies
 crates/
+  meedya-analysis-block/            # .meedyameta analysis block (+ helper program)
   meedya-codecs/                    # Codec/container/HDR/spatial enums + detection
   meedya-core/                      # Facade with feature flags
   meedya-db/                        # MeedyaDB API client + media models
