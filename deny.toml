@@ -38,6 +38,10 @@ allow = [
     "Zlib",
     "CC0-1.0",
     "Unlicense",
+    # webpki-roots (the web root certificates behind reqwest's TLS) is under
+    # CDLA-Permissive-2.0, a permissive data licence: no copyleft, no
+    # restriction on use in an App-Store app.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
 
@@ -59,7 +63,7 @@ allow = ["LicenseRef-ring"]
 # just block the build on a known, separately-tracked issue.
 multiple-versions = "warn"
 wildcards = "deny"
-highlight = "all-duplicates"
+highlight = "all"
 
 [sources]
 unknown-registry = "deny"

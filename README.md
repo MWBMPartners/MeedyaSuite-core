@@ -25,7 +25,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1334 tests with default features, 1524 with `--all-features`, passing on macOS (with all features 1 more fails only because of FFmpeg 9.1, see docs/API.md, and 1 is ignored)**, workspace builds clean. Linux and Windows: not measured here; some tests exist only on some systems.
+**Total: 1342 tests passing** (1532 with `--all-features`, the CI configuration) on macOS (1 ignored), workspace builds clean. Linux and Windows: not measured here; some tests exist only on some systems.
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1334 tests; 1524 with --all-features)
+# Run the full test suite (1342 tests; 1532 with --all-features)
 cargo test --workspace
 
 # Build a single crate

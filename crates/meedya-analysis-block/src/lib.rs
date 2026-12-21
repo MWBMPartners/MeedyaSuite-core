@@ -407,8 +407,8 @@ pub fn decode_block(text: &str) -> Result<Summary, BlockError> {
     if id != key::KEY_ID {
         return Err(BlockError::UnknownKey);
     }
-    let mut nonce = [0u8; 16];
-    nonce.copy_from_slice(&bytes[6..22]);
+    // The nonce is read out of the block itself (it is never a fixed value).
+    let nonce: [u8; 16] = bytes[6..22].try_into().map_err(|_| BlockError::NotABlock)?;
     let len = u32::from_be_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]) as usize;
     // checked_add: on a 32-bit system a length field near u32::MAX would wrap.
     let expected = HEADER_BYTES
