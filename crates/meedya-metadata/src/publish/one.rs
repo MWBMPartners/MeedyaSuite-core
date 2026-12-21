@@ -116,6 +116,13 @@ pub fn publish_one(
             why: "the path names no file".into(),
         })?;
     let folder = folder_of(final_name);
+    // A record store means records may be waiting: recovery comes first
+    // (rule A13). Only an assertion, so that callers keep working.
+    #[cfg(not(test))]
+    debug_assert!(
+        settings.journal.is_none() || super::has_recovered(),
+        "call publish::recover_all once at start-up, before publishing"
+    );
     if settings.is_cancelled() {
         return Err(PublishError::Cancelled {
             path: final_name.into(),
@@ -208,7 +215,7 @@ pub fn publish_one(
 }
 
 /// The steps from a flushed file to a published one.
-fn give_name(
+pub(super) fn give_name(
     finished: &Path,
     identity: FileIdentity,
     final_name: &Path,

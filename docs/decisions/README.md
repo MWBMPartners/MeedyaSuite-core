@@ -54,3 +54,5 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-039 | 2026-12-21 | [A numbered set that later passes replaces the originals, with its side files](039-promote-numbered.md) | Current |
 | D-040 | 2026-12-21 | [Twelve MP4 labels are listed in the master tag list, with industry spellings](040-itunes-labels-listed.md) | Current |
 | D-041 | 2026-12-21 | [Twelve plain MP4 field names are listed in the master tag list (applied from principles; owner may overrule)](041-plain-itunes-field-names-listed.md) | Current |
+| D-042 | 2026-12-21 | [Clean-up of new-file leftovers: own names only, nothing holding the only copy](042-cleanup-of-new-file-leftovers.md) | Current |
+| D-043 | 2026-12-21 | [One start-up recovery, `recover_all`, in a fixed order](043-one-startup-recovery.md) | Current |

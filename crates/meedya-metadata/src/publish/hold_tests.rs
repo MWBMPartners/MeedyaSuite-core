@@ -42,7 +42,7 @@ impl LinkJournal for LinkStore {
 }
 
 /// A record store for saves of files with several names that survives a kill.
-struct FileLinkStore(PathBuf);
+pub(super) struct FileLinkStore(pub(super) PathBuf);
 
 impl LinkJournal for FileLinkStore {
     fn save(&self, record: &LinkRecord) -> std::io::Result<()> {
@@ -69,8 +69,8 @@ impl LinkJournal for FileLinkStore {
     }
 }
 
-const OLD: &[u8] = b"the old song";
-const NEW: &[u8] = b"the new song";
+pub(super) const OLD: &[u8] = b"the old song";
+pub(super) const NEW: &[u8] = b"the new song";
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -551,11 +551,11 @@ const STEP: &str = "MEEDYA_PUBLISH_KILL_STEP";
 const MODE: &str = "MEEDYA_PUBLISH_KILL_MODE";
 
 /// The two killed-process tests share one environment variable.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const MULTI: &str = "MEEDYA_PUBLISH_KILL_MULTI";
+pub(super) const MULTI: &str = "MEEDYA_PUBLISH_KILL_MULTI";
 
-fn kill_set_up(root: &Path) {
+pub(super) fn kill_set_up(root: &Path) {
     for d in ["lib", "hold", "staging", "store", "links"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
@@ -617,7 +617,7 @@ fn killed_replace() {
     );
 }
 
-fn somewhere(root: &Path, content: &[u8]) -> bool {
+pub(super) fn somewhere(root: &Path, content: &[u8]) -> bool {
     fn walk(dir: &Path, content: &[u8]) -> bool {
         std::fs::read_dir(dir).unwrap().any(|e| {
             let p = e.unwrap().path();
