@@ -1179,4 +1179,76 @@ mod tests {
             }
         }
     }
+
+    // ---- Entity and character references (quick-xml 0.42 delivers them as
+    // separate events, so each place text is read has to put them back).
+    // Expectations come from the XML 1.0 standard: the five predefined
+    // entities and numeric references (decimal and hex) stand for one
+    // character each.
+
+    #[test]
+    fn entities_inside_word_timed_spans_are_resolved() {
+        let ttml = r#"<tt><body><div>
+            <p begin="00:00:01.000" end="00:00:04.000">
+                <span begin="00:00:01.000" end="00:00:01.500">Rock</span>
+                <span begin="00:00:01.500" end="00:00:02.000">&amp;</span>
+                <span begin="00:00:02.000" end="00:00:02.500">&lt;3</span>
+                <span begin="00:00:02.500" end="00:00:03.000">&quot;hi&quot;</span>
+                <span begin="00:00:03.000" end="00:00:04.000">it&apos;s</span>
+            </p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        let words: Vec<&str> = lf.lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["Rock", "&", "<3", "\"hi\"", "it's"]);
+        assert_eq!(lf.lines[0].text, "Rock & <3 \"hi\" it's");
+    }
+
+    #[test]
+    fn numeric_references_are_resolved_in_spans_and_lines() {
+        let ttml = r#"<tt><body><div>
+            <p begin="00:00:01.000" end="00:00:03.000">
+                <span begin="00:00:01.000" end="00:00:02.000">a&#38;b</span>
+                <span begin="00:00:02.000" end="00:00:03.000">c&#x26;d</span>
+            </p>
+            <p begin="00:00:04.000" end="00:00:05.000">x&#38;y &#x3c;z&#62;</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.lines[0].words[0].text, "a&b");
+        assert_eq!(lf.lines[0].words[1].text, "c&d");
+        assert_eq!(lf.lines[1].text, "x&y <z>");
+    }
+
+    #[test]
+    fn entities_in_attributes_are_resolved() {
+        // `&#x2d;` is a hyphen: the language reads back as `en-GB`.
+        let ttml = r#"<tt xml:lang="en&#x2d;GB"><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.metadata.language, Some("en-GB".into()));
+        assert_eq!(lf.metadata.language_original, None);
+    }
+
+    #[test]
+    fn escaped_apple_style_ttml_gives_the_same_text_as_the_plain_characters() {
+        // Golden check: the same song written with numeric references and
+        // written with the predefined names or plain characters (a bare `&`
+        // is not allowed in XML, so `&amp;` stays) must give identical results.
+        let escaped = r#"<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word"><body><div>
+            <p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.500">Guns</span> <span begin="00:00:01.500" end="00:00:01.800">&amp;</span> <span begin="00:00:01.800" end="00:00:02.400">Roses&apos;</span> <span begin="00:00:02.400" end="00:00:03.000">&#60;live&#x3E;</span></p>
+        </div></body></tt>"#;
+        let plain = escaped
+            .replace("&apos;", "'")
+            .replace("&#60;", "&lt;")
+            .replace("&#x3E;", "&gt;");
+        let a = Lyricsfile::from_ttml(escaped, "t", "a").unwrap();
+        let b = Lyricsfile::from_ttml(&plain, "t", "a").unwrap();
+        let texts = |lf: &Lyricsfile| -> Vec<String> {
+            lf.lines[0].words.iter().map(|w| w.text.clone()).collect()
+        };
+        assert_eq!(texts(&a), ["Guns", "&", "Roses'", "<live>"]);
+        assert_eq!(texts(&a), texts(&b));
+        assert_eq!(a.lines[0].text, "Guns & Roses' <live>");
+        assert_eq!(a.lines[0].text, b.lines[0].text);
+    }
 }

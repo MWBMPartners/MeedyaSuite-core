@@ -529,17 +529,38 @@ fn swap_in(new_file: &Path, target: &Target, save: &SaveSettings<'_>) -> Result<
     Ok(())
 }
 
-/// Copy `from` to the new name `to`, which must not exist, and flush it.
+/// Copy `from` to the new name `to`, which must not exist, and flush it. If
+/// the copy fails after `to` was created, `to` is removed again, so a
+/// truncated copy never stays under a name someone may take for the file.
 pub(super) fn copy_file_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    copy_exclusive(from, to, &|| Ok(()))
+}
+
+/// [`copy_file_exclusive`] with a step run once the data is written (where a
+/// test can make the copy fail).
+pub(super) fn copy_exclusive(
+    from: &Path,
+    to: &Path,
+    after_written: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    // Not created by us if this fails: nothing to remove.
     let mut out = options.open(to)?;
-    let mut input = File::open(from)?;
-    io::copy(&mut input, &mut out)?;
-    out.flush()?;
-    let permissions = input.metadata()?.permissions();
-    out.set_permissions(permissions)?;
-    out.sync_all()
+    let copied = (|| {
+        let mut input = File::open(from)?;
+        io::copy(&mut input, &mut out)?;
+        after_written()?;
+        out.flush()?;
+        let permissions = input.metadata()?.permissions();
+        out.set_permissions(permissions)?;
+        out.sync_all()
+    })();
+    if copied.is_err() {
+        drop(out);
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// K6: copy the original into the hold folder under a temporary name, compare,

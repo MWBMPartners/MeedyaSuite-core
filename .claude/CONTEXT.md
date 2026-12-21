@@ -5,9 +5,9 @@
 > `feature/work-in-progress` (with the language rules) brought together, plus the new
 > `publish` area (#125). It is not `main` itself.
 > Last updated: 2026-12-21. Test counts measured that day on macOS with
-> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1347 passing with default
-> features, 1537 with `--all-features` (one more fails there on this Mac's FFmpeg 9.1, one is
-> ignored). Linux and Windows: not measured. Per crate (`--all-features`): see the line under
+> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1366 passing with default
+> features, 1556 with `--all-features` on this Mac (the Linux CI machine runs 8 fewer: 1358 and 1548; one test is
+> ignored). Windows: not measured. Per crate (`--all-features`): see the line under
 > the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
 > [HISTORY.md](HISTORY.md) for the narrative.
 
@@ -40,11 +40,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1347 tests with default features, 1537 with `--all-features`** (the CI configuration), passing on macOS, on `work/safe-new-file-writing`. With `--all-features` one more fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1) and one is ignored. Linux and Windows: not measured.
+**Total: 1366 tests with default features, 1556 with `--all-features`** (the CI configuration), passing on macOS, on `work/safe-new-file-writing`; the Linux CI machine runs 8 fewer (1358 and 1548). One test is ignored. Windows: not measured.
 
-> **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count the tests that passed. Only ever write a number you just measured.
+> **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 673 · `meedya-providers` 201 · `meedya-tags-extended` 183 (sum 1537). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 1347 (`meedya-metadata` 631).
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (sum 1556, macOS). With default features the workspace total is 1366.
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -168,8 +168,8 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 
 ```bash
 cargo build --workspace          # all 12 crates
-cargo test  --workspace          # 1347 tests
-cargo test  --workspace --all-features   # 1537 tests (the CI configuration)
+cargo test  --workspace          # 1366 tests
+cargo test  --workspace --all-features   # 1556 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```

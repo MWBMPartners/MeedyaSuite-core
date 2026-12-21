@@ -37,28 +37,28 @@
 
 All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed.
 
-| Crate | Public modules | Tests | Stability |
+| Crate | Public modules | Tests (`--all-features`, macOS) | Stability |
 |---|---|---|---|
-| `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 14 | New; format version 1 |
+| `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 18 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
-| `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 67 | Experimental |
-| `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 12 | Stable |
+| `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 68 | Experimental |
+| `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 17 | Stable |
 | `meedya-lang` | `tag`, `canonical`, `roles`, `tracks`, `presentation`, `matching`, `select`, `sidecar` | 120 | Stable — fixture-conformance tested against `tests/fixtures/bcp47-language-policy-v1.json` (290 cases) |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
-| `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 157 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 269 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
-| `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 59 | Stable foundation; specific provider implementations may evolve |
+| `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 705 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
+| `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1347 tests** with default features, **1537** with `--all-features` (the CI configuration), passing on macOS. With `--all-features` one more test fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1 on this Mac) and one is ignored. Linux and Windows: not measured.
+**Total: 1556 tests** with `--all-features` (the CI configuration) and **1366** with default features, passing on macOS; the Linux CI machine runs 8 fewer (1548 and 1358), because 8 tests exist only on macOS. Nothing fails on the machine it was measured on, and one test is ignored. Windows: not measured here.
 
-> Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count the tests that passed. Only ever write a number you just measured.
+> Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured): `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 673 · `meedya-providers` 201 · `meedya-tags-extended` 183 (sum 1537). The table above gives default-features figures, which sum to 1347.
+The table above gives the per-crate figures with `--all-features`; they add up to 1556 (macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and add up to 1366 across the workspace.
 
 ---
 
@@ -1137,7 +1137,8 @@ pub fn recover_all(save: &SaveSettings<'_>, journal: &dyn WriteJournal, settings
     -> io::Result<RecoveryReport>;  // saves, then reservations, publishes, holds
 pub fn has_recovered() -> bool;
 pub struct RecoveryReport { pub saves, pub reservations, pub publishes: Vec<PublishRecovery>,
-    pub holds: Vec<HoldRecovery>, pub unknown_records: usize }  // .needs_attention()
+    pub holds: Vec<HoldRecovery>, pub unknown_records: usize,
+    pub errors: Vec<RecoveryProblem> /* record_id, why: records whose recovery failed; kept and retried */ }  // .needs_attention()
 pub fn remove_leftovers(folders: &[PathBuf], &CleanupSettings) -> LeftoverReport;
 pub struct CleanupSettings { pub older_than /*24h*/, pub older_than_on_network /*7d*/,
     pub machine_id, pub link_journal, pub write_journal }

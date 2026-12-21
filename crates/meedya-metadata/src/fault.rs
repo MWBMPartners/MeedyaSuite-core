@@ -70,6 +70,9 @@ pub(crate) enum Step {
     /// The new file has replaced the original; the hold is not yet marked
     /// complete.
     Replaced,
+    /// A held original was written back to its name (undoing a promotion),
+    /// not yet flushed.
+    CopiedBack,
 }
 
 #[cfg(not(test))]

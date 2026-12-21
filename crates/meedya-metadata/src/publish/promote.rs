@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::fsx::{self, NoReplace};
 
-use super::hold::{copy_file_exclusive, replace_and_hold, HeldFile, HoldError};
+use super::hold::{copy_exclusive, replace_and_hold, HeldFile, HoldError};
 use super::one::{publish_one, same_bytes, PublishError};
 use super::set::{NewFile, Verdict};
 use super::settings::PublishSettings;
@@ -131,8 +131,9 @@ pub fn promote_numbered(
 }
 
 /// Undo every promotion of a set that could not be completed, last first, so
-/// that no set is left split across two names. What cannot be undone stays
-/// promoted and is reported as such.
+/// that no set is left split across two names. What cannot be undone is
+/// reported as such, and stays in `promoted` only if it really still stands
+/// at its name.
 fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'_>) {
     let mut stuck = Vec::new();
     while let Some(done) = report.promoted.pop() {
@@ -146,12 +147,14 @@ fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'
                     .left
                     .push((done.from.clone(), LeftWhy::SetRolledBack(text)));
             }
-            Err(e) => {
+            Err(failure) => {
                 report.left.push((
                     done.from.clone(),
-                    LeftWhy::SetSplit(format!("it could not be put back: {e}")),
+                    LeftWhy::SetSplit(format!("it could not be put back: {}", failure.text)),
                 ));
-                stuck.push(done);
+                if failure.still_promoted {
+                    stuck.push(done);
+                }
             }
         }
     }
@@ -159,11 +162,33 @@ fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'
     report.promoted = stuck;
 }
 
+/// Why a promotion could not be undone, and where that leaves the files.
+#[derive(Debug)]
+pub(super) struct UndoFailed {
+    pub(super) text: String,
+    /// The new file stands at its real name again, as before the attempt.
+    /// `false`: it is still under its numbered name and the real name is empty
+    /// (the text says where the original is kept).
+    pub(super) still_promoted: bool,
+}
+
+impl UndoFailed {
+    fn unchanged(text: String) -> Self {
+        Self {
+            text,
+            still_promoted: true,
+        }
+    }
+}
+
 /// Put one promoted file back under its numbered name and its held original
 /// back at its name, never overwriting. `Ok(Some(note))`: everything is back,
 /// but something harmless could not be tidied (the note says what). `Err`:
-/// the file is still promoted and nothing was changed that is not put right.
-fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<Option<String>, String> {
+/// see [`UndoFailed`].
+pub(super) fn undo(
+    done: &Promoted,
+    settings: &PublishSettings<'_>,
+) -> Result<Option<String>, UndoFailed> {
     let step = |from: &std::path::Path, to: &std::path::Path| match fsx::rename_no_replace(from, to)
     {
         Ok(NoReplace::Done) => Ok(()),
@@ -174,23 +199,36 @@ fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<Option<String
         Err(e) => Err(format!("{}: {e}", from.display())),
     };
     match &done.held {
-        None => step(&done.to, &done.from).map(|()| None),
+        None => step(&done.to, &done.from)
+            .map(|()| None)
+            .map_err(UndoFailed::unchanged),
         Some(held) => {
             // Only one of the original's names is known, and a replacement
             // changed all of them: putting back one would leave the others
             // with the new content. Nothing is changed; a person must look.
             if held.original_had_several_names {
-                return Err(format!(
+                return Err(UndoFailed::unchanged(format!(
                     "the original had several names, which were all replaced; it is \
                      kept at {}",
                     held.hold_name.display()
-                ));
+                )));
             }
-            step(&done.to, &done.from)?;
+            step(&done.to, &done.from).map_err(UndoFailed::unchanged)?;
             if let Err(e) = put_original_back(held, &done.to, &step) {
                 // The new file goes back to its place so that nothing is lost.
-                let _ = step(&done.from, &done.to);
-                return Err(e);
+                return Err(match step(&done.from, &done.to) {
+                    Ok(()) => UndoFailed::unchanged(e),
+                    Err(back) => UndoFailed {
+                        text: format!(
+                            "{e}; the new file could not go back to {} either ({back}); it \
+                             is at {} and the original is kept at {}",
+                            done.to.display(),
+                            done.from.display(),
+                            held.hold_name.display()
+                        ),
+                        still_promoted: false,
+                    },
+                });
             }
             if let Some(journal) = settings.journal {
                 // The files are back; only the note about the hold stays.
@@ -207,9 +245,10 @@ fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<Option<String
 }
 
 /// Move the held original back to `to`. A hold on another drive cannot be
-/// renamed across, so it is copied back (compared, never overwriting) and the
-/// held copy removed once the original stands again.
-fn put_original_back(
+/// renamed across, so it is copied back (compared, never overwriting, and a
+/// copy that fails part-way is removed) and the held copy removed once the
+/// original stands again.
+pub(super) fn put_original_back(
     held: &HeldFile,
     to: &std::path::Path,
     step: &dyn Fn(&std::path::Path, &std::path::Path) -> Result<(), String>,
@@ -224,9 +263,17 @@ fn put_original_back(
 }
 
 fn copy_back(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    copy_file_exclusive(from, to).map_err(|e| e.to_string())?;
+    copy_exclusive(from, to, &|| {
+        crate::fault::at(crate::fault::Step::CopiedBack)
+    })
+    .map_err(|e| e.to_string())?;
     match same_bytes(from, to) {
-        Ok(true) => std::fs::remove_file(from).map_err(|e| e.to_string()),
+        Ok(true) => {
+            // The original stands again; a held copy that cannot be removed
+            // is only a spare, so this is not a failure.
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
         other => {
             let _ = std::fs::remove_file(to);
             Err(format!("the copy did not match ({other:?})"))

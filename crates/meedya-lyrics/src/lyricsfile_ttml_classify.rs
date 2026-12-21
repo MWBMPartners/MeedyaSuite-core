@@ -681,4 +681,37 @@ mod tests {
         let ttml = "<tt xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" itunes:timing=\"Word\"><body><div><p begin=\"0\"><span begin=\"0\">Hello</span> <span begin=\"1\">world</span></p></div></body></tt>";
         assert_eq!(classify_ttml_granularity(ttml), TtmlGranularity::Word);
     }
+
+    #[test]
+    fn an_entity_between_timed_spans_is_not_a_syllable_join() {
+        // `&amp;` is real text between the spans, so they are not touching
+        // syllables of one word; with nothing at all between them they are.
+        let with_entity = r#"<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            itunes:timing="Word"><body><div>
+            <p begin="0"><span begin="0">Rock</span>&amp;<span begin="1">Roll</span></p>
+        </div></body></tt>"#;
+        let with_char_ref = with_entity.replace("&amp;", "&#38;");
+        let touching = with_entity.replace("&amp;", "");
+        assert_ne!(
+            classify_ttml_granularity(with_entity),
+            TtmlGranularity::Syllable
+        );
+        assert_ne!(
+            classify_ttml_granularity(&with_char_ref),
+            TtmlGranularity::Syllable
+        );
+        assert_eq!(
+            classify_ttml_granularity(&touching),
+            TtmlGranularity::Syllable
+        );
+    }
+
+    #[test]
+    fn entities_inside_spans_do_not_change_the_classification() {
+        let ttml = r#"<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            itunes:timing="Word"><body><div>
+            <p begin="0"><span begin="0">Rock&amp;</span> <span begin="1">&#x52;oll</span></p>
+        </div></body></tt>"#;
+        assert_eq!(classify_ttml_granularity(ttml), TtmlGranularity::Word);
+    }
 }
