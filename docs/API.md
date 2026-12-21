@@ -1129,6 +1129,27 @@ A crash can leave an empty placeholder: it is removed only when recorded, still
 empty and still ours; one with only the intention recorded is reported and
 removed only on the person's request. Not run on Windows (compiled only).
 
+**Replacing, holding, expiry and promotion** (rules B5, K, L4, C2):
+
+```rust
+pub fn publish_set(set: &FileSet, settings: &PublishSettings<'_>) -> Result<PublishedSet, PublishError>;
+pub fn discard_duplicate(new, existing, &Verdict) -> io::Result<DuplicateOutcome>;
+pub fn replace_and_hold(new_file, final_name, &Verdict, &SaveSettings, &PublishSettings)
+    -> Result<Replaced, HoldError>;            // needs overwrite + hold_place + Verdict::Passed
+pub fn expire_holds(journal, now_secs, period, confirm: &dyn Fn(&HeldRecord)->Confirmed,
+    &ExpirySettings) -> io::Result<ExpiryReport>;
+pub fn delete_held_now(id, journal) -> io::Result<bool>;
+pub fn put_back(id, journal, &PublishSettings) -> Result<PathBuf, PutBackError>;
+pub fn promote_numbered(&[Promotion], has_media, &Verdict, &PublishSettings) -> PromoteReport;
+```
+
+`PublishSettings` also has `overwrite` (off by default), `hold_place` (the app says
+where each folder's holds go; none means nothing is replaced), `open_cloud_only` and
+`save`. A clashing set takes the next free number for all its files together; a true
+duplicate is discarded only when the existing file is present and passed its check.
+`ExpirySettings` lets the app supply the Trash kind and move. Not run: Windows,
+cloud-only files, real drives and the real Trash.
+
 ### `meedya-providers`
 
 Shared metadata provider framework — traits, capabilities, registry, rate limiting, credentials, cover art, match scoring.
