@@ -40,6 +40,15 @@ mod one_tests;
 #[cfg(test)]
 mod kill_tests;
 
+mod expiry;
+pub use expiry::{
+    delete_held_now, expire_holds, new_file_unchanged, put_back, Confirmed, ExpiryReport,
+    ExpirySettings, IncompleteHold, KeepWhy, Kept, PutBackError,
+};
+
+#[cfg(test)]
+mod expiry_tests;
+
 mod hold;
 pub use hold::{replace_and_hold, HeldFile, HoldError, Replaced};
 
