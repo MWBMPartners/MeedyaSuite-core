@@ -178,6 +178,14 @@ pub enum SaveError {
         setting: &'static str,
         why: String,
     },
+    /// The save failed and the temporary copy it made could not be deleted
+    /// either: the copy is still at `copy` and is safe to delete.
+    #[error("{source}; the temporary copy {copy} could not be deleted and was left there")]
+    CopyNotDeleted {
+        copy: PathBuf,
+        #[source]
+        source: Box<SaveError>,
+    },
     /// A macOS alias whose file cannot be found (or that points round in a
     /// circle). An alias whose file is there is followed, not refused.
     #[error(
@@ -214,6 +222,7 @@ impl SaveError {
     /// Whether and when it is worth trying again.
     pub fn class(&self) -> FailureClass {
         match self {
+            Self::CopyNotDeleted { source, .. } => source.class(),
             Self::NotEnoughSpace { .. } => FailureClass::NoSpace,
             Self::ReadOnly { .. }
             | Self::Write { .. }
@@ -743,7 +752,22 @@ pub(crate) fn save(
     change: impl FnOnce(&Path) -> Result<(), StepError>,
     confirm: impl FnOnce(&Path) -> Result<(), StepError>,
 ) -> Result<(), SaveError> {
-    save_with_copy(target, settings, copy_file, change, confirm)
+    crate::leftovers::forget_not_deleted();
+    let result = save_with_copy(target, settings, copy_file, change, confirm);
+    name_copies_not_deleted(result)
+}
+
+/// A failed save whose temporary copy could not be deleted says where that
+/// copy is, so that nobody has to look for it.
+fn name_copies_not_deleted(result: Result<(), SaveError>) -> Result<(), SaveError> {
+    let left = crate::leftovers::take_not_deleted();
+    match (result, left.first()) {
+        (Err(source), Some(first)) => Err(SaveError::CopyNotDeleted {
+            copy: first.clone(),
+            source: Box::new(source),
+        }),
+        (result, _) => result,
+    }
 }
 
 fn save_with_copy(

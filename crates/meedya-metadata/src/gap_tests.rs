@@ -317,3 +317,48 @@ fn k05_a_tag_edit_puts_nothing_in_the_hold_folder() {
         Some("A new title")
     );
 }
+
+/// A failed save whose temporary copy cannot be deleted names that copy in
+/// the error and does not panic. (Not run as the super-user, who can delete
+/// anything.)
+#[cfg(unix)]
+#[test]
+fn a_copy_a_failed_save_cannot_delete_is_named_in_the_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Folder::new();
+    let settings = SaveSettings::default();
+    let target = Target::open(&f.file, &settings).unwrap();
+    let folder = f.dir.path().to_path_buf();
+    let result = save(
+        &target,
+        &settings,
+        |temp: &Path| {
+            // The folder becomes read-only, so the copy cannot be deleted.
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            std::fs::write(temp, b"changed content").map_err(StepError::from)?;
+            Err(StepError::Other("simulated failure".into()))
+        },
+        |_| Ok(()),
+    );
+    std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let leftovers: Vec<_> = std::fs::read_dir(f.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p != &f.file && p.extension().is_some_and(|e| e != "lock"))
+        .collect();
+    let Err(SaveError::CopyNotDeleted { copy, source }) = result else {
+        // Only the super-user can delete in a read-only folder.
+        assert!(rustix::process::geteuid().is_root(), "{result:?}");
+        assert!(leftovers.is_empty(), "{result:?}");
+        return;
+    };
+    assert!(matches!(*source, SaveError::Write { .. }), "{source:?}");
+    assert!(copy.exists(), "the named copy is not there");
+    assert!(SaveError::CopyNotDeleted {
+        copy: copy.clone(),
+        source
+    }
+    .to_string()
+    .contains(&copy.display().to_string()));
+    assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+}

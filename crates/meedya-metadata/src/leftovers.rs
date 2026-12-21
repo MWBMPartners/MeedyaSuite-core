@@ -428,6 +428,22 @@ impl Scratch {
     }
 }
 
+thread_local! {
+    /// Temporary copies this thread's saves could not delete when dropped.
+    static NOT_DELETED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Forget what earlier saves on this thread could not delete.
+pub(crate) fn forget_not_deleted() {
+    NOT_DELETED.with(|list| list.borrow_mut().clear());
+}
+
+/// The temporary copies that could not be deleted since
+/// [`forget_not_deleted`], emptying the list.
+pub(crate) fn take_not_deleted() -> Vec<PathBuf> {
+    NOT_DELETED.with(|list| std::mem::take(&mut *list.borrow_mut()))
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Some(key) = &self.key {
@@ -438,7 +454,19 @@ impl Drop for Scratch {
             return;
         }
         if !self.keep {
-            let _ = std::fs::remove_file(&self.path);
+            match std::fs::remove_file(&self.path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    // Cannot be reported from here: noted, so the save that
+                    // fails can name the copy it could not delete.
+                    log::warn!(
+                        "could not delete the temporary copy {}: {e}",
+                        self.path.display()
+                    );
+                    NOT_DELETED.with(|list| list.borrow_mut().push(self.path.clone()));
+                }
+            }
         }
         if !(self.keep && self.marked) {
             let _ = std::fs::remove_file(&self.lock_path);
