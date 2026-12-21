@@ -26,6 +26,7 @@
 //   binaural, downmix) and the `CodecKind` enum.
 // - `playback_bounds` — User-supplied soft playback start/stop atoms,
 //   honored by MeedyaSuite tools only.
+// - identifier_types — cross-repo identifier-type registry (identifier_types.toml, #65).
 //
 // **Checking new files:** `check` holds the results and retry rule every app
 // shares; with the `ffmpeg` feature it also checks files by running the app's
@@ -35,13 +36,24 @@
 // rare, so their size does not matter.
 #![allow(clippy::result_large_err)]
 
+// Private: a file's access rules beyond its permission bits (access control
+// lists), for the temporary copy a save is made on (see that file's top
+// comment).
+mod access_rules;
 mod audio_check;
 pub mod check;
 pub mod codec_tags;
 pub mod common_tags;
 mod error;
 mod fault;
+mod fsx;
+#[cfg(test)]
+mod gap_tests;
 mod hard_links;
+// Private: reads a file's ID3v2 language (`TLAN`) frames straight from
+// its bytes, for `tag_io` (see that file's top comment for why).
+mod id3v2_language_frames;
+pub mod identifier_types;
 pub mod json_path;
 mod leftovers;
 mod lock;
@@ -50,6 +62,7 @@ pub mod migration;
 pub mod names;
 mod platform;
 pub mod playback_bounds;
+pub mod publish;
 pub mod registry;
 mod replace;
 mod safe_save;
@@ -65,8 +78,15 @@ pub use hard_links::{
     discard_interrupted_save, finish_interrupted_save, finish_interrupted_saves,
     force_finish_interrupted_save, Closed, Finished, LinkJournal, LinkRecord,
 };
+pub use identifier_types::{
+    active_identifier_slugs, identifier_type, identifier_types, IdentifierScope, IdentifierStatus,
+    IdentifierType, IdentifierValidation, IDENTIFIER_TYPES_TOML,
+};
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
-pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
+pub use leftovers::{
+    remove_leftover_save_files, remove_leftovers, set_machine_id, CleanupSettings, LeftoverKept,
+    LeftoverReport, DEFAULT_CLEANUP_AGE, DEFAULT_NETWORK_CLEANUP_AGE,
+};
 pub use migration::{
     edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
     plan_writes, write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite,
@@ -77,11 +97,12 @@ pub use replace::{file_facts, replace_with_checked, FileFacts};
 pub use safe_save::SaveError;
 pub use save_settings::{
     after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure, SaveSettings,
-    SaveWarning,
+    SaveWarning, WarnedStore,
 };
 pub use tag_io::{
-    read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_registry_tags_with,
-    write_replaygain_tags, write_tags, write_tags_with, TagMap,
+    read_tags, save_tagged_file, save_with_change, set_common_tag, write_acoustid_tags,
+    write_registry_tags, write_registry_tags_with, write_replaygain_tags, write_tags,
+    write_tags_with, TagMap,
 };
 pub use tag_registry::{
     AtomTarget, KnownAtom, KnownWrong, LocalTagDefinition, ReadAlias, TagDefinition, TagRegistry,

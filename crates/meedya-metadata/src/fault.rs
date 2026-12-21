@@ -41,6 +41,38 @@ pub(crate) enum Step {
     Swapped,
     /// Temporaries are gone; the record is still stored.
     Tidied,
+    /// A new file's data is flushed to the drive.
+    FileFlushed,
+    /// A new file is flushed and about to be given its final name.
+    Publish,
+    /// A new file has its final name; the folder is not yet flushed.
+    Published,
+    /// The folder is flushed after a new file was given its final name.
+    FolderFlushed,
+    /// The intention to reserve a final name is recorded.
+    Intended,
+    /// The empty placeholder exists, unlocked and unrecorded.
+    PlaceholderMade,
+    /// The placeholder is locked, still unrecorded.
+    PlaceholderLocked,
+    /// The placeholder's identity is recorded.
+    PlaceholderRecorded,
+    /// The last check found the placeholder still ours and empty.
+    PlaceholderChecked,
+    /// A new file on another drive is copied beside its final name, not yet
+    /// compared with the source.
+    CrossCopied,
+    /// A replaced original has a name in the hold folder; the new file is not
+    /// yet in its place.
+    HoldMade,
+    /// The original was renamed into the hold folder; the final name is absent.
+    HoldRenamed,
+    /// The new file has replaced the original; the hold is not yet marked
+    /// complete.
+    Replaced,
+    /// A held original was written back to its name (undoing a promotion),
+    /// not yet flushed.
+    CopiedBack,
 }
 
 #[cfg(not(test))]
@@ -68,10 +100,48 @@ pub(crate) fn drive_tag() -> String {
     String::new()
 }
 
+#[cfg(not(test))]
+pub(crate) fn no_replace_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn hard_links_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn exclusive_create_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn other_drive() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn network_drive() -> Option<bool> {
+    None
+}
+
+#[cfg(not(test))]
+pub(crate) fn cloud_only() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn free_space() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 pub(crate) use test::{
-    at, crash, crashed, drive_tag, hide_link_counts, links_unknown, locks_unsupported,
-    no_program_starts, refuse_locks, starting_program, with, NoProgramStarts,
+    at, cloud_only, crash, crashed, drive_tag, exclusive_create_unsupported, free_space,
+    hard_links_unsupported, hide_link_counts, links_unknown, locks_unsupported, network_drive,
+    no_program_starts, no_replace_unsupported, other_drive, play_cloud_only, play_free_space,
+    play_network_drive, play_other_drive, refuse_exclusive_create, refuse_hard_links, refuse_locks,
+    refuse_no_replace, starting_program, with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -88,6 +158,13 @@ mod test {
         static CRASHED: Cell<bool> = const { Cell::new(false) };
         static HIDDEN: Cell<bool> = const { Cell::new(false) };
         static NO_LOCKS: Cell<bool> = const { Cell::new(false) };
+        static NO_REPLACE: Cell<bool> = const { Cell::new(false) };
+        static NO_LINKS: Cell<bool> = const { Cell::new(false) };
+        static NO_EXCLUSIVE: Cell<bool> = const { Cell::new(false) };
+        static OTHER_DRIVE: Cell<bool> = const { Cell::new(false) };
+        static NETWORK: Cell<Option<bool>> = const { Cell::new(None) };
+        static CLOUD_ONLY: Cell<bool> = const { Cell::new(false) };
+        static FREE_SPACE: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
     /// Program starts that are going on, and tests holding them off.
@@ -164,6 +241,70 @@ mod test {
 
     pub(crate) fn refuse_locks(refuse: bool) {
         NO_LOCKS.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot rename without overwriting.
+    pub(crate) fn no_replace_unsupported() -> bool {
+        NO_REPLACE.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_no_replace(refuse: bool) {
+        NO_REPLACE.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot hold hard links.
+    pub(crate) fn hard_links_unsupported() -> bool {
+        NO_LINKS.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_hard_links(refuse: bool) {
+        NO_LINKS.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot create a file exclusively.
+    pub(crate) fn exclusive_create_unsupported() -> bool {
+        NO_EXCLUSIVE.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_exclusive_create(refuse: bool) {
+        NO_EXCLUSIVE.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as if a new file's source were on another drive.
+    pub(crate) fn other_drive() -> bool {
+        OTHER_DRIVE.with(Cell::get)
+    }
+
+    pub(crate) fn play_other_drive(on: bool) {
+        OTHER_DRIVE.with(|c| c.set(on));
+    }
+
+    /// Whether to behave as if every drive were a network drive (`Some(true)`)
+    /// or a local one (`Some(false)`) in clean-up.
+    pub(crate) fn network_drive() -> Option<bool> {
+        NETWORK.with(Cell::get)
+    }
+
+    pub(crate) fn play_network_drive(on: Option<bool>) {
+        NETWORK.with(|c| c.set(on));
+    }
+
+    /// Behave as if every file were held only by an online service.
+    pub(crate) fn cloud_only() -> bool {
+        CLOUD_ONLY.with(Cell::get)
+    }
+
+    pub(crate) fn play_cloud_only(on: bool) {
+        CLOUD_ONLY.with(|c| c.set(on));
+    }
+
+    /// Behave as if only this many bytes were free.
+    pub(crate) fn free_space() -> Option<u64> {
+        FREE_SPACE.with(Cell::get)
+    }
+
+    pub(crate) fn play_free_space(bytes: Option<u64>) {
+        FREE_SPACE.with(|c| c.set(bytes));
     }
 
     /// Keeps "once per drive" apart between tests.

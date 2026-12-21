@@ -1,0 +1,33 @@
+[package]
+name = "meedya-analysis-block"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Meedya Core — compressed, keyed-check-sealed chapter-analysis block for .meedyameta files"
+build = "build.rs"
+
+[features]
+# The build uses a clearly named PUBLIC test key when the real key is not
+# supplied (environment variable MEEDYA_ANALYSIS_KEY_FILE). On by default so
+# tests run anywhere; building with neither the real key nor this feature is a
+# compile error, so a release build refuses the test key unless MEEDYA_ANALYSIS_ALLOW_TEST_KEY=1
+# when someone passes --no-default-features.
+default = ["test-key"]
+test-key = []
+
+[dependencies]
+base64 = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+getrandom = "0.3"
+hmac = "0.12"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = "2"
+
+[[bin]]
+name = "meedya-analysis-block"
+path = "src/bin/meedya-analysis-block.rs"

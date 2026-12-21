@@ -18,7 +18,7 @@
 // A file with more than one name (hard links) gets step 5 under every name:
 // see `hard_links`.
 
-use std::fs::{Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -26,7 +26,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::access_rules;
 use crate::fault::{self, Step};
+use crate::fsx;
 use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
 use crate::leftovers::{folder_of, stored_name, unfinished_beside, Kind, Scratch};
 use crate::lock::{self, FileLock};
@@ -156,6 +158,41 @@ pub enum SaveError {
     ChangedSinceChecked { path: PathBuf },
     #[error("saving {path} was cancelled; it was left unchanged")]
     Cancelled { path: PathBuf },
+    /// Rule G3: its content is held only by an online service, so it was
+    /// neither opened nor replaced (a setting can allow it).
+    #[error(
+        "{path} is held only by an online service (it is not stored on this \
+         computer), so it was not opened or changed"
+    )]
+    CloudOnly { path: PathBuf },
+    /// Rule L5: the drive can neither count a file's names nor lock files.
+    #[error(
+        "{path} was left unchanged: its drive can neither say how many names the \
+         file has nor lock files ({reason}), so a save could not be made safe"
+    )]
+    CannotCountOrLock { path: PathBuf, reason: String },
+    /// Rule L5 with a stricter setting switched on.
+    #[error("{path} was left unchanged because the setting {setting} is on: {why}")]
+    StricterSetting {
+        path: PathBuf,
+        setting: &'static str,
+        why: String,
+    },
+    /// The save failed and the temporary copy it made could not be deleted
+    /// either: the copy is still at `copy` and is safe to delete.
+    #[error("{source}; the temporary copy {copy} could not be deleted and was left there")]
+    CopyNotDeleted {
+        copy: PathBuf,
+        #[source]
+        source: Box<SaveError>,
+    },
+    /// A macOS alias whose file cannot be found (or that points round in a
+    /// circle). An alias whose file is there is followed, not refused.
+    #[error(
+        "{path} is a macOS alias and the file it points to could not be found; \
+         it was left unchanged"
+    )]
+    IsAlias { path: PathBuf },
 }
 
 impl SaveError {
@@ -185,6 +222,7 @@ impl SaveError {
     /// Whether and when it is worth trying again.
     pub fn class(&self) -> FailureClass {
         match self {
+            Self::CopyNotDeleted { source, .. } => source.class(),
             Self::NotEnoughSpace { .. } => FailureClass::NoSpace,
             Self::ReadOnly { .. }
             | Self::Write { .. }
@@ -192,6 +230,10 @@ impl SaveError {
             | Self::NoRecordStore { .. }
             | Self::NoOneStep { .. }
             | Self::CannotLock { .. }
+            | Self::CloudOnly { .. }
+            | Self::CannotCountOrLock { .. }
+            | Self::StricterSetting { .. }
+            | Self::IsAlias { .. }
             | Self::CanStillBeFinished { .. }
             | Self::ChangedSinceChecked { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
@@ -442,6 +484,28 @@ fn resolve(
     Err(io::Error::other("too many symbolic links"))
 }
 
+/// The file a path stands for once any macOS aliases on the way are followed
+/// (an alias may point to another alias, up to a limit). An alias whose file
+/// cannot be found is `IsAlias`: nothing is changed.
+pub(crate) fn follow_alias(mut real: PathBuf, given: &Path) -> Result<PathBuf, SaveError> {
+    for _ in 0..16 {
+        match fsx::resolve_mac_alias(&real) {
+            Ok(None) => return Ok(real),
+            Ok(Some(target)) => {
+                let next = std::fs::canonicalize(&target)
+                    .map_err(|_| SaveError::IsAlias { path: given.into() })?;
+                // An alias that stands for itself goes round at once.
+                if next == real {
+                    return Err(SaveError::IsAlias { path: given.into() });
+                }
+                real = next;
+            }
+            Err(_) => return Err(SaveError::IsAlias { path: given.into() }),
+        }
+    }
+    Err(SaveError::IsAlias { path: given.into() })
+}
+
 /// Whether the system lets the file be opened for writing. Nothing is
 /// written. `given` is the caller's path, for messages.
 fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
@@ -469,6 +533,10 @@ pub(crate) struct Target {
     links: u64,
     /// Set for a replacement: the change time must stay as it is too.
     changed: Option<Option<SystemTime>>,
+    /// A further name made to hold the original while it is replaced
+    /// (`publish::hold`). It is not one of the names to replace and is never
+    /// linked again, but it counts in the file's link count (rules A7, A8).
+    hold: Option<PathBuf>,
     _lock: FileLock,
 }
 
@@ -487,6 +555,19 @@ impl Target {
             // ask the system the same question a write would.
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
+            }
+            // A macOS alias is followed to the file it stands for (SFW-G-03),
+            // the way a symbolic link is: the target is changed and the alias
+            // stays as it is. Done before anything opens a file, because
+            // opening may fetch it from the online service (rule G3).
+            let real = follow_alias(real, path)?;
+            let metadata =
+                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            if metadata.permissions().readonly() {
+                return Err(SaveError::ReadOnly { path: path.into() });
+            }
+            if !settings.open_cloud_only && fsx::is_cloud_only(&real).unwrap_or(false) {
+                return Err(SaveError::CloudOnly { path: path.into() });
             }
             // On Windows this waits until the file is ours (below).
             #[cfg(not(windows))]
@@ -533,7 +614,27 @@ impl Target {
                     temporary,
                 });
             }
+            if settings.refuse_unknown_link_count && links == 0 {
+                return Err(SaveError::StricterSetting {
+                    path: path.into(),
+                    setting: "refuse_unknown_link_count",
+                    why: "its drive cannot say how many names the file has".into(),
+                });
+            }
+            if let (true, Some(reason)) = (settings.refuse_without_locks, lock.unsupported()) {
+                return Err(SaveError::StricterSetting {
+                    path: path.into(),
+                    setting: "refuse_without_locks",
+                    why: format!("its drive cannot lock files ({reason})"),
+                });
+            }
             if let Some(reason) = lock.unsupported() {
+                if links == 0 {
+                    return Err(SaveError::CannotCountOrLock {
+                        path: path.into(),
+                        reason: reason.into(),
+                    });
+                }
                 if links > 1 {
                     return Err(SaveError::CannotLock {
                         path: path.into(),
@@ -555,6 +656,7 @@ impl Target {
                 stamp,
                 links,
                 changed: None,
+                hold: None,
                 _lock: lock,
             });
         }
@@ -574,6 +676,18 @@ impl Target {
     /// The file as it was when work began.
     pub(crate) fn stamp(&self) -> Stamp {
         self.stamp
+    }
+
+    /// The name made to hold the original, if any.
+    pub(crate) fn hold_name(&self) -> Option<&Path> {
+        self.hold.as_deref()
+    }
+
+    /// Note that `hold` is now a further name of the file: it counts in the
+    /// link count and is never one of the names replaced.
+    pub(crate) fn count_hold_name(&mut self, hold: PathBuf) {
+        // The search lists folders by their real paths.
+        self.hold = Some(std::fs::canonicalize(&hold).unwrap_or(hold));
     }
 
     /// How many names the file had when work began.
@@ -598,13 +712,23 @@ impl Target {
         self.changed = Some(seen);
     }
 
+    /// The link count the file should have now: a drive that cannot count
+    /// (0) still cannot.
+    fn live_links(&self) -> u64 {
+        if self.links == 0 || self.hold.is_none() {
+            self.links
+        } else {
+            self.links + 1
+        }
+    }
+
     pub(crate) fn check_not_changed(&self) -> Result<(), SaveError> {
         let same_change_time = || {
             self.changed
                 .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
         };
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.links) && same_change_time() => Ok(()),
+            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => Ok(()),
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),
@@ -612,6 +736,10 @@ impl Target {
         }
     }
 }
+
+/// Room left over when estimating a copy (names, a folder entry, a tag that
+/// grows).
+const SPACE_MARGIN: u64 = 1 << 20;
 
 /// Save a change to a file.
 ///
@@ -629,7 +757,22 @@ pub(crate) fn save(
     change: impl FnOnce(&Path) -> Result<(), StepError>,
     confirm: impl FnOnce(&Path) -> Result<(), StepError>,
 ) -> Result<(), SaveError> {
-    save_with_copy(target, settings, copy_file, change, confirm)
+    crate::leftovers::forget_not_deleted();
+    let result = save_with_copy(target, settings, copy_file, change, confirm);
+    name_copies_not_deleted(result)
+}
+
+/// A failed save whose temporary copy could not be deleted says where that
+/// copy is, so that nobody has to look for it.
+fn name_copies_not_deleted(result: Result<(), SaveError>) -> Result<(), SaveError> {
+    let left = crate::leftovers::take_not_deleted();
+    match (result, left.first()) {
+        (Err(source), Some(first)) => Err(SaveError::CopyNotDeleted {
+            copy: first.clone(),
+            source: Box::new(source),
+        }),
+        (result, _) => result,
+    }
 }
 
 fn save_with_copy(
@@ -646,6 +789,15 @@ fn save_with_copy(
     let name = target.real.file_name().unwrap_or_default();
     let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
 
+    // Rule G5: the copy needs about the file's size again. Where the drive
+    // cannot say what is free, the save goes ahead and a full drive fails it
+    // cleanly later.
+    if let Ok(free) = fsx::available_space(folder) {
+        if free < metadata.len().saturating_add(SPACE_MARGIN) {
+            return Err(SaveError::NotEnoughSpace { path: path.into() });
+        }
+    }
+
     // The lock on the new file. Declared first, so that it is released only
     // after the temporary names are gone.
     let mut _new = None;
@@ -654,8 +806,41 @@ fn save_with_copy(
         .map_err(|e| io_error(path, "create a temporary copy", e))?;
     step(Step::Reserved, "create a temporary copy")?;
 
+    // Who else may read the file besides its permission bits (access control
+    // lists, `access_rules`): a save that could not keep the copy as private
+    // as the original is refused before anything is copied.
+    let original = File::open(&target.real).map_err(|e| io_error(path, "open the file", e))?;
+    let original_identity = target.stamp.identity;
+    let still_the_original =
+        || stamp(&target.real).is_ok_and(|(now, _)| now.identity == original_identity);
+    access_rules::check_before_copying(&original, &target.real, &still_the_original, folder)
+        .map_err(|reason| target.refusal(&reason))?;
+
     copy(&target.real, temp.path()).map_err(|e| io_error(path, "copy the file", e))?;
     step(Step::Copied, "copy the file")?;
+
+    // Just after the copy exists, before a byte is changed in it: whatever
+    // access rules it got from its folder come off, so that its permission
+    // bits alone decide who may read it until the original's own are put on.
+    let copy_handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp.path())
+        .map_err(|e| io_error(path, "open the temporary copy", e))?;
+    let copy_identity = stamp(temp.path())
+        .map_err(|e| io_error(path, "read the temporary copy", e))?
+        .0
+        .identity;
+    let still_the_copy = || stamp(temp.path()).is_ok_and(|(now, _)| now.identity == copy_identity);
+    access_rules::make_private(
+        &copy_handle,
+        temp.path(),
+        &still_the_copy,
+        &target.real,
+        &still_the_original,
+    )
+    .map_err(|reason| target.refusal(&reason))?;
+    drop(copy_handle);
 
     change(temp.path()).map_err(|e| match e {
         StepError::Io(e) => io_error(path, "write the temporary copy", e),
@@ -687,6 +872,14 @@ fn save_with_copy(
     // A detail that cannot be carried over does not stop the save: it is
     // reported once the file is saved.
     let mut lost = keep_details(&target.real, &metadata, temp.path());
+    // The original's own access list goes on the copy (or the save is refused
+    // if it could not be carried over): the saved file is as private as the
+    // original was.
+    access_rules::carry_over(&original, &target.real, &still_the_original, &handle)
+        .map_err(|reason| target.refusal(&reason))?;
+    // Let go of the original now: on Windows a file held open cannot be
+    // renamed over or replaced, and the next steps do exactly that.
+    drop(original);
     if settings.keep_modification_time {
         let kept = fault::at(Step::Details)
             .and_then(|()| metadata.modified())
@@ -776,6 +969,18 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::copy(from, to).map(|_| ())
 }
 
+/// Put the original's creation date on the copy (macOS and Windows).
+#[cfg(any(target_os = "macos", windows))]
+fn keep_creation_date(metadata: &Metadata, copy: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    use std::os::macos::fs::FileTimesExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTimesExt;
+    let created = metadata.created()?;
+    let file = OpenOptions::new().write(true).open(copy)?;
+    file.set_times(std::fs::FileTimes::new().set_created(created))
+}
+
 /// Give the copy the original's extended attributes (Linux), owner, group and
 /// permissions. Returns what could not be carried over.
 pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
@@ -814,6 +1019,17 @@ pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) ->
             }
         }
     }
+
+    // The creation date (rule A14). macOS and Windows keep one; the copy's is
+    // its own, so the original's is put on it. Linux has none to set.
+    #[cfg(any(target_os = "macos", windows))]
+    if let Err(e) = keep_creation_date(metadata, copy) {
+        lost.push(format!("the creation date ({e})"));
+    }
+
+    // Windows extra data streams ("file:stream") come with the copy itself:
+    // `std::fs::copy` is `CopyFileExW`, which copies every stream. Nothing here
+    // needs to (and no `unsafe` code does) copy them again.
 
     // Last: changing the owner can clear permission bits.
     let permissions = fault::at(Step::Details)
@@ -878,6 +1094,77 @@ mod tests {
 
     fn approve(_: &Path) -> Result<(), StepError> {
         Ok(())
+    }
+
+    /// A private file (0600, no list of its own) in a folder whose access
+    /// list passes "everyone may read" on to every new file. Either the save
+    /// succeeds and the saved file has no list of its own, or (macOS, where
+    /// the read-back showed the copy had the entry) it is refused with the
+    /// file as it was. Either way it stays 0600 and is never exposed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_passes_access_rules_on_never_exposes_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Folder::new();
+        std::fs::set_permissions(&f.file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if let Err(why) = crate::access_rules::add_entry(
+            f.dir.path(),
+            "everyone allow read,file_inherit",
+            "d:o::r",
+        ) {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let result = save(&f.target(), scribble, approve);
+        let mode = std::fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        match result {
+            Ok(()) => {}
+            Err(error) => {
+                // Only where the read-back of the copy showed it exposed.
+                assert!(std::env::consts::OS == "macos", "{error}");
+                assert!(
+                    error.to_string().contains("more than the file's own"),
+                    "{error}"
+                );
+                assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+            }
+        }
+        assert_eq!(
+            crate::access_rules::entries_on(&f.file),
+            0,
+            "{}",
+            crate::access_rules::rules_of(&f.file)
+        );
+        assert_eq!(f.entries(), 1);
+    }
+
+    /// A file with an access list of its own: either saved with the same list,
+    /// or (macOS, where the read-back of the copy shows the list did not come
+    /// across) refused with the file unchanged. Never saved with the list lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_its_own_access_list_is_saved_and_keeps_it() {
+        let f = Folder::new();
+        if let Err(why) =
+            crate::access_rules::add_entry(&f.file, "everyone allow read", "u:nobody:r")
+        {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let before = crate::access_rules::rules_of(&f.file);
+        match save(&f.target(), scribble, approve) {
+            Ok(()) => {
+                assert_eq!(std::fs::read(&f.file).unwrap(), b"half writ");
+                assert_eq!(crate::access_rules::rules_of(&f.file), before);
+            }
+            Err(error) => {
+                assert!(std::env::consts::OS == "macos", "{error}");
+                assert!(error.to_string().contains("carry them over"), "{error}");
+                assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+                assert_eq!(crate::access_rules::rules_of(&f.file), before);
+            }
+        }
     }
 
     #[test]

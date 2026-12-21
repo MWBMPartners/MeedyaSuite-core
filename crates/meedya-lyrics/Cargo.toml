@@ -2,6 +2,7 @@
 name = "meedya-lyrics"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,6 +11,7 @@ description = "Meedya Core — LRCLIB client, LRC parser/writer, and lyrics writ
 [dependencies]
 async-trait = "0.1"
 lofty = { workspace = true }
+meedya-lang = { workspace = true }
 meedya-metadata = { workspace = true }
 quick-xml = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -19,3 +21,4 @@ thiserror = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+tempfile = { workspace = true }

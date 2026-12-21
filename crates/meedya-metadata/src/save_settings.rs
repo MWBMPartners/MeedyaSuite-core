@@ -49,6 +49,31 @@ pub struct SaveSettings<'a> {
     /// and kind for as long as the app runs) and about each file detail that
     /// could not be kept. Warnings are also logged.
     pub on_warning: Option<&'a dyn Fn(&SaveWarning)>,
+    /// Leave a file unchanged when its drive cannot say how many names it has
+    /// (rule L5). Off by default; it can only make saving stricter. Where the
+    /// drive can neither count names nor lock files the file is always left
+    /// unchanged, whatever this says.
+    pub refuse_unknown_link_count: bool,
+    /// Leave a file unchanged when its drive cannot lock files (rule L5).
+    /// Off by default; it can only make saving stricter.
+    pub refuse_without_locks: bool,
+    /// Allow a cloud-only file (one listed here but held only by an online
+    /// service) to be opened and replaced (rule G3). Off by default. Turning
+    /// it on changes only that rule.
+    pub open_cloud_only: bool,
+    /// Where "this drive was already warned about" is kept between runs, so
+    /// that a limit is told once for as long as it is not changed, not once
+    /// per run. Without it, once per run.
+    pub warned: Option<&'a dyn WarnedStore>,
+}
+
+/// A durable memory of which drive limits the user has already been told about
+/// (see [`SaveSettings::warned`]). The key names the kind of limit and the
+/// drive. A store that cannot be read or written must say "not warned" and
+/// ignore the write: the user is then told again, never left uninformed.
+pub trait WarnedStore {
+    fn was_warned(&self, key: &str) -> bool;
+    fn mark_warned(&self, key: &str);
 }
 
 impl Default for SaveSettings<'_> {
@@ -65,6 +90,10 @@ impl Default for SaveSettings<'_> {
             two_step_publish: true,
             lock_wait: Duration::from_secs(30),
             on_warning: None,
+            refuse_unknown_link_count: false,
+            refuse_without_locks: false,
+            open_cloud_only: false,
+            warned: None,
         }
     }
 }
@@ -87,12 +116,23 @@ impl SaveSettings<'_> {
         };
         // Tests run side by side on one drive; each counts for itself.
         let drive = drive + &fault::drive_tag();
+        let kind = match &warning {
+            SaveWarning::LinkCountUnknown { .. } => "link-count-unknown",
+            SaveWarning::TwoStepPublish { .. } => "two-step-publish",
+            SaveWarning::NotLocked { .. } => "not-locked",
+            SaveWarning::DetailNotKept { .. } => "detail-not-kept",
+        };
+        let key = format!("{kind}@{drive}");
         let new = TOLD
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((std::mem::discriminant(&warning), drive));
-        if new {
+        let told_before = self.warned.is_some_and(|w| w.was_warned(&key));
+        if new && !told_before {
             self.report(warning);
+            if let Some(w) = self.warned {
+                w.mark_warned(&key);
+            }
         }
     }
 

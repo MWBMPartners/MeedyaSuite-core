@@ -78,6 +78,7 @@ impl Lyricsfile {
                 duration_ms: None,
                 offset_ms: None,
                 language: None,
+                language_original: None,
                 instrumental: false,
             },
             lines: Vec::new(),
@@ -142,7 +143,7 @@ impl Lyricsfile {
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(ref e)) => {
-                    match local_name(e.name().as_ref()) {
+                    match local_name(e.name().as_ref().as_bytes()) {
                         b"tt" => {
                             if document_language.is_none() {
                                 document_language = read_attr(e, b"xml:lang")?.or_else(|| {
@@ -205,11 +206,16 @@ impl Lyricsfile {
                         _ => {}
                     }
                 }
-                Ok(Event::Text(t)) => {
-                    let text = t
-                        .unescape()
-                        .map_err(|e| Error::Ttml(format!("text unescape failed: {e}")))?
-                        .into_owned();
+                Ok(ev @ (Event::Text(_) | Event::GeneralRef(_))) => {
+                    // quick-xml 0.42 reports `&amp;`, `&#38;` etc. as separate
+                    // GeneralRef events, so text and references are folded
+                    // into the same text handling here.
+                    let text = match &ev {
+                        Event::Text(t) => t.xml10_content().into_owned(),
+                        Event::GeneralRef(r) => resolve_general_ref(r)
+                            .map_err(|e| Error::Ttml(format!("text unescape failed: {e}")))?,
+                        _ => unreachable!(),
+                    };
                     if let Some(word) = current_word.as_mut() {
                         word.text.push_str(&text);
                     } else if current_line.is_some() {
@@ -226,7 +232,7 @@ impl Lyricsfile {
                     }
                 }
                 Ok(Event::End(ref e)) => {
-                    match local_name(e.name().as_ref()) {
+                    match local_name(e.name().as_ref().as_bytes()) {
                         b"iTunesMetadata" => {
                             in_itunes_metadata = false;
                         }
@@ -326,7 +332,7 @@ impl Lyricsfile {
                 }
                 Ok(Event::Empty(ref e)) => {
                     let qualified_name = e.name();
-                    let name = local_name(qualified_name.as_ref());
+                    let name = local_name(qualified_name.as_ref().as_bytes());
                     // Self-closing <p/> or <span/> — rare in Apple TTML
                     // but handle for spec compliance. A self-closing
                     // timed span has no inner text so it can't be a
@@ -365,8 +371,32 @@ impl Lyricsfile {
             buf.clear();
         }
 
-        if document_language.is_some() {
-            lf.metadata.language = document_language;
+        if let Some(raw) = document_language {
+            // LANG-002: a raw `xml:lang`/`lang` attribute value might be a
+            // full BCP 47 tag already, or an old three-letter code some
+            // TTML producers still write. Read it through the shared
+            // reader rather than storing whatever text was found as-is.
+            // - Recognised: stored in canonical form (`EN-gb` -> `en-GB`,
+            //   `eng` -> `en`), and nothing else is kept.
+            // - Not recognised (`zzz`, `English`, `en_GB`, an empty
+            //   attribute): the structured language is `und` — LANG-002:
+            //   "The structured value is `und`, and the original text
+            //   SHOULD be kept alongside" — and the attribute's text is
+            //   kept, exactly as found, in `language_original`, so nothing
+            //   the document said is lost and a person can fix it. Never a
+            //   guess at what was meant (COMPAT-040).
+            // (Until Codex's review r7 the unrecognised text itself was
+            // stored as the language, and this comment said it was
+            // "never replaced with `und`" — the opposite of LANG-002.)
+            // An absent attribute never reaches here: the language stays
+            // `None`.
+            match meedya_lang::from_legacy_three_letter(&raw) {
+                Some(tag) => lf.metadata.language = Some(tag.tag),
+                None => {
+                    lf.metadata.language = Some("und".to_string());
+                    lf.metadata.language_original = Some(raw);
+                }
+            }
         }
         if lyric_offset_ms.is_some() {
             lf.metadata.offset_ms = lyric_offset_ms;
@@ -398,6 +428,18 @@ struct PendingWord {
 
 /// Strip an XML namespace prefix (`tt:p` → `p`, `itunes:timing` →
 /// `timing`) so we match on the local name regardless of producer.
+/// Resolve an entity or character reference (`&amp;`, `&#38;`) to its text.
+/// Unknown named entities are an error, as unescaping them was before.
+fn resolve_general_ref(r: &quick_xml::events::BytesRef) -> std::result::Result<String, String> {
+    if let Some(c) = r.resolve_char_ref().map_err(|e| e.to_string())? {
+        return Ok(c.to_string());
+    }
+    let name: &str = r.as_ref();
+    quick_xml::escape::resolve_predefined_entity(name)
+        .map(str::to_string)
+        .ok_or_else(|| format!("unrecognized entity `{name}`"))
+}
+
 fn local_name(qualified: &[u8]) -> &[u8] {
     match qualified.iter().rposition(|&b| b == b':') {
         Some(idx) => &qualified[idx + 1..],
@@ -410,9 +452,9 @@ fn local_name(qualified: &[u8]) -> &[u8] {
 fn read_attr(elem: &BytesStart, name: &[u8]) -> Result<Option<String>> {
     for attr in elem.attributes() {
         let attr = attr.map_err(|e| Error::Ttml(format!("attribute parse failed: {e}")))?;
-        if attr.key.as_ref() == name {
+        if attr.key.as_ref().as_bytes() == name {
             let value = attr
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|e| Error::Ttml(format!("attribute unescape failed: {e}")))?
                 .into_owned();
             return Ok(Some(value));
@@ -750,6 +792,100 @@ mod tests {
     }
 
     // ------------------------------------------------------------
+    // `xml:lang` read through the LANG-002 reader (policy
+    // MWBM-MEDIA-LANG). Three cases: recognised (canonicalised, nothing
+    // else kept), unrecognised (`und`, with the original text kept in
+    // `language_original` — LANG-002; Codex review r7), and absent (stays
+    // absent).
+    // ------------------------------------------------------------
+
+    #[test]
+    fn xml_lang_recognised_value_is_stored_in_canonical_form() {
+        // `EN-gb` is recognised (it is a well-formed BCP 47 tag, just not
+        // in canonical case) and must be stored canonicalised.
+        let ttml = r#"<tt xml:lang="EN-gb"><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.metadata.language, Some("en-GB".into()));
+        // A recognised value keeps no second copy of the text.
+        assert_eq!(lf.metadata.language_original, None);
+    }
+
+    #[test]
+    fn xml_lang_old_three_letter_code_is_stored_in_canonical_form() {
+        // `eng` is an old ISO 639-2 code (LANG-002); the canonical BCP 47
+        // form is the two-letter `en`.
+        let ttml = r#"<tt xml:lang="eng"><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.metadata.language, Some("en".into()));
+        assert_eq!(lf.metadata.language_original, None);
+    }
+
+    #[test]
+    fn xml_lang_unrecognised_value_is_und_with_the_original_kept() {
+        // Codex's input (`zzz`: not a code, not a registered subtag, not
+        // local use), a language NAME, a locale name and an empty
+        // attribute. LANG-002: the structured value is `und`, and the
+        // original text is kept alongside — never stored as the language,
+        // never guessed at (COMPAT-040).
+        for raw in ["zzz", "not a real language", "English", "en_GB", ""] {
+            let ttml = format!(
+                r#"<tt xml:lang="{raw}"><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#
+            );
+            let lf = Lyricsfile::from_ttml(&ttml, "t", "a").unwrap();
+            assert_eq!(lf.metadata.language.as_deref(), Some("und"), "{raw:?}");
+            assert_eq!(
+                lf.metadata.language_original.as_deref(),
+                Some(raw),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn xml_lang_unrecognised_value_survives_yaml_and_a_recognised_one_adds_no_key() {
+        let unrecognised = Lyricsfile::from_ttml(
+            r#"<tt xml:lang="zzz"><body><div><p begin="00:00:01.000">hi</p></div></body></tt>"#,
+            "t",
+            "a",
+        )
+        .unwrap();
+        let yaml = unrecognised.to_yaml().unwrap();
+        assert!(yaml.contains("language: 'und'"), "got: {yaml}");
+        assert!(yaml.contains("language_original: 'zzz'"), "got: {yaml}");
+        let back = Lyricsfile::parse(&yaml).unwrap();
+        assert_eq!(back, unrecognised);
+
+        // The usual case writes no extra key. (Both language values are
+        // written in quotes since the stand-in review of revision 5 — see
+        // `Lyricsfile::to_yaml`.)
+        let recognised = Lyricsfile::from_ttml(
+            r#"<tt xml:lang="en"><body><div><p begin="00:00:01.000">hi</p></div></body></tt>"#,
+            "t",
+            "a",
+        )
+        .unwrap();
+        let yaml = recognised.to_yaml().unwrap();
+        assert!(yaml.contains("language: 'en'"), "got: {yaml}");
+        assert!(!yaml.contains("language_original"), "got: {yaml}");
+    }
+
+    #[test]
+    fn xml_lang_absent_stays_absent() {
+        let ttml = r#"<tt><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.metadata.language, None);
+        assert_eq!(lf.metadata.language_original, None);
+    }
+
+    // ------------------------------------------------------------
     // Syllable grouping tests (#60)
     // ------------------------------------------------------------
 
@@ -1042,5 +1178,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- Entity and character references (quick-xml 0.42 delivers them as
+    // separate events, so each place text is read has to put them back).
+    // Expectations come from the XML 1.0 standard: the five predefined
+    // entities and numeric references (decimal and hex) stand for one
+    // character each.
+
+    #[test]
+    fn entities_inside_word_timed_spans_are_resolved() {
+        let ttml = r#"<tt><body><div>
+            <p begin="00:00:01.000" end="00:00:04.000">
+                <span begin="00:00:01.000" end="00:00:01.500">Rock</span>
+                <span begin="00:00:01.500" end="00:00:02.000">&amp;</span>
+                <span begin="00:00:02.000" end="00:00:02.500">&lt;3</span>
+                <span begin="00:00:02.500" end="00:00:03.000">&quot;hi&quot;</span>
+                <span begin="00:00:03.000" end="00:00:04.000">it&apos;s</span>
+            </p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        let words: Vec<&str> = lf.lines[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["Rock", "&", "<3", "\"hi\"", "it's"]);
+        assert_eq!(lf.lines[0].text, "Rock & <3 \"hi\" it's");
+    }
+
+    #[test]
+    fn numeric_references_are_resolved_in_spans_and_lines() {
+        let ttml = r#"<tt><body><div>
+            <p begin="00:00:01.000" end="00:00:03.000">
+                <span begin="00:00:01.000" end="00:00:02.000">a&#38;b</span>
+                <span begin="00:00:02.000" end="00:00:03.000">c&#x26;d</span>
+            </p>
+            <p begin="00:00:04.000" end="00:00:05.000">x&#38;y &#x3c;z&#62;</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.lines[0].words[0].text, "a&b");
+        assert_eq!(lf.lines[0].words[1].text, "c&d");
+        assert_eq!(lf.lines[1].text, "x&y <z>");
+    }
+
+    #[test]
+    fn entities_in_attributes_are_resolved() {
+        // `&#x2d;` is a hyphen: the language reads back as `en-GB`.
+        let ttml = r#"<tt xml:lang="en&#x2d;GB"><body><div>
+            <p begin="00:00:01.000">hi</p>
+        </div></body></tt>"#;
+        let lf = Lyricsfile::from_ttml(ttml, "t", "a").unwrap();
+        assert_eq!(lf.metadata.language, Some("en-GB".into()));
+        assert_eq!(lf.metadata.language_original, None);
+    }
+
+    #[test]
+    fn escaped_apple_style_ttml_gives_the_same_text_as_the_plain_characters() {
+        // Golden check: the same song written with numeric references and
+        // written with the predefined names or plain characters (a bare `&`
+        // is not allowed in XML, so `&amp;` stays) must give identical results.
+        let escaped = r#"<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word"><body><div>
+            <p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.500">Guns</span> <span begin="00:00:01.500" end="00:00:01.800">&amp;</span> <span begin="00:00:01.800" end="00:00:02.400">Roses&apos;</span> <span begin="00:00:02.400" end="00:00:03.000">&#60;live&#x3E;</span></p>
+        </div></body></tt>"#;
+        let plain = escaped
+            .replace("&apos;", "'")
+            .replace("&#60;", "&lt;")
+            .replace("&#x3E;", "&gt;");
+        let a = Lyricsfile::from_ttml(escaped, "t", "a").unwrap();
+        let b = Lyricsfile::from_ttml(&plain, "t", "a").unwrap();
+        let texts = |lf: &Lyricsfile| -> Vec<String> {
+            lf.lines[0].words.iter().map(|w| w.text.clone()).collect()
+        };
+        assert_eq!(texts(&a), ["Guns", "&", "Roses'", "<live>"]);
+        assert_eq!(texts(&a), texts(&b));
+        assert_eq!(a.lines[0].text, "Guns & Roses' <live>");
+        assert_eq!(a.lines[0].text, b.lines[0].text);
     }
 }

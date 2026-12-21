@@ -5,6 +5,8 @@
 // Ported from MeedyaManager crates/mm-providers/src/identifiers/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,12 +14,13 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::{EIDR, PROVIDER_ID};
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{ProviderResult, SearchQuery};
 
-fn net_err(e: reqwest::Error) -> ProviderError {
-    ProviderError::NetworkError(e.to_string())
-}
+// net_err lives in providers::mod (see MeedyaSuite-core#80): centralised
+// so every provider redacts a reqwest error's query string uniformly.
+use super::{build_client, leading_year, net_err};
 
 fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
     ProviderError::Other(format!("parse error: {context}: {e}"))
@@ -39,6 +42,7 @@ pub struct EidrProvider {
     base_url: String,
     username: Option<String>,
     password: Option<String>,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl EidrProvider {
@@ -52,11 +56,25 @@ impl EidrProvider {
         base_url: impl Into<String>,
     ) -> Self {
         Self {
-            client: Client::new(),
+            // No provider-specific User-Agent needed here (EIDR
+            // authenticates via basic auth, not User-Agent); build_client
+            // applies the crate's shared default plus its timeout
+            // (MeedyaSuite-core#76).
+            client: build_client(""),
             base_url: base_url.into(),
             username,
             password,
+            limiter: default_limiter_for("eidr"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     /// True if both username and password are present.
@@ -100,10 +118,7 @@ impl EidrProvider {
         let record: EidrRecord =
             serde_json::from_str(body).map_err(|e| parse_err("EIDR response", e))?;
 
-        let year = record
-            .release_date
-            .as_deref()
-            .and_then(|d| d[..4.min(d.len())].parse::<u32>().ok());
+        let year = record.release_date.as_deref().and_then(leading_year);
 
         let director = record
             .extra
@@ -173,6 +188,8 @@ impl MetadataProvider for EidrProvider {
         );
 
         let url = format!("{}/EIDR/object/{}", self.base_url, eidr);
+        // Throttle against this provider's shared upstream budget (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&url)

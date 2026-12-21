@@ -5,6 +5,9 @@
 // Ported from MeedyaManager crates/mm-providers/src/identifiers/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,25 +15,91 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::{ISWC, PROVIDER_ID};
+use crate::lucene::phrase_clause;
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{ProviderResult, SearchQuery};
 
-fn net_err(e: reqwest::Error) -> ProviderError {
-    ProviderError::NetworkError(e.to_string())
-}
+// net_err lives in providers::mod (see MeedyaSuite-core#80): centralised
+// so every provider redacts a reqwest error's query string uniformly.
+use super::net_err;
 
 fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
     ProviderError::Other(format!("parse error: {context}: {e}"))
 }
 
+/// Normalise an ISWC to its compact, separator-free, uppercase form
+/// (`T` + 10 digits), e.g. `t-034.524.680-1` -> `T0345246801`.
+///
+/// This is the canonical internal representation; it is **not** the form
+/// MusicBrainz indexes — see [`format_iswc_dotted`].
+pub fn normalise_iswc(iswc: &str) -> String {
+    iswc.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Render an ISWC in MusicBrainz's stored display form,
+/// `T-DDD.DDD.DDD-C`, e.g. `T0345246801` -> `T-034.524.680-1`.
+///
+/// Returns `None` when `iswc` does not normalise to a well-formed ISWC
+/// (`T` followed by exactly 10 digits), so callers can fall back rather
+/// than emitting a malformed query.
+fn format_iswc_dotted(iswc: &str) -> Option<String> {
+    let n = normalise_iswc(iswc);
+    let digits = n.strip_prefix('T')?;
+    if digits.len() != 10 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!(
+        "T-{}.{}.{}-{}",
+        &digits[0..3],
+        &digits[3..6],
+        &digits[6..9],
+        &digits[9..10]
+    ))
+}
+
+/// Build the Lucene query string for an ISWC works lookup.
+///
+/// # Why the dotted display form
+///
+/// ISRC and ISWC are deliberately handled differently, because MusicBrainz
+/// indexes them differently. This is **live-verified** against
+/// `musicbrainz.org/ws/2/`, not inferred from documentation (MusicBrainz
+/// does not document the indexed form for either field):
+///
+/// | Field | Query form            | Live result |
+/// |-------|-----------------------|-------------|
+/// | ISRC  | `isrc:GBAYE0601498`   | matches     |
+/// | ISRC  | `isrc:GB-AYE-06-01498`| 0 results   |
+/// | ISWC  | `iswc:"T-304.031.869-8"` | matches  |
+/// | ISWC  | `iswc:T3040318698`    | 0 results   |
+/// | ISWC  | `iswc:"T-304031869-8"`| parse error |
+///
+/// So ISRCs are queried compact and ISWCs are queried in the punctuated
+/// display form MusicBrainz stores. Emitting the compact form here — or
+/// passing the caller's separators through unchanged — silently returns
+/// zero results.
+///
+/// The value is phrase-quoted so its `-` and `.` cannot be parsed as Lucene
+/// operators. If the input is too malformed to reformat, it falls back to
+/// phrase-quoting the uppercased input rather than emitting nothing.
+///
+/// Re-verify after the 2026-11-30 Solr 10 reindex (issue #69): no ticket
+/// announces an analyzer change for identifier fields, but the stored-form
+/// query is the safest bet either way and this is the one behaviour that
+/// cannot be confirmed until the new stack is live.
+fn build_iswc_query(iswc: &str) -> String {
+    let value = format_iswc_dotted(iswc).unwrap_or_else(|| iswc.to_uppercase());
+    phrase_clause("iswc", &value)
+}
+
 /// Validate ISWC format: `T-123456789-C` (T + 9 digits + check digit).
 /// Accepts the format with or without hyphens.
 pub fn validate_iswc(iswc: &str) -> bool {
-    let normalised: String = iswc
-        .to_uppercase()
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
+    let normalised = normalise_iswc(iswc);
     // Must be exactly 11 chars: T + 9 digits + 1 check digit
     normalised.len() == 11
         && normalised.starts_with('T')
@@ -41,11 +110,14 @@ pub fn validate_iswc(iswc: &str) -> bool {
 ///
 /// Endpoint: `https://musicbrainz.org/ws/2/work/?query=iswc:<ISWC>`
 /// Auth:     None (but User-Agent required)
-/// Limits:   50 RPM
+/// Limits:   ~1 req/sec — MusicBrainz's documented anonymous average, held
+///           as one `musicbrainz.org` budget shared with the sibling
+///           MusicBrainz-backed providers, not a per-provider allowance
 pub struct IswcProvider {
     client: Client,
     base_url: String,
     user_agent: String,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl IswcProvider {
@@ -61,13 +133,26 @@ impl IswcProvider {
             } else {
                 user_agent.clone()
             })
+            // Without an explicit timeout reqwest waits indefinitely; a
+            // stalled MusicBrainz connection would hang the caller's task.
+            .timeout(Duration::from_secs(30))
             .build()
             .expect("reqwest ClientBuilder failed — TLS initialisation error");
         Self {
             client,
             base_url: base_url.into(),
             user_agent,
+            limiter: default_limiter_for("iswc"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     fn configured(&self) -> bool {
@@ -175,12 +260,15 @@ impl MetadataProvider for IswcProvider {
 
         let limit = query.max_results.unwrap_or(10).to_string();
         let url = format!("{}/ws/2/work/", self.base_url);
+        // Throttle: musicbrainz.org allows ~1 req/sec on average, one
+        // budget shared with the sibling providers (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&url)
             .header("Accept", "application/json")
             .query(&[
-                ("query", &format!("iswc:{iswc}")),
+                ("query", &build_iswc_query(iswc)),
                 ("limit", &limit),
                 ("fmt", &"json".to_owned()),
             ])
@@ -260,6 +348,112 @@ mod tests {
                 .get(ISWC)
                 .and_then(serde_json::Value::as_str),
             Some("T0345246801")
+        );
+    }
+
+    /// Forward-compat fixture: the NEW relation shape MusicBrainz uses
+    /// going forward (`target-type` present, no `target` key). Our
+    /// `MbRelation` struct never reads `target`, so this must extract the
+    /// composer/title identically to the legacy shape below.
+    #[test]
+    fn iswc_provider_parse_works_new_relation_shape() {
+        let json = r#"{
+            "works": [{
+                "id": "mb-work-1",
+                "title": "Bohemian Rhapsody",
+                "iswcs": ["T0345246801"],
+                "relations": [{
+                    "type": "composer",
+                    "target-type": "artist",
+                    "artist": {"name": "Freddie Mercury"}
+                }]
+            }]
+        }"#;
+        let results = IswcProvider::parse_works("iswc", json).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title.as_deref(), Some("Bohemian Rhapsody"));
+        assert_eq!(results[0].artist.as_deref(), Some("Freddie Mercury"));
+    }
+
+    /// Forward-compat fixture: the LEGACY relation shape (`target` present,
+    /// no `target-type`) — proving we never depended on `target` either,
+    /// before or after the announced Solr 10 relationship-shape changes.
+    #[test]
+    fn iswc_provider_parse_works_legacy_relation_shape() {
+        let json = r#"{
+            "works": [{
+                "id": "mb-work-1",
+                "title": "Bohemian Rhapsody",
+                "iswcs": ["T0345246801"],
+                "relations": [{
+                    "type": "composer",
+                    "target": "artist-mbid-1234",
+                    "artist": {"name": "Freddie Mercury"}
+                }]
+            }]
+        }"#;
+        let results = IswcProvider::parse_works("iswc", json).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title.as_deref(), Some("Bohemian Rhapsody"));
+        assert_eq!(results[0].artist.as_deref(), Some("Freddie Mercury"));
+    }
+
+    #[test]
+    fn normalise_iswc_strips_separators_and_uppercases() {
+        assert_eq!(normalise_iswc("t-034.524.680-1"), "T0345246801");
+        assert_eq!(normalise_iswc("T-034524680-1"), "T0345246801");
+        assert_eq!(normalise_iswc("T0345246801"), "T0345246801");
+    }
+
+    #[test]
+    fn format_iswc_dotted_from_every_accepted_input_form() {
+        // Idempotent across compact, hyphen-only and already-dotted input.
+        for input in [
+            "T0345246801",
+            "T-034524680-1",
+            "T-034.524.680-1",
+            "t0345246801",
+        ] {
+            assert_eq!(
+                format_iswc_dotted(input).as_deref(),
+                Some("T-034.524.680-1"),
+                "input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_iswc_dotted_rejects_malformed_input() {
+        assert_eq!(format_iswc_dotted("X0345246801"), None); // wrong prefix
+        assert_eq!(format_iswc_dotted("T034524680"), None); // 9 digits
+        assert_eq!(format_iswc_dotted("T03452468012"), None); // 11 digits
+        assert_eq!(format_iswc_dotted("TABCDEFGHIJ"), None); // non-digits
+        assert_eq!(format_iswc_dotted(""), None);
+    }
+
+    #[test]
+    fn build_iswc_query_falls_back_to_quoted_uppercase_when_unformattable() {
+        // Malformed input still produces syntactically valid Lucene rather
+        // than nothing; validate_iswc gates this in practice.
+        assert_eq!(build_iswc_query("not-an-iswc"), r#"iswc:"NOT-AN-ISWC""#);
+    }
+
+    #[test]
+    fn build_iswc_query_is_idempotent_across_input_forms() {
+        let expected = r#"iswc:"T-034.524.680-1""#;
+        for input in ["T0345246801", "T-034524680-1", "T-034.524.680-1"] {
+            assert_eq!(build_iswc_query(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn build_iswc_query_emits_the_dotted_display_form() {
+        // Live-verified: MusicBrainz indexes ISWCs in the dotted display
+        // form. Compact and hyphen-only forms return 0 results / a parse
+        // error respectively.
+        assert_eq!(
+            build_iswc_query("T-034524680-1"),
+            r#"iswc:"T-034.524.680-1""#
         );
     }
 

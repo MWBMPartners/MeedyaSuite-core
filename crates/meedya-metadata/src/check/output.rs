@@ -191,13 +191,16 @@ const TOOL_PROBLEM: &[&str] = &[
 /// What Apple's ALAC encoder sets off: its files can end in an empty packet.
 const EMPTY_ALAC_PACKET: &str = "invalid samples per frame: 0";
 
-/// What FFmpeg 6.1 and 9 print after that one message.
+/// What FFmpeg 6.1, 9.0 and 9.1 print after that one message (9.1 words the
+/// last two lines without the error code).
 const AFTER_EMPTY_ALAC_PACKET: &[&str] = &[
     "Decoding error: Invalid data found when processing input",
     "Error processing packet in decoder: Invalid data found when processing input",
     "Decoder thread returned error: Invalid data found when processing input",
     "Task finished with error code: -1094995529 (Invalid data found when processing input)",
     "Terminating thread with return code -1094995529 (Invalid data found when processing input)",
+    "Task finished with error: Invalid data found when processing input",
+    "Terminating thread with error: Invalid data found when processing input",
 ];
 
 /// What FFmpeg 8.0 prints at the end of each Opus track of a Matroska or WebM
@@ -777,6 +780,14 @@ mod tests {
             "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Task finished with error code: -1094995529 (Invalid data found when processing input)",
             "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Terminating thread with return code -1094995529 (Invalid data found when processing input)",
         ];
+        // FFmpeg 9.1 leaves the error code out of the last two lines.
+        let nine_one = [
+            cause,
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Decoding error: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Error processing packet in decoder: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Task finished with error: Invalid data found when processing input",
+            "[aist#0:0/alac @ 0x2] [dec:alac @ 0x3] Terminating thread with error: Invalid data found when processing input",
+        ];
         let six = [
             cause,
             "[aist#0:0/alac @ 0x2] Decoding error: Invalid data found when processing input",
@@ -785,6 +796,11 @@ mod tests {
         ];
         assert!(lines(&nine).only_an_empty_alac_packet());
         assert!(lines(&six).only_an_empty_alac_packet());
+        assert!(lines(&nine_one).only_an_empty_alac_packet());
+        // The same wording from another decoder is still damage.
+        let mut other_decoder = nine_one.to_vec();
+        other_decoder.push("[aist#0:1/aac @ 0x2] [dec:aac @ 0x3] Terminating thread with error: Invalid data found when processing input");
+        assert!(!lines(&other_decoder).only_an_empty_alac_packet());
         for other in [
             // A second one, another count, and any other complaint.
             cause,

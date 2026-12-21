@@ -729,3 +729,44 @@ fn every_public_enum_leaves_room_for_new_cases() {
         }
     }
 }
+
+// ------------------------------------------------------------
+// Names written to MP4 files by `itunes_atom_name` (D-040)
+// ------------------------------------------------------------
+
+/// Every quoted name in `CommonTag::itunes_atom_name` must be listed in
+/// `tags.toml` (in the `itunes` group, spelled exactly the same). A name typed
+/// by hand there is a name the master list does not know, which breaks the rule
+/// that every label lives in that list.
+#[test]
+fn no_hand_typed_name_in_itunes_atom_name_is_unlisted() {
+    let source = read("src/common_tags.rs");
+    let start = source
+        .find("pub fn itunes_atom_name")
+        .expect("itunes_atom_name moved: update this test");
+    let body = &source[start..];
+    let end = body.find("pub fn vorbis_comment_name").unwrap();
+    let body = &body[..end];
+    let listed: BTreeSet<String> = bundled()
+        .all_atoms()
+        .iter()
+        .filter(|a| a.namespace == "com.apple.iTunes" && !a.is_alias)
+        .map(|a| a.name.to_string())
+        .collect();
+    let mut unlisted = Vec::new();
+    for line in body.lines() {
+        let code = line.split("//").next().unwrap();
+        let mut parts = code.split('"');
+        parts.next();
+        while let Some(name) = parts.next() {
+            if !listed.contains(name) {
+                unlisted.push(name.to_string());
+            }
+            parts.next();
+        }
+    }
+    assert!(
+        unlisted.is_empty(),
+        "names typed by hand in itunes_atom_name but not in tags.toml: {unlisted:?}"
+    );
+}

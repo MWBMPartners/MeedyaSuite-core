@@ -5,6 +5,8 @@
 // Ported from MeedyaManager crates/mm-providers/src/music/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,12 +14,14 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::{CONTENT_ADVISORY, DURATION_SECS, PROVIDER_ID};
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{CoverArtInfo, ProviderResult, SearchQuery};
 
-fn net_err(e: reqwest::Error) -> ProviderError {
-    ProviderError::NetworkError(e.to_string())
-}
+// net_err lives in providers::mod (see MeedyaSuite-core#80): centralised
+// so every provider redacts a reqwest error's query string uniformly,
+// even ones like this that authenticate via header rather than query.
+use super::{build_client, leading_year, net_err};
 
 fn parse_err(context: &str, e: impl std::fmt::Display) -> ProviderError {
     ProviderError::Other(format!("parse error: {context}: {e}"))
@@ -50,6 +54,7 @@ pub struct SpotifyProvider {
     base_url: String,
     client_id: Option<String>,
     client_secret: Option<String>,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl SpotifyProvider {
@@ -66,11 +71,25 @@ impl SpotifyProvider {
         base_url: impl Into<String>,
     ) -> Self {
         Self {
-            client: Client::new(),
+            // No provider-specific User-Agent needed here (Spotify
+            // authenticates via OAuth2 bearer token); build_client applies
+            // the crate's shared default plus its timeout
+            // (MeedyaSuite-core#76).
+            client: build_client(""),
             base_url: base_url.into(),
             client_id,
             client_secret,
+            limiter: default_limiter_for("spotify"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     fn configured(&self) -> bool {
@@ -94,6 +113,9 @@ impl SpotifyProvider {
                     reason: "No client_secret".into(),
                 })?;
 
+        // The token endpoint spends from the same Spotify budget as the
+        // search below — both sends are throttled (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let resp = self
             .client
             .post("https://accounts.spotify.com/api/token")
@@ -183,7 +205,7 @@ impl SpotifyProvider {
                     .album
                     .as_ref()
                     .and_then(|a| a.release_date.as_deref())
-                    .and_then(|d| d[..4.min(d.len())].parse::<u32>().ok());
+                    .and_then(leading_year);
                 let cover_art = track
                     .album
                     .as_ref()
@@ -292,6 +314,8 @@ impl MetadataProvider for SpotifyProvider {
         );
 
         let limit = query.max_results.unwrap_or(10).to_string();
+        // Throttle against this provider's shared upstream budget (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&url)

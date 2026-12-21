@@ -311,27 +311,12 @@ fn other_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<Strin
     lost
 }
 
-/// `None`: it cannot be told.
+/// `None`: it cannot be told. Read with `exacl`, so no `unsafe` code is needed.
 #[cfg(target_os = "macos")]
 fn has_access_list(path: &Path) -> Option<bool> {
-    use std::ffi::{c_char, c_int, c_uint, c_void, CString};
-    use std::os::unix::ffi::OsStrExt;
-    const ACL_TYPE_EXTENDED: c_uint = 0x100;
-    extern "C" {
-        fn acl_get_file(path: *const c_char, kind: c_uint) -> *mut c_void;
-        fn acl_free(list: *mut c_void) -> c_int;
-    }
-    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `name` is a NUL-ended string that outlives the call.
-    let list = unsafe { acl_get_file(name.as_ptr(), ACL_TYPE_EXTENDED) };
-    if list.is_null() {
-        // "No such entry": the file has no list.
-        let none = io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
-        return none.then_some(false);
-    }
-    // SAFETY: `list` came from `acl_get_file` and is freed once.
-    unsafe { acl_free(list) };
-    Some(true)
+    exacl::getfacl(path, None)
+        .ok()
+        .map(|entries| !entries.is_empty())
 }
 
 #[cfg(windows)]

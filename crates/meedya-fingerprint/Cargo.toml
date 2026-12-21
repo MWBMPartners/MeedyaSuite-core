@@ -2,6 +2,7 @@
 name = "meedya-fingerprint"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -35,3 +36,6 @@ default = []
 #
 # See MWBMPartners/MeedyaDL#353 Phase 3 for the consumer migration.
 chromaprint = ["dep:rusty-chromaprint", "dep:symphonia", "dep:base64"]
+
+[dev-dependencies]
+wiremock = { workspace = true }

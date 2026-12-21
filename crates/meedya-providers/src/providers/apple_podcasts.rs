@@ -5,6 +5,8 @@
 // Ported from MeedyaManager crates/mm-providers/src/podcasts/mod.rs
 // under MeedyaSuite-core#12 / MeedyaManager#136.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -12,20 +14,26 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::extra_keys::PROVIDER_ID;
+use crate::rate_limiter::{default_limiter_for, ProviderRateLimiter};
 use crate::traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 use crate::types::{CoverArtInfo, ProviderResult, SearchQuery};
+
+use super::{build_client, leading_year, net_err};
 
 /// Searches Apple Podcasts via the iTunes Search API.
 ///
 /// Endpoint: `https://itunes.apple.com/search?media=podcast`
 /// Auth:     None (public API)
-/// Limits:   20 RPM (conservative)
+/// Limits:   20 RPM — Apple's documented iTunes Search figure, held as one
+///           `itunes.apple.com` budget shared with every other Apple
+///           provider on that endpoint, not a per-provider allowance
 pub struct ApplePodcastsProvider {
     client: Client,
     base_url: String,
     /// Whether the provider should respond to queries (test hook).
     pub(crate) enabled: bool,
     country: String,
+    limiter: Arc<ProviderRateLimiter>,
 }
 
 impl ApplePodcastsProvider {
@@ -37,11 +45,24 @@ impl ApplePodcastsProvider {
     /// Create a provider with a custom base URL (for test mocking).
     pub fn with_base_url(country: impl Into<String>, base_url: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
+            // No provider-specific User-Agent needed here (iTunes Search
+            // requires none); build_client applies the crate's shared
+            // default plus its timeout (MeedyaSuite-core#76).
+            client: build_client(""),
             base_url: base_url.into(),
             enabled: true,
             country: country.into(),
+            limiter: default_limiter_for("apple_podcasts"),
         }
+    }
+
+    /// Replace the shared default rate limiter (see [`default_limiter_for`])
+    /// with a caller-supplied one — an app-wide budget held in a
+    /// [`crate::rate_limiter::RateLimiterRegistry`], a paid tier or a
+    /// self-hosted mirror with no such limit, or a permissive limiter in tests.
+    pub fn with_rate_limiter(mut self, limiter: Arc<ProviderRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     /// Parse an iTunes podcast search response into `ProviderResult`s.
@@ -97,10 +118,7 @@ impl ApplePodcastsProvider {
                     });
                 }
 
-                let year = r
-                    .release_date
-                    .as_deref()
-                    .and_then(|d| d[..4.min(d.len())].parse::<u32>().ok());
+                let year = r.release_date.as_deref().and_then(leading_year);
 
                 let mut result = ProviderResult::new(provider_name);
                 result.title = r.collection_name; // Podcast name
@@ -193,6 +211,9 @@ impl MetadataProvider for ApplePodcastsProvider {
 
         let limit = query.max_results.unwrap_or(20).to_string();
         let url = format!("{}/search", self.base_url);
+        // Throttle: one itunes.apple.com budget shared across every
+        // Apple provider pointed at this endpoint (MeedyaSuite-core#94).
+        self.limiter.wait_until_ready().await;
         let response = self
             .client
             .get(&url)
@@ -205,7 +226,7 @@ impl MetadataProvider for ApplePodcastsProvider {
             ])
             .send()
             .await
-            .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
+            .map_err(net_err)?;
 
         if !response.status().is_success() {
             return Err(ProviderError::NetworkError(format!(
@@ -214,10 +235,7 @@ impl MetadataProvider for ApplePodcastsProvider {
             )));
         }
 
-        let body = response
-            .text()
-            .await
-            .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
+        let body = response.text().await.map_err(net_err)?;
         Self::parse_podcasts("apple_podcasts", &body)
     }
 }

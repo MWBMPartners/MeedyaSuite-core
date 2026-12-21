@@ -751,6 +751,10 @@ fn recovered(w: &World, context: &str) {
     let new = w.one_file(context);
     assert!(w.store.records().unwrap().is_empty(), "{context}");
     for left in w.temporaries() {
+        // A lock file holds only its owner record.
+        if left.extension().is_some_and(|e| e == "lock") {
+            continue;
+        }
         let bytes = std::fs::read(&left).unwrap();
         assert!(
             NEW.starts_with(&bytes) || bytes == w.old,

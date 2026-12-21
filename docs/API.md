@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-11-30 (issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -14,10 +14,13 @@
 
 - [Workspace overview](#workspace-overview)
 - [Crate APIs](#crate-apis)
+  - [`meedya-analysis-block`](#meedya-analysis-block)
   - [`meedya-codecs`](#meedya-codecs)
   - [`meedya-core`](#meedya-core)
   - [`meedya-db`](#meedya-db)
+  - [`meedya-audio-analysis`](#meedya-audio-analysis)
   - [`meedya-fingerprint`](#meedya-fingerprint)
+  - [`meedya-lang`](#meedya-lang)
   - [`meedya-library-import`](#meedya-library-import)
   - [`meedya-lyrics`](#meedya-lyrics)
   - [`meedya-metadata`](#meedya-metadata)
@@ -34,23 +37,64 @@
 
 All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed.
 
-| Crate | Public modules | Tests | Stability |
+| Crate | Public modules | Tests (`--all-features`, macOS) | Stability |
 |---|---|---|---|
+| `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 18 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
-| `meedya-db` | `client`, `export`, `models` | 3 | Foundation stable; specific endpoints may evolve |
-| `meedya-fingerprint` | `acoustid`, `replaygain` | 6 | Stable |
+| `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
+| `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 68 | Experimental |
+| `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 17 | Stable |
+| `meedya-lang` | `tag`, `canonical`, `roles`, `tracks`, `presentation`, `matching`, `select`, `sidecar` | 120 | Stable — fixture-conformance tested against `tests/fixtures/bcp47-language-policy-v1.json` (290 cases) |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
-| `meedya-lyrics` | `embed`, `lrc`, `lyrics`, `provider`, `sidecar` | 15 | Stable (plain + synced via SYLT for ID3v2) |
-| `meedya-metadata` | `check`, `codec_tags`, `common_tags`, `json_path`, `migration`, `names`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 401 | Stable (two co-existing surfaces); `check` is new |
-| `meedya-providers` | `cover_art`, `credentials`, `match_scoring`, `rate_limiter`, `traits`, `types` | 27 | Stable foundation; specific provider implementations may evolve |
-| `meedya-tags-extended` | `io`, `mik`, `model`, `standard` | 61 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
+| `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 705 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
+| `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
+| `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 912 tests passing, 1 ignored** (2026-12-01, all features, with FFmpeg present; only the `meedya-metadata` row was recounted). This is the macOS count; the automatic checks pass 911 on Linux and 889 on Windows, because some tests exist only on some systems.
+**Total: 1358 tests** with default features, **1548** with `--all-features` (the CI configuration), on the Linux CI machine; macOS runs 8 more (1366 and 1556), because 8 tests exist only there. Nothing fails where it was measured, and one test is ignored. Windows: not measured here.
+
+> Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
+>
+> Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
+
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1556 on macOS, 1548 on the Linux CI machine). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1358 on the Linux CI machine.
 
 ---
 
 ## Crate APIs
+
+### `meedya-analysis-block`
+
+The one shared implementation of the block kept in `.meedyameta` entries under
+`extensions["com.meedyasuite.analysis"]` (MeedyaMuxer D-348, D-388, D-389). Compressed, scrambled
+with a key built into MeedyaSuite products, sealed with a keyed check. **Not encryption**: anyone
+with the key can read or forge a block; it holds only whole numbers about pictures and sound, and a
+block that passes its check is still untrusted. Format: [`docs/specs/analysis-block.md`](specs/analysis-block.md).
+
+```rust
+pub type Summary = serde_json::Value;                 // an object that passes check_payload
+pub fn encode_block(summary: &Summary, nonce: Option<[u8; 16]>) -> Result<String, BlockError>;
+pub fn decode_block(text: &str) -> Result<Summary, BlockError>;
+pub fn canonical_payload(v: &serde_json::Value) -> Result<Vec<u8>, BlockError>;
+pub fn check_payload(v: &serde_json::Value) -> Result<(), BlockError>;
+pub fn uses_test_key() -> bool;                        // true: built with the PUBLIC test key
+pub fn key_id() -> u8;
+pub enum BlockError { NotABlock, NewerVersion, UnknownKey, BadTag, TooLarge, BadCompression, BadPayload, NoRandom }
+impl BlockError { pub fn reason(&self) -> &'static str }   // "not-a-block" ... "bad-payload" ("no-random": writing only)
+pub const MAX_BLOCK_BYTES: usize = 262_144;           pub const MAX_UNPACKED_BYTES: usize = 4_194_304;
+```
+
+`nonce` is for tests and vectors; pass `None` in products. The key is added at build time from the
+file named by `MEEDYA_ANALYSIS_KEY_FILE` (never in the repository); without it the crate uses the
+public test key (feature `test-key`, on by default).
+
+Helper program for non-Rust apps: `meedya-analysis-block encode` (JSON on stdin, base64 block on
+stdout) and `meedya-analysis-block decode` (block on stdin, canonical JSON on stdout). Exit 0 on
+success; on refusal exit 3 with only the reason word on stderr; `usage` exit 2; `no-random` exit 4.
+Size-optimised build: `cargo build --profile release-helper -p meedya-analysis-block`.
+
+---
 
 ### `meedya-codecs`
 
@@ -86,14 +130,16 @@ pub use video_codec::VideoCodec;                           // 21+ variants
 #### Typical usage
 
 ```rust
+use std::path::Path;
 use meedya_codecs::{AudioCodec, ContainerFormat, ffprobe};
 
-// Detect codec from a file
-let info = ffprobe::probe("/path/to/song.m4a")?;
-let codec = info.audio_codec(); // Option<AudioCodec>
+// Detect codec from a file (async; needs the resolved ffprobe binary path —
+// see the `tool_path` module)
+let info = ffprobe::detect_audio_info(&ffprobe_bin, Path::new("/path/to/song.m4a")).await;
+let codec = info.and_then(|i| ffprobe::resolve_codec(&i)); // Option<AudioCodec>
 
 // Check container compatibility
-let is_compatible = ContainerFormat::M4a.supports_audio(AudioCodec::Alac);
+let is_compatible = ContainerFormat::M4a.supports_audio_codec(AudioCodec::Alac);
 ```
 
 ---
@@ -135,7 +181,7 @@ pub use meedya_library_import as library_import;
 
 ```rust
 // With default features
-pub use meedya_metadata::{CommonTag, MetadataError, TagRegistry};
+pub use meedya_metadata::{CommonTag, IdentifierType, MetadataError, TagRegistry};
 pub use meedya_codecs::{AudioCodec, ChannelConfig, CodecRegistry, ContainerFormat, SpatialType};
 pub use meedya_providers::{CredentialStore, MetadataProvider, ProviderCapabilities,
                             ProviderRateLimiter, ProviderResult, SearchQuery};
@@ -176,9 +222,81 @@ Export trait that downstream apps implement to persist `Track`/`Album`/`Artist` 
 
 ---
 
+### `meedya-audio-analysis`
+
+Works out a track's tempo (beats per minute) and musical key by listening to the audio itself. Returns what it found and how sure it is — writing tags is the caller's job, as with `meedya-fingerprint`.
+
+**Stability: Experimental.** The confidence figures have been calibrated against generated test signals, not against a large body of real music, so the thresholds may move.
+
+#### The rule that shapes the whole crate
+
+**It refuses rather than guesses.** A wrong tempo written into somebody's music is worse than none at all: it is hard to notice, annoying to undo, and other software will simply trust it. So every answer comes with a confidence, and the caller is expected to write nothing below a threshold. Noise, silence, and a track that genuinely could be read as either 70 or 140 beats per minute all come back with low confidence by design.
+
+The caller should also **read any tempo already in the file first and skip the analysis entirely if one is present**. Somebody who beat-matched a track by hand has better information than any detector, and skipping saves the work as well.
+
+#### Public re-exports
+
+```rust
+pub use error::AnalysisError;
+pub use key::KeyEstimate;
+pub use signal::MonoSignal;
+pub use tempo::TempoEstimate;
+pub use {AudioAnalyser, AudioAnalysis, detect_key, detect_tempo};
+pub use {DEFAULT_MAX_ANALYSIS_SECONDS, DEFAULT_MAX_BPM, DEFAULT_MIN_BPM};
+```
+
+#### `AudioAnalyser`
+
+```rust
+impl AudioAnalyser {
+    pub fn new() -> Self;
+    pub fn with_max_duration(self, seconds: f64) -> Self;
+    pub fn with_tempo_range(self, min_bpm: f64, max_bpm: f64) -> Self;
+    pub fn with_tempo(self, enabled: bool) -> Self;
+    pub fn with_key(self, enabled: bool) -> Self;
+
+    #[cfg(feature = "decode")]
+    pub fn analyse_file(&self, path: &Path) -> Result<AudioAnalysis, AnalysisError>;
+    pub fn analyse_samples(&self, interleaved: &[f32], channels: u16, sample_rate: u32)
+        -> Result<AudioAnalysis, AnalysisError>;
+}
+```
+
+**These are ordinary functions, not `async`.** The work is entirely processor-bound and never waits for anything. An `async` function that computes without pausing blocks the worker thread it lands on for its whole duration, while its signature tells the caller it is cheap to await. Async callers should use `spawn_blocking`, exactly as they already do for `meedya-fingerprint`'s fingerprint generation.
+
+#### What comes back
+
+```rust
+pub struct AudioAnalysis {
+    pub tempo: Option<TempoEstimate>,
+    pub key: Option<KeyEstimate>,
+    pub analysed_seconds: f64,
+    pub truncated: bool,
+    pub working_sample_rate: u32,
+}
+```
+
+`None` means "could not work it out at all". `Some` with a low confidence means "worked something out, but do not trust it". They are deliberately not two separate optional fields, so a value without a confidence cannot be represented.
+
+`TempoEstimate` carries `bpm`, `confidence`, and three diagnostics — `prominence`, `segment_agreement`, and an optional `rival_bpm`/`rival_score`. The rival is the other tempo the audio could plausibly be, which is what makes an ambiguous track visibly ambiguous rather than silently halved.
+
+`KeyEstimate` carries a `MusicalKey` from `meedya-tags-extended` — not a string, so it round-trips traditional, Camelot and Open Key notation and matches what the tag writer takes. Plus `confidence`, the raw `correlation`, the `runner_up` key, and `tuning_cents` for recordings that are not at concert pitch.
+
+#### Honest expectations
+
+Key detection by this method is roughly **65 to 75% accurate on real polyphonic music**. Combined with the refusal rule, that means **a large share of real tracks will come back with no key**. That is correct behaviour, not a shortfall — but it does mean key should not be expected on most tracks.
+
+Tempo is considerably more reliable on music with clear percussion, and correspondingly less so on ballads, ambient and classical, where low confidence is the honest answer.
+
+#### Features
+
+`decode` (**on by default**) brings in the audio decoder so `analyse_file` works. Turn it off if you already have decoded samples in hand and only want `analyse_samples` — that skips compiling the decoding stack entirely.
+
+Note that the decoder has no Opus support, and high-efficiency AAC decodes as its core layer, so expect reduced bandwidth there. Neither affects the analysis, which only looks below 5 kHz.
+
 ### `meedya-fingerprint`
 
-Audio fingerprinting and loudness analysis. Returns analysis results — callers handle tag-writing (typically via `meedya-metadata::tag_io::write_acoustid_tags` and `write_replaygain_tags`).
+Audio fingerprinting and loudness analysis. Returns analysis results — callers handle tag-writing (typically via `meedya-metadata::tag_io::write_acoustid_tags` and `write_replaygain_tags`; on an M4A file both are refused, because an M4A file has no atom for the AcoustID item or the reference loudness they always write — write the other fields with `write_tags` there).
 
 #### Public re-exports
 
@@ -186,17 +304,279 @@ Audio fingerprinting and loudness analysis. Returns analysis results — callers
 pub use acoustid::{AcoustIdClient, AcoustIdResult};
 pub use error::FingerprintError;
 pub use replaygain::{
-    AlbumGainResult, ReplayGainAnalyzer, ReplayGainResult, DEFAULT_REFERENCE_LEVEL
+    AlbumGainResult, ReplayGainAnalyzer, ReplayGainResult,
+    DEFAULT_REFERENCE_LEVEL, DEFAULT_ANALYSIS_TIMEOUT
 };
 ```
 
 #### `AcoustIdClient`
 
-AcoustID API client with built-in rate limiting (3 requests/second per the AcoustID terms). Returns `AcoustIdResult` containing matched MusicBrainz recording IDs and scores. Uses pure-Rust Chromaprint via `rusty-chromaprint` — no `fpcalc` binary required.
+AcoustID API client with built-in rate limiting (3 requests/second per the AcoustID terms). Returns `AcoustIdResult` containing matched MusicBrainz recording IDs and scores.
+
+`AcoustIdClient` itself only performs the HTTP lookup — it takes an already-computed fingerprint string. Producing that fingerprint is a **separate, non-default** step: see `chromaprint` below.
+
+```rust
+impl AcoustIdClient {
+    pub fn new(api_key: String) -> Self;
+    pub fn with_base_url(api_key: String, base_url: impl Into<String>) -> Self;
+    pub async fn lookup(&self, fingerprint: &str, duration_secs: u32) -> Result<AcoustIdResult, FingerprintError>;
+    pub async fn rate_limit_delay();
+}
+```
+
+`with_base_url` points the client at a caller-supplied endpoint instead of the real `api.acoustid.org` — useful for test mocking (e.g. against a `wiremock` server). `new` is unchanged and delegates to it with the real API URL, mirroring the `with_base_url` convention used throughout `meedya-providers`.
+
+**Lookups are POST, not GET (#87).** `lookup` sends `client`, `meta`, `fingerprint` and `duration` as a form-encoded POST body, not as a GET query string. A compressed Chromaprint fingerprint scales with track duration, and DJ mixes / continuous albums — core MeedyaSuite content — routinely produce base64 blobs that reach several KB, well past the ~8KB URL length many proxies and CDNs cap. AcoustID's own docs direct clients to POST for fingerprint lookups. This also moves the API key out of the URL entirely (it now travels in the body, not a `client` query parameter), which is strictly better for the #80 leak class than a key sitting in a URL that gets logged, cached, or captured by an intermediary. Response parsing, `NoMatch` handling and score semantics are unchanged — this was a transport-only change.
+
+#### `chromaprint` — fingerprint generation (opt-in feature)
+
+Fingerprint generation is **not** compiled in by default (`meedya-fingerprint`'s `Cargo.toml` declares `default = []`). It is gated behind the `chromaprint` Cargo feature, which pulls in `rusty-chromaprint` (pure-Rust Chromaprint port) + `symphonia` (pure-Rust audio decode) + `base64` — a real compile-time and binary-size cost that consumers who only want the AcoustID HTTP client or the ReplayGain analyser shouldn't have to pay:
+
+```toml
+meedya-fingerprint = { git = "https://github.com/MWBMPartners/MeedyaSuite-core", features = ["chromaprint"] }
+```
+
+With the feature enabled, the crate root additionally exposes:
+
+```rust
+#[cfg(feature = "chromaprint")]
+pub use chromaprint::generate_fingerprint;
+```
+
+No external `fpcalc` binary is required either way — this is the path that enables AcoustID support on platforms (e.g. ARM Linux) where no `fpcalc` binaries exist. `meedya-core` does **not** forward this feature — a consumer going through the facade needs `meedya-fingerprint` as a direct dependency to opt in. See MWBMPartners/MeedyaDL#353 Phase 3 for the consumer migration.
 
 #### `ReplayGainAnalyzer`
 
 EBU R128 loudness measurement. Computes track gain + peak; aggregates multiple tracks into `AlbumGainResult` for album-mode normalisation. Reference level defaults to `DEFAULT_REFERENCE_LEVEL` (-18 LUFS).
+
+```rust
+pub const DEFAULT_ANALYSIS_TIMEOUT: Duration; // 600s
+impl ReplayGainAnalyzer {
+    pub fn with_reference_level(self, level: f64) -> Self;
+    pub fn with_timeout(self, timeout: Duration) -> Self;
+}
+```
+
+**Subprocess timeout.** `analyze_track` shells out to FFmpeg, and that call is bounded by
+`DEFAULT_ANALYSIS_TIMEOUT` (10 minutes), overridable with `with_timeout`. On expiry the
+child is **SIGKILLed** (`kill_on_drop`) rather than left running, and the call returns
+`FingerprintError::FfmpegTimeout { seconds }`.
+
+The default is deliberately far longer than the 30s used by `meedya-codecs`' `ffprobe` /
+`mediainfo` wrappers: `ebur128` decodes the *entire* file, so a two-hour DJ mix on a slow
+volume can legitimately take minutes, whereas `ffprobe` only reads headers. Tune it with
+`with_timeout` if your media profile differs — library code cannot know it.
+
+`FingerprintError::FfmpegTimeout` is distinct from `FfmpegError` precisely so callers can
+retry a timeout with a longer limit, which is sensible, without also retrying a genuine
+FFmpeg failure, which is not.
+
+> `FingerprintError` is a non-exhaustive-in-practice error enum; adding `FfmpegTimeout` will
+> break a downstream `match` that enumerates every variant without a `_` arm.
+
+**Non-UTF-8 paths** are supported — the file path is passed to FFmpeg as an `OsStr`, so
+media under a path that is not valid UTF-8 analyses normally.
+
+---
+
+### `meedya-lang`
+
+The shared Rust implementation of policy **MWBM-MEDIA-LANG** — see
+[`docs/standards/media-language-bcp47-policy.md`](../docs/standards/media-language-bcp47-policy.md)
+for the normative rules. Identifies, orders, matches and selects languages for audio tracks,
+subtitle tracks, lyrics, translations and multilingual metadata. Synchronous, no I/O, no
+network — the only dependencies are `serde` (derives on the public data types, so an app can
+store them or send them over IPC) and `serde_json` (to parse the reference data compiled into
+the crate, `docs/standards/data/bcp47-language-data-v1.json`, embedded byte-for-byte via
+`include_str!`).
+
+**Two orders, kept as two separate algorithms on purpose**: [`canonical::sort_canonical`] is
+Part A, the order things are *stored* in (a file, a database) — it depends only on the
+language tags, so every machine agrees. [`presentation::sort_for_presentation`] is Part B, the
+order a *menu* shows to a person — it depends on their preferences and interface language, and
+must never be written back into stored content. The policy forbids implementing both with one
+comparison function, and this crate doesn't.
+
+#### Public re-exports
+
+```rust
+pub use canonical::{sort_canonical, LanguageItem};
+pub use matching::{match_tags, MatchLevel, TagMatch};
+pub use presentation::{
+    label, sort_for_presentation, subtitle_menu, Accessibility, MenuEntry, PresentationContext,
+    PresentationItem, PresentationKind,
+};
+pub use roles::{role_rank, Role, RoleItem, TrackType, UnknownWordError};
+pub use select::{
+    compare_identifiers, select_audio, select_subtitle, DuplicateIdentifierError, SelectableTrack,
+    SubtitleMode,
+};
+pub use sidecar::{build_sidecar_name, parse_sidecar_name, InvalidSidecarNumber, SidecarParts};
+pub use tag::{
+    canonicalise, from_legacy_three_letter, from_legacy_three_letter_all, from_posix_locale,
+    iso639_2_code, iso639_2_write, Extension, Iso639Form, Iso639Write, LanguageTag, TagKind,
+    TagNote,
+};
+pub use tracks::{sort_tracks, TrackItem};
+pub use embedded_data_version; // the reference-data version this build was compiled against
+```
+
+#### The item traits
+
+```rust
+pub trait LanguageItem { fn language(&self) -> &LanguageTag; fn is_original(&self) -> bool { false } }
+pub trait RoleItem: LanguageItem { fn roles(&self) -> &[Role] { &[] } }
+pub trait TrackItem: RoleItem { fn track_type(&self) -> TrackType; }
+pub trait PresentationItem: RoleItem { fn kind(&self) -> Option<PresentationKind> { None } }
+pub trait SelectableTrack: RoleItem {
+    type Id: Clone + Eq + Hash + AsRef<str>;
+    fn id(&self) -> Self::Id;
+    fn is_default(&self) -> bool { false }
+}
+```
+
+`language()`, `is_original()` and `roles()` are each declared exactly once, so one app track
+type can implement `TrackItem`, `PresentationItem` and `SelectableTrack` together and still call
+`track.roles()` without naming a trait. **Breaking change (policy revision 4):** before it,
+all three traits declared their own `roles()` and `SelectableTrack` its own `language()` and
+`is_original()`. An implementation now writes `impl LanguageItem` + `impl RoleItem` (an empty
+`impl RoleItem for T {}` for an item with no roles) and drops those methods from the other
+impls.
+
+#### Key modules
+
+- **`tag`** — `canonicalise(&str) -> LanguageTag` (LANG-001, never panics: anything not a
+  well-formed tag comes back `TagKind::Malformed` with its trimmed text kept, not guessed at).
+  `from_legacy_three_letter` reads an old ISO 639-2 field (LANG-002 — `eng` → `en`, `fre-ca` →
+  `fr-CA`, `XXX` → `und`, unrecognised → `None`); for a field holding several null-separated
+  values it gives the first (the primary language), and `from_legacy_three_letter_all` gives
+  every one as `Vec<Option<LanguageTag>>` — one entry per value, in order, `None` for an
+  unrecognised one, entry 0 always equal to what `from_legacy_three_letter` returns.
+  `from_posix_locale` converts an OS locale name (LANG-004 — `en_US.UTF-8` → `en-US`; only
+  LANG-001's four whitespace characters are trimmed, so a no-break space makes it malformed).
+  `iso639_2_code`/`iso639_2_write` produce the bibliographic/terminology forms for writing an old
+  three-letter field back out (TRACK-070; only a three-letter `qaa`–`qtz` code is written as
+  itself — `qb` writes `und`). A `TagNote` on `LanguageTag.notes` records anything worth telling
+  a person about a tag — an unregistered subtag, one deprecated with no replacement, one replaced
+  during canonicalisation — without ever refusing to use the tag itself. `LanguageTag` equality
+  and hashing use `tag` and `kind` only, never `notes` (so `canonicalise("iw") ==
+  canonicalise("he")`); an ordinary tag ending in a private-use part keeps it in
+  `private_use` (`en-x-foo` → `["foo"]`).
+- **`canonical`** — Part A's comparator: `sort_canonical<T: LanguageItem>` implements LANG-010
+  to LANG-027 (original-language promotion, ordering by primary language code, specificity,
+  stability).
+- **`roles`** / **`tracks`** — `TrackType`, `Role`, the shared `RoleItem` trait, and
+  `sort_tracks<T: TrackItem>`, the role-aware variant of Part A's ordering for container tracks
+  (TRACK-050, TRACK-060; roles never reorder malformed values among themselves, LANG-026).
+  `Role::as_str()`, `Display` and `FromStr` use the policy's words (`alternate`,
+  `audio_description`, `commentary`, `sdh`, `forced`, `other`); an unknown word is an
+  `UnknownWordError` (TRACK-050 says to treat it as `other`: `word.parse().unwrap_or(Role::Other)`).
+- **`presentation`** — Part B's comparator: `sort_for_presentation<T: PresentationItem>`
+  (UI-020 to UI-050 — preferences, then the original, then everything else by localised name,
+  which the crate never invents itself; the caller's closure compares names only, and the crate
+  itself breaks a tie by primary language code), `subtitle_menu` (UI-060, prepends a fixed
+  "Off"; `MenuEntry` is always `Clone`/`Copy`, and `PartialEq`/`Eq` when the item type is), and
+  `label` (UI-070, builds a menu label from structured data, each role once; an empty part —
+  empty channels, an empty role name, an empty language name — adds nothing, not even a separator).
+- **`matching`** — `match_tags(&LanguageTag, &LanguageTag) -> TagMatch` (MATCH-010 to
+  MATCH-040): exact, general, specific, related or none, with a distance count for the
+  first two (`TagMatch::distance` is a `usize` — it was a `u8`, which wrapped past 255). A
+  malformed value matches nothing, not even an identical one. `MatchLevel` derives `Ord` so the
+  best match sorts first.
+- **`select`** — `select_audio`/`select_subtitle` (AUTO-010 to AUTO-040): automatic selection,
+  never influenced by list order — every tie-break bottoms out in the track's own identifier
+  (compared per `compare_identifiers`: ASCII-digit-only identifiers first, as numbers of any
+  length — no number type, so a 40-digit identifier still counts — then as text; everything
+  else after, as text) or a position in stored order among *all* tracks of the type, computed
+  from an identifier-sorted copy, never a position in whatever slice the caller happened to
+  pass. Malformed preferences are ignored, and all-malformed preferences count as none; when
+  every audio track is commentary or other, commentary ranks first; forced-only mode matches a
+  private-use or grandfathered audio tag to a forced track with exactly that tag. Both return
+  `Result<Option<T::Id>, DuplicateIdentifierError>` — two tracks sharing an identifier is
+  refused rather than guessed at. `SubtitleMode` defaults to `Automatic` and has `as_str()`,
+  `Display` and `FromStr` with the policy's words (`automatic`, `always`, `forced_only`, `off`).
+- **`sidecar`** — `build_sidecar_name`/`parse_sidecar_name` (TEXT-030): sidecar file naming
+  (`Film.en-GB.sdh.srt`) and reading one back, both through the old three-letter reader — so
+  `eng` in a file name is understood, and a builder given `fre` writes `Film.fr.srt` (and
+  `Film.und.srt` for a value the reader does not recognise): what it writes is what the reader
+  reads back. `build_sidecar_name` returns `Result<String, InvalidSidecarNumber>` — a
+  clash-avoiding number outside 2..=999,999,999 is refused rather than silently written into an
+  unreadable name. `SidecarParts::ignored` lists the parts that were neither a role word nor a
+  number (`Film.en.sdh.backup.srt` → `["backup"]`), which TEXT-030 says should be reported.
+
+#### Serialisation
+
+The public data types derive serde's `Serialize` and `Deserialize`: `LanguageTag`, `TagKind`,
+`Extension`, `TagNote`, `Iso639Form`, `Iso639Write`, `MatchLevel`, `TagMatch`, `Role`,
+`TrackType`, `UnknownWordError`, `Accessibility`, `PresentationContext`, `PresentationKind`,
+`SubtitleMode`, `DuplicateIdentifierError`, `SidecarParts`, `InvalidSidecarNumber`. Words
+match the policy's test cases (`TagKind` → `ordinary`/`grandfathered`/`privateuse`/`malformed`;
+`Role` → `audio_description` …; `SubtitleMode` → `forced_only` …). `MenuEntry` is not
+serialisable — it borrows the items it lists. Deserialising a `LanguageTag` trusts its fields
+as given; for storage, keep the canonical `tag` text and read it back through `canonicalise`
+or `from_legacy_three_letter`.
+
+#### Typical usage
+
+```rust
+use meedya_lang::{
+    canonicalise, select_audio, sort_canonical, sort_tracks, Accessibility, LanguageItem,
+    LanguageTag, Role, RoleItem, SelectableTrack, TrackItem, TrackType,
+};
+
+struct Track { id: String, tag: LanguageTag, roles: Vec<Role>, original: bool }
+impl LanguageItem for Track {
+    fn language(&self) -> &LanguageTag { &self.tag }
+    fn is_original(&self) -> bool { self.original }
+}
+impl RoleItem for Track {
+    fn roles(&self) -> &[Role] { &self.roles }
+}
+impl TrackItem for Track {
+    fn track_type(&self) -> TrackType { TrackType::Audio }
+}
+impl SelectableTrack for Track {
+    type Id = String;
+    fn id(&self) -> String { self.id.clone() }
+}
+
+let mut tracks = vec![
+    Track { id: "a".into(), tag: canonicalise("en-US"), roles: vec![], original: false },
+    Track { id: "b".into(), tag: canonicalise("ja"), roles: vec![], original: true },
+];
+sort_canonical(&mut tracks); // Japanese (the original) comes first
+sort_tracks(&mut tracks);    // the same, role-aware, for container tracks
+let chosen = select_audio(&tracks, &[canonicalise("en")], &Accessibility::default());
+assert_eq!(chosen, Ok(Some("a".to_string())));
+```
+
+#### Conformance
+
+Every rule the policy defines has a fixture-driven test in
+`crates/meedya-lang/tests/conformance.rs`, which loads
+`tests/fixtures/bcp47-language-policy-v1.json` (290 cases) — the same file the PHP
+implementation runs against — and fails loudly (collecting every mismatch, not just the first)
+rather than stopping at the first one. Besides comparing each case's answer, it also checks: a
+canonical-form **stability** property (canonicalising a `canonicalise` case's non-null answer
+again must return it completely unchanged); that no section was silently skipped (the number of
+cases actually run must equal the number the file has); that the fixture file names no section
+this harness does not know how to run, and that none of the sections it needs is empty (policy
+8.1); that the file's own fields are right (`policy`, `policy_version`, a `fixtures_version` of
+three dot-separated numbers, a `data_version` matching the embedded data, a string `$schema`); and
+that every case matches the schema's shape — a missing required field (including inside a nested
+`expected` object and in every item and track), a field the schema does not allow (so an
+`error: true` flag in a section with no refusal cases), a value of the wrong type (including `null`
+where the schema allows none, such as an optional `description` or a track's `original`, and a
+JSON list where the schema wants an object: serde would otherwise read a struct from a list, so
+`accessibility: []` passed as "no preferences" until the stand-in review of revision 5), or an
+`error` flag that is not `true` or sits on a case that does not expect `null` fails the run, naming
+the case, rather than being quietly defaulted or ignored. Twenty-one `harness_refuses::*` tests
+prove that by running the harness on damaged copies of the real case file — eighteen with one
+damage each, and three that each run a table of damaged copies (ten to the top-level fields,
+thirty-one to field types and nulls, fourteen with a list where an object belongs or the other way
+round). The harness's stand-in collation compares names only, so the
+crate's own tie-break by language code (UI-040) is what the tied-name case checks. A unit test separately asserts the crate's embedded copy of the reference
+data is byte-for-byte identical to the master copy under `docs/standards/`.
 
 ---
 
@@ -271,7 +651,7 @@ LRCLIB client, LRC parser/writer, sidecar + tag-embed writes.
 #### Public re-exports
 
 ```rust
-pub use embed::{embed, embed_synced, DEFAULT_LANGUAGE};
+pub use embed::{embed, embed_synced, id3_language, DEFAULT_LANGUAGE};
 pub use error::{Error, Result};
 pub use lyrics::{Lyrics, SyncedLine};
 pub use provider::lrclib::LrclibProvider;
@@ -296,28 +676,108 @@ pub struct SyncedLine {
 #### `LyricsProvider` trait
 
 ```rust
-pub trait LyricsProvider {
-    async fn fetch(&self, query: &TrackQuery) -> Result<Option<Lyrics>>;
+pub trait LyricsProvider: Send + Sync {
+    async fn fetch(&self, query: &TrackQuery) -> Result<Lyrics>;
 }
 ```
+
+Note the return type is `Result<Lyrics>`, **not** `Result<Option<Lyrics>>` — "no lyrics found" is surfaced as an `Err`, not a `None`. Callers should `?`-propagate rather than pattern-match an `Option`.
 
 Implementation: `LrclibProvider` (calls lrclib.net).
 
 #### Write targets
 
-- **`sidecar::write(lyrics: &Lyrics, target_path: &Path) -> Result<()>`** — writes a `.lrc` file next to the source media.
+- **`sidecar::write(media: &Path, lyrics: &Lyrics) -> Result<Option<PathBuf>>`** — writes a `.lrc` file next to `media`. Returns `Ok(None)` (not an error) when `lyrics` has no synced lines to write; `Ok(Some(path))` with the sidecar path on success.
 - **`embed::embed(media: &Path, lyrics: &Lyrics) -> Result<bool>`** — plain-text tag-embed via `meedya-metadata` (USLT for ID3v2, `LYRICS` for Vorbis, `©lyr` for MP4).
-- **`embed::embed_synced(media: &Path, lyrics: &Lyrics, lang: [u8; 3]) -> Result<()>`** — synchronised ID3v2 SYLT frame. ID3v2-only by design; errors with `Error::UnsupportedForSync` on other formats. Encoding: UTF-16 with BOM; timestamp format: milliseconds. Recommended pattern: call both `embed()` and `embed_synced()` — the former handles cross-format plain text, the latter adds SYLT where applicable.
-- **`embed::DEFAULT_LANGUAGE`** — `*b"eng"`, the ISO-639-2 default for callers without a known language code.
+- **`embed::embed_synced(media: &Path, lyrics: &Lyrics, lang: [u8; 3]) -> Result<()>`** — synchronised ID3v2 SYLT frame. ID3v2-only by design; errors with `Error::UnsupportedForSync` on other formats. Encoding: UTF-16 with BOM; timestamp format: milliseconds. Recommended pattern: call both `embed()` and `embed_synced()` — the former handles cross-format plain text, the latter adds SYLT where applicable. Takes `meedya_metadata::tag_io`'s two language steps — `recover_languages_after_reading` straight after reading the file, `gather_languages_before_saving` just before saving it — so a file listing several languages keeps them all in one `TLAN` frame — including a file that already held one `TLAN` frame per language (before the stand-in review of revision 5, adding lyrics cut several languages down to the last one; before the stand-in review of revision 6, it still did so for a file whose languages were already split into several frames). When such split frames cannot be read, it fails with `Error::Metadata(MetadataError::WriteError(..))` and saves nothing.
+- **`embed::DEFAULT_LANGUAGE`** — `*b"XXX"`, ID3's own "language not known" marker (policy MWBM-MEDIA-LANG's LANG-003: an unknown language is never guessed). Changed from `*b"eng"` — the old value silently claimed English.
+- **`embed::id3_language(value: &str) -> [u8; 3]`** — turns a BCP 47 tag or an old three-letter code into the ISO 639-2 terminology code the SYLT frame's language field wants, via the shared `meedya-lang` reader; falls back to `DEFAULT_LANGUAGE` when `value` does not resolve to a real language. Use this to build `embed_synced`'s `lang` argument instead of hand-writing three bytes.
 
 #### `lrc` module
 
 ```rust
-pub fn parse(text: &str) -> Result<Lyrics>;
-pub fn write(lyrics: &Lyrics) -> String;
+pub fn parse(input: &str) -> Vec<SyncedLine>;
+pub fn write(lines: &[SyncedLine]) -> String;
 ```
 
 ---
+
+#### Lyricsfile (canonical YAML lyrics model) + TTML
+
+The `.lyrics` YAML format (#34) is the canonical in-memory lyrics model, with TTML and LRC
+import/export around it. Missing from earlier revisions of this file despite being
+root-re-exported.
+
+```rust
+pub struct Lyricsfile;
+pub struct LyricsfileMetadata;
+pub struct LyricsfileLine;
+pub struct LyricsfileWord;
+pub struct LyricsfileSyllable;      // syllable-level timing (#60)
+pub const LYRICSFILE_VERSION;
+pub const INSTRUMENTAL_MARKER;
+
+pub enum TtmlGranularity;            // Unknown | Line | Word | Syllable
+pub fn classify_ttml_granularity(..) -> TtmlGranularity;
+```
+
+`Unknown` is the parse-failure signal (XML parse error or empty input) — treated as "lowest
+known granularity," i.e. it still needs upgrading if a syllable-capable source is reachable.
+Consumers matching on `TtmlGranularity` must handle all four variants.
+
+**Language (policy MWBM-MEDIA-LANG).** `LyricsfileMetadata::language` is always a canonical
+BCP 47 tag or `None`, never free text, when it comes from this crate. Both `Lyricsfile::from_ttml`
+(reading `xml:lang`) and `Lyricsfile::parse` (reading a file's `language`) go through the LANG-002
+reader: a recognised value is stored canonicalised (`EN-gb` → `en-GB`, `eng` → `en`); an
+unrecognised one (`zzz`, `English`, `en_GB`, empty) is stored as `und`, with the text kept,
+exactly as found, in the new field **`LyricsfileMetadata::language_original: Option<String>`**
+(LANG-002: "the original text SHOULD be kept alongside"); an absent (or, in YAML, `null`) value
+leaves both `None`. From `from_ttml`, `language_original` is set ONLY when `language` is `und`
+for an unrecognised value. `parse` differs: when the file already has a `language_original`, it
+is kept exactly as it is — so an unrecognised `language` then becomes `und` and its own text is
+not kept a second time, and a recognised `language` can come with a `language_original` — and
+`parse` never changes or removes a `language_original` the file gives. `to_yaml` applies the
+same reading as `parse` to its own copy before writing (stand-in review of revision 6): a struct
+built by hand with `language: English` is written as `language: 'und'` with
+`language_original: 'English'`, and `eng` as `en`, so a file never holds a name or an old code
+as its language and `parse` reads back exactly what was written; the struct is not changed. `language_original` is a MeedyaSuite addition to LRCGET's
+schema, written to YAML only when present; readers that ignore unknown keys (this module's stated
+forward-compatibility policy) still read it. Adding the field is a breaking change for code that
+builds `LyricsfileMetadata` with a struct literal: add `language_original: None`. (Changed after
+Codex's review r7: the unrecognised text used to be stored as the language itself; changed after
+the stand-in review of revision 5: `parse` used to store a file's `language` text as it was.)
+
+**Every text value is quoted.** `Lyricsfile::to_yaml` writes every text value in quotes — the
+version, title, artist, album, `language`, `language_original`, every line's, word's and
+syllable's text, and the plain lyrics (`title: 'no'`, `language: 'no'`). The YAML library this
+crate uses follows YAML 1.2 and would write `no` bare, but a YAML 1.1 reader (PyYAML; older Ruby
+and JavaScript libraries) reads a bare `no` — a song called "No", or Norwegian — as false, and
+likewise `yes`, `on`, `off`, `y` and `n` (and `~`/`null` as nothing, `12:30` as a number). The
+language values were quoted after the stand-in review of revision 5; the review of revision 6
+found `title: no` and `artist: yes` read as false and true, so every text value is quoted now.
+Single quotes are used when every character may appear in them, double quotes with escapes
+otherwise. One exception: text holding a line break that the YAML library writes as a block
+(`plain: |-` followed by the lines) stays a block — no YAML reader reads a block as anything but
+text, and it keeps multi-line lyrics readable and editable one line per line, as LRCGET writes
+them. Text holding a carriage return, NEXT LINE (U+0085), LINE SEPARATOR (U+2028) or PARAGRAPH
+SEPARATOR (U+2029) is never left as a block, though: a block holds such a character as it is,
+and readers disagree about it (a YAML 1.1 reader turns some into a plain line break; js-yaml, a
+YAML 1.2 reader, read the next line's indent into the text after U+2028, or failed), so it is
+quoted, the character written as an escape (`\u2028`) — found by Codex's review of revisions
+5–7; measured before the fix, the library wrote `"a\nb\u{2028}c"` as a block holding the
+character. Checked with PyYAML 6.0.3 and serde_yaml: 65 awkward values (the review's 55 plus ten
+line-break cases), each in all ten text fields and in the language, read back as the text
+written; and 20 values holding those four characters (alone, and before and after an ordinary
+line break) read back exactly by serde_yaml, PyYAML 6.0.3 and js-yaml 4.1.1. Every file therefore reads `title: 'Hello'` where it used to read `title: Hello`; both
+are the same string to any YAML reader. Serialising the struct with `serde_yaml` directly
+bypasses this — use `to_yaml`.
+
+Modules: `lyricsfile` (model + YAML I/O), `lyricsfile_ttml` (Apple Music TTML import,
+including `lyricOffset` extraction — see #61), `lyricsfile_lrc` (LRC bridge),
+`lyricsfile_export` (multi-format export), `lyricsfile_ttml_classify` (granularity
+classifier, consumed by MeedyaDL's enrichment Step 1b), `error` (`Error`, `Result`).
+
+See [`crates/meedya-lyrics/docs/APPLE_MUSIC_TTML_SPEC.md`](../crates/meedya-lyrics/docs/APPLE_MUSIC_TTML_SPEC.md) where present for the TTML dialect notes.
 
 ### `meedya-metadata`
 
@@ -332,6 +792,9 @@ pub use hard_links::{discard_interrupted_save, finish_interrupted_save,
                      finish_interrupted_saves, force_finish_interrupted_save, Closed, Finished,
                      LinkJournal, LinkRecord};
 pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
+pub use identifier_types::{active_identifier_slugs, identifier_type, identifier_types,
+                        IdentifierScope, IdentifierStatus, IdentifierType,
+                        IdentifierValidation, IDENTIFIER_TYPES_TOML};
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
 pub use migration::{edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
                     plan_writes, write_migrating, KeptReason, MigrationReport,
@@ -359,7 +822,7 @@ old name in it to its new name (`write_migrating`, or
 - **`names`** — constants for the namespaces and tag names. Use them.
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
-- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
+- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`, `warned`, `refuse_unknown_link_count`, `refuse_without_locks`, `open_cloud_only`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
 
 #### Replacing a damaged file
 
@@ -416,7 +879,8 @@ links no FFmpeg.
 
 For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
 
-- **`common_tags`** — `CommonTag` enum (`Title`, `Artist`, `Album`, `Lyrics`, `Bpm`, `InitialKey`, etc.) with `STANDARD_NAMESPACES` mapping each to its ID3v2 / Vorbis / MP4 ilst frame name.
+- **`common_tags`** — `CommonTag` enum (core identifiers — `Isrc`/`Upc`/MusicBrainz IDs/`AcoustId`; basic metadata — `Title`/`Artist`/`Album`/etc.; extended metadata; ReplayGain; catalog/date fields; and, as of #65, MB Release-Group/Work IDs + `Iswc` + core-info/contributor-role fields — see below) with `STANDARD_NAMESPACES` mapping each to its ID3v2 / Vorbis / MP4 ilst frame name. `Bpm`/`InitialKey` are **not** `CommonTag` concepts — those live in `meedya-tags-extended::standard` (DJ metadata), a distinct surface.
+- **`identifier_types`** — Cross-repo identifier-type registry (#65). DATA, not an enum: see the dedicated subsection below.
 - **`tag_io`** — Lofty-driven file I/O:
   - `read_tags(path: &Path) -> Result<TagMap>`
   - `write_tags(path: &Path, tags: &[(CommonTag, String)]) -> Result<()>` (MP4: `mp4ameta`; empty values skipped)
@@ -425,6 +889,107 @@ For MP3 / M4A / FLAC / WAV / AIFF / OGG and downstream-app general use.
   - `write_replaygain_tags(path, result: &ReplayGainResult) -> Result<()>`
 - **`tag_registry`** — The one parser of the tag list. `TagRegistry::bundled()`, `from_toml`, `all_atoms()` (old names included, for readers), `local_tags`, `TagDefinition::value_from(json)`. `TagValueType` includes `UtcDateTime`.
 - **`json_path`** — Dot-path extraction (`extract_json_value`, `value_to_string`, `normalise_utc_datetime`; the string type never turns an object or array into text) with array indexing for API JSON → tag-value pipelines.
+  - Language (policy MWBM-MEDIA-LANG, TRACK-070): `CommonTag::Language` is read with `meedya-lang`'s reader before it is written. An unchanged value is left alone, and a value that is not a recognised language fails the whole call with `MetadataError::UnrecognisedLanguage` (nothing is saved). ID3v2 gets the ISO 639-2 code or `und`; other formats get the canonical BCP 47 tag. `recover_languages_after_reading` and `gather_languages_before_saving` stay public for `meedya-lyrics`.
+
+#### Identifier-types registry (`identifier_types`, #65)
+
+The canonical, cross-repo vocabulary of external/catalogue identifier types: scope → slug → validation shape. This is **DATA, not an enum** — adding an identifier type is a TOML edit (`crates/meedya-metadata/identifier_types.toml`), not a Rust code change.
+
+**Consumers**: MeedyaManager / MeedyaDL (Rust) via `identifier_types()`; MeedyaConverter (Swift, planned bindings) via the raw `IDENTIFIER_TYPES_TOML` byte-level artifact; iHymns (PHP) mirrors the artifact and appends its own domain-only extensions (`ccli`, `hymnary-tune`, ...) — domain IDs never flow upstream into this repo's artifact.
+
+Per-entry schema (`[[identifier]]` in the TOML):
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `slug` | string | yes | Canonical kebab-case key (`^[a-z0-9][a-z0-9-]*$`). The map key consumers use in `external_ids` / `ProviderResult.metadata` / iHymns' mirror. |
+| `display_name` | string | yes | Human label ("ISRC"). |
+| `standard` | string | no | Issuing standard ("ISO 3901:2019"). |
+| `scope` | string | yes | Luminate entity: `artist` \| `song` \| `recording` \| `work` \| `release-group` \| `release` \| `product` \| `party` \| `audiovisual-work`. |
+| `status` | string | yes | `active` (consumers may store/exchange under this slug now) \| `reserved` (slug + shape claimed at zero cost; no storage surface yet). |
+| `validation` | inline table | yes | `{ kind = "regex", pattern = '<anchored regex>' }` or `{ kind = "free" }`. Validates the **canonical compact form** — normalisation to reach that form is **per-scheme**, not a blanket rule: uppercase + strip `-`/`.`/spaces for `isrc`/`iswc`/`isni`/`ipi`/`grid`/`upc`/`icpn`/`label-code`; `musicbrainz-*` and `acoustid` stay **lowercase** hyphenated UUIDs (the regex patterns require lowercase hex + hyphens); `eidr` keeps its `10.5240/` DOI-prefix dot. |
+| `check` | string | no | Advisory check-digit algorithm name (`gs1`, `iswc-mod10`, `iso7064-mod11-2`, `iso7064-mod37-36`) — **data only, not executed in v1**. |
+| `example` | string | required when `validation.kind = "regex"` | A syntactically valid sample; guard-tested to match its own pattern. |
+| `notes` | string | no | Cross-references / caveats. |
+
+**Seed set**: 13 active — `acoustid, bowi, eidr, ipi, isni, isrc, iswc, musicbrainz-artist, musicbrainz-recording, musicbrainz-release, musicbrainz-release-group, musicbrainz-work, upc` — and 6 reserved — `dpid, grid, hfa, icpn, ipn, label-code` (GRid and ICPN reserved per #65: no storage surface yet — no `CommonTag` variant, no `extra_keys` const).
+
+```rust
+pub const IDENTIFIER_TYPES_TOML: &str = /* compiled-in artifact, byte-for-byte */;
+
+pub enum IdentifierScope { Artist, Song, Recording, Work, ReleaseGroup, Release, Product, Party, AudiovisualWork } // #[non_exhaustive]
+pub enum IdentifierStatus { Active, Reserved }                                                                     // #[non_exhaustive]
+pub enum IdentifierValidation { Regex { pattern: String }, Free }                                                  // #[non_exhaustive]
+
+pub struct IdentifierType {
+    pub slug: String,
+    pub display_name: String,
+    pub standard: Option<String>,
+    pub scope: IdentifierScope,
+    pub status: IdentifierStatus,
+    pub validation: IdentifierValidation,
+    pub check: Option<String>,
+    pub example: Option<String>,
+    pub notes: Option<String>,
+}
+impl IdentifierType {
+    pub fn matches_format(&self, value: &str) -> bool; // caller normalises first
+}
+
+pub fn identifier_types() -> &'static [IdentifierType];       // all, sorted by slug
+pub fn identifier_type(slug: &str) -> Option<&'static IdentifierType>;
+pub fn active_identifier_slugs() -> Vec<&'static str>;         // active slugs, sorted
+```
+
+**Guard contract**: `crates/meedya-metadata/tests/identifier_registry_guard.rs` holds the *deliberate declaration* side of a change-detector (`EXPECTED_ACTIVE_SLUGS` / `EXPECTED_RESERVED_SLUGS`) — the other side is always **derived** (parsed from the artifact via `identifier_types()`, or iterated from `CommonTag` via `strum::EnumIter`), never a second hand-typed copy. Changing the TOML without updating the expected lists (or vice versa) fails CI. Each downstream repo that mirrors the artifact (MeedyaManager, iHymns) holds its own guard against its own mirror — this repo does not, and cannot, verify another repo's copy stayed in sync.
+
+**FFI note**: `IdentifierType` is Rust-only for now (`String`/`Option<String>` fields, no `#[repr(C)]`) — no Swift binding exists yet. The FFI story is `IDENTIFIER_TYPES_TOML`: bindings and non-Rust consumers parse or pass through the raw artifact, and cross-repo CI diffs the bytes directly.
+
+#### `CommonTag` is `#[non_exhaustive]` as of 0.2.0 (#65)
+
+Downstream crates matching on `CommonTag` must add a `_ =>` wildcard arm (a compile error otherwise — `#[non_exhaustive]` has no effect on in-crate matches, so `common_tags.rs`'s own mapping methods and `tag_io.rs::write_common_tag_to_lofty()` stay exhaustive and total). This landed alongside the workspace `0.1.0 → 0.2.0` bump — the attribute itself is the one breaking change; every variant added *after* it is non-breaking for downstream consumers. Serde behaviour is unaffected: `CommonTag` still (de)serializes as the variant-name string, so an older consumer reading a newer producer's payload can still fail on an unrecognised variant name — cross-version payload tolerance remains the consumer's job.
+
+**12 new variants** (#65), with their container mappings:
+
+| Variant | iTunes/MP4 atom | Vorbis comment | ID3v2 frame |
+|---|---|---|---|
+| `MusicBrainzReleaseGroupId` | `MusicBrainz Release Group Id` | `MUSICBRAINZ_RELEASEGROUPID` | `TXXX:MusicBrainz Release Group Id` |
+| `MusicBrainzWorkId` | `MusicBrainz Work Id` | `MUSICBRAINZ_WORKID` | `TXXX:MusicBrainz Work Id` |
+| `Iswc` | `ISWC` | `ISWC` | `TXXX:ISWC` (lofty has no dedicated ISWC key) |
+| `Subtitle` | `SUBTITLE` | `SUBTITLE` | `TIT3` |
+| `Language` | `LANGUAGE`¹ | `LANGUAGE`¹ | `TLAN`¹ |
+| `Lyricist` | `LYRICIST` | `LYRICIST` | `TEXT` |
+| `Conductor` | `CONDUCTOR` | `CONDUCTOR` | `TPE3` |
+| `Remixer` | `REMIXER` | `REMIXER` | `TPE4` |
+| `Arranger` | `ARRANGER` | `ARRANGER` | `TIPL:arranger` (no MP4 ilst mapping in lofty 0.22 — MP4 writes drop silently) |
+| `Producer` | `PRODUCER` | `PRODUCER` | `TIPL:producer` |
+| `Engineer` | `ENGINEER` | `ENGINEER` | `TIPL:engineer` |
+| `Mixer` | `MIXER` | `MIXER` | `TIPL:mix` |
+
+`Performer` and `Translator` were deliberately **excluded**: `Performer` has no lofty 0.22 ID3v2 write mapping (ID3v2 models it as the multi-valued, instrument-qualified TMCL frame — a flat-string variant would silently no-op on MP3); `Translator` has no standard frame in any container and stays an iHymns-domain concept in its own mirror.
+
+¹ **`Language`'s write is not a plain pass-through** (policy MWBM-MEDIA-LANG, TRACK-070). `write_tags` reads the caller's value with the LANG-002 reader for several values (`meedya_lang::from_legacy_three_letter_all`) first, so a value listing several languages separated by a null character (`"eng\0fra"`) has **every** language written, in order — and so do several `Language` entries in one call (`[(Language, "eng"), (Language, "fra")]`), which are written together, once, in order (each used to replace the one before, until the stand-in review of revision 5). On ID3v2 (which has no full-tag language field — only `TLAN`) each becomes its ISO 639-2 **terminology** three-letter code (`und` for a language with no ISO 639-2 code of its own), all in one `TLAN` frame separated by null characters (ID3v2.4's multi-value form); on Vorbis `LANGUAGE` (a free-text field) each becomes its canonical BCP 47 tag, one field per language; on MP4 the canonical tags go in **one** `----:com.apple.iTunes:LANGUAGE` atom holding one `data` atom per language (the form iTunes, mutagen and mp4ameta write, and the one ffprobe takes its first value from — revision 5 wrote one atom per language, and ffprobe showed the last); on APE, the canonical tags go in one item separated by null characters (APEv2's list form). **A value the reader does not recognise — `zzz`, a name such as `English`, a locale name such as `en_GB`, an empty value — is refused** with `MetadataError::UnrecognisedLanguage { value, problem }`, whose message says what was wrong and gives examples (`en`, `pt-BR`, `und` for not known); one unrecognised value among several refuses them all, and the whole `write_tags` call writes nothing to the file. **But a value identical to what the tag being written already holds is left alone** — that tag's language values joined with null characters, compared as text — not checked, converted or rewritten, exactly as if no `Language` entry had been given; so reading a file whose `LANGUAGE` another tool set to `English`, changing the title and writing every field back works (it used to refuse the whole save). Only a changed value is checked. The tag being written is the file's main tag, which is not always the one `read_tags` reads: for a WAV file holding only a RIFF INFO list, or an MP3 holding only an APE tag, `read_tags` reports that tag's language, and a write goes into a new ID3v2 tag. A value carried back exactly as `read_tags` returned it is then written into the ID3v2 tag when it is recognised, and skipped — neither written nor refused — when it is not; the other tag keeps its language. (Stand-in review of revision 6: the comparison used to be made against the tag `read_tags` read, so such a value counted as unchanged, the new tag got no language, and `read_tags` then reported none.) `und`, `mul`, `zxx`, `mis`, local-use (`qaa`–`qtz`), private-use and grandfathered tags are recognised and written normally. (Changed after Codex's review r7: before, only the first of several languages was written, and an unrecognised value was written unchanged — or as `und` on ID3v2.) **Every write keeps the file's languages whole** — `write_tags`, `write_replaygain_tags`, `write_acoustid_tags` and `write_registry_tags` alike: an unrelated write used to cut several ID3v2 languages down to the last one (lofty splits the `TLAN` frame on reading and saved one frame per language) and to delete every MP4 value but the first (lofty's format-neutral tag keeps only an atom's first `data` atom); MP4 files are now read and saved through lofty's own `Mp4File`/`Ilst` for the language atom, and an MP4 file written by revision 5, with one atom per language, is mended on its next save. An ID3v2 file (MP3, WAV, AIFF) that already holds one `TLAN` frame per language — written by this crate before revision 6, or by `meedya-tags-extended`'s `TagFile::save` (#100) — also keeps every language through every write, merged into one frame, and `read_tags` returns them all (stand-in review of revision 6: lofty reads only the last such frame, and the next save deleted the rest) — and so does a file whose language frames carry the older names lofty also reads as `TLAN` (`TLA` in an ID3v2.2 tag, `TLA` followed by a zero byte in an ID3v2.3 tag; Codex's review of revisions 5–7, which found two such frames still losing a language); when those frames cannot be read (an unsynchronised tag, a compressed frame, an unknown text encoding and the like), or an ID3v2.4 tag holds a `TLA`-and-zero frame (a language to mutagen, which lofty's save would turn into an ordinary `TXXX:TLA` text frame), or the language frames are in more than one ID3v2 tag (an MP3 file's tags one after another, or several ID3 chunks of a WAV or AIFF file — lofty's save rewrites only one of them, so merging left the languages in two places, in an order that changed from one save to the next; the stand-in review of revision 8), the write fails with `MetadataError::WriteError`, saying why, and saves nothing. `read_tags` returns every language the file lists, one entry per language (one entry with null characters between the values for APE); on MP4 every `data` atom is now returned, not just the first. **A caller reading `CommonTag::Language` back MUST pass each entry through `meedya_lang::from_legacy_three_letter_all` (or `from_legacy_three_letter` for the primary language only) before treating it as a language**; the raw value could be a three-letter code, a BCP 47 tag, or text another tool wrote.
+
+#### `MetadataError` is `#[non_exhaustive]` (policy MWBM-MEDIA-LANG, this branch)
+
+**Two breaking changes for a crate that matches every `MetadataError` variant**, taken together
+on purpose: the variant `UnrecognisedLanguage { value: String, problem: String }` was added
+(after Codex's review r7 — see footnote ¹), and the enum is now `#[non_exhaustive]` (after the
+stand-in review of revision 5). A `match` on `MetadataError` in another crate needs a `_ =>` arm.
+Because the enum was already changing, callers take one break now instead of one per future
+variant: from here on, adding a variant does not break them. Matches inside `meedya-metadata`
+are not affected, and nothing else in this workspace matches every variant.
+
+```rust
+impl CommonTag {
+    /// The `identifier_types.toml` registry slug for identifier-carrying
+    /// variants; `None` for descriptive tags. Total match — no wildcard —
+    /// so a new variant must decide, at compile time, whether it's an
+    /// external identifier.
+    pub fn identifier_slug(&self) -> Option<&'static str>;
+}
+```
+
+**Growth-path policy**: new external identifier types go through the `identifier_types` registry + `meedya-providers::extra_keys` + the `external_ids`/`metadata` maps — **not** a new `CommonTag` variant. A `CommonTag` variant is reserved for tags with a genuine per-container frame mapping (ID3v2/Vorbis/MP4 ilst) — like the 3 additions in §3 of the #65 build spec. `CatalogNumber.identifier_slug()` deliberately returns `None`: label catalogue codes are not a global identifier scheme.
 
 #### Surface 2: `mp4ameta`-backed (M4A, sandbox-safe)
 
@@ -449,6 +1014,51 @@ For the App Store distribution path. No subprocess spawning, no `lofty` dependen
   - `format_hms_ms(ms) -> String` (helper for UI)
 
 Both surfaces share the `json_path` module.
+
+#### `template` — filename template engine (#47)
+
+Format-agnostic filename template engine shared across MeedyaConverter / MeedyaDL /
+MeedyaManager for composing filenames from tag values. Root re-exported (`use
+meedya_metadata::{Template, TemplateError, TagSource};`).
+
+```rust
+pub struct Template { /* parsed AST */ }
+pub enum TemplateError {
+    UnclosedPlaceholder { column: usize },
+    UnexpectedCloseBrace { column: usize },
+    EmptyPlaceholder { column: usize },
+    UnknownTransform { column: usize, name: String },
+    InvalidWidthSpec { column: usize, raw: String },
+    MissingVariable { name: String },
+}
+
+pub trait TagSource {
+    fn get(&self, name: &str) -> Option<String>;
+}
+// Implemented for HashMap<String, String> and HashMap<&'static str, &'static str>.
+// Callers wrap their own Tag type (lofty / mp4ameta / etc.) in a thin newtype.
+
+impl Template {
+    pub fn parse(template: &str) -> Result<Self, TemplateError>;
+    pub fn render<S: TagSource>(&self, source: &S) -> Result<String, TemplateError>;
+}
+```
+
+Syntax: `{name}` placeholders, `|` to pipe through transformations, `:NN` for a width
+specifier (zero-pads a numeric value, truncates a string):
+
+```text
+"{tracknumber:02} - {artist|fallback:albumartist} - {title|sanitize}.{ext}"
+→ "03 - Aphex Twin - Selected Ambient Works.flac"
+```
+
+Transforms (applied left-to-right in the pipe): `sanitize` (replaces `/ \ : * ? " < > |` and
+control characters with `_`), `ascii` (folds common Latin diacritics, e.g. `é` → `e`),
+`lower`, `upper`, `title`, `trim`, `round` (numeric strings only; non-numeric input passes
+through unchanged), `fallback:VAR` (substitute another variable when the placeholder's own
+lookup misses — evaluated before other transforms), `max:N` (truncate to `N` characters).
+A missing variable with no `fallback` in its pipe is a `TemplateError::MissingVariable`
+returned from `render`, not a panic.
 
 #### Adding a metadata tag
 
@@ -477,6 +1087,98 @@ review the golden file and `docs/tags.md`, and run `cargo test -p meedya-metadat
 
 ---
 
+#### Writing new files (`meedya_metadata::publish`)
+
+Gives a finished, checked file its final name without ever overwriting
+another file (SAFE-FILE-WRITING rules B, G, L, N). The caller builds the file
+under a temporary name beside or away from the final name, checks it, then
+calls `publish_one`. Settings are passed in as plain structs; nothing is global.
+
+```rust
+pub fn publish_one(temp: &Path, final_name: &Path, settings: &PublishSettings<'_>)
+    -> Result<PublishedOne, PublishError>;
+pub struct PublishSettings<'a> { pub journal: Option<&'a dyn WriteJournal>,
+    pub drive_limits: DriveLimits, pub space_margin: u64,
+    pub cancel: Option<&'a AtomicBool>, pub on_warning: Option<&'a dyn Fn(&PublishWarning)> }
+pub struct DriveLimits { pub placeholder_publish: bool } // default true
+pub enum PublishMethod { Rename, Link, Reservation }
+pub enum PublishError { NameTaken, NotEnoughSpace, CopyDiffers, Refused, Cancelled, Io }
+// Numbered names: core chooses them, comparing ignoring case and Unicode form.
+pub fn numbered(..); pub fn numbered_side(..); pub fn side_suffix(..);
+pub fn first_free_number(folder, media_final, side_suffixes, start) -> ..;
+// Records of multi-step writes, kept by the app and handed in as a trait.
+pub trait WriteJournal { fn save(..); fn remove(..); fn records(..); }
+pub enum WriteRecord { Publish, Reserve, Hold, Held, Unknown { .. } } // unknown kinds are kept
+// Crash recovery of a name reservation (rule L3); run before any new publish.
+pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recovery>>;
+pub fn remove_placeholder_on_request(path: &Path, journal: &dyn WriteJournal) -> io::Result<bool>;
+// Drive basics: rename_no_replace, link_no_replace, create_exclusive, lock_placeholder,
+// identity_of, identity_at, link_kind, is_cloud_only, available_space, trash_kind,
+// is_network, flush_folder; enums NoReplace, LinkKind, TrashKind.
+```
+
+How a name is given, in order: rename that refuses to overwrite (Linux/macOS
+`renameat2`/`RENAME_EXCL`, Windows `MoveFileExW` without replace) → a hard link
+then removing the temporary name → reserving the name (an exclusive empty
+placeholder, locked, recorded, checked, renamed over; needs a record store and
+`placeholder_publish`; a warning is given). A drive that supports none refuses
+and keeps the finished file. A file on another drive is copied beside the final
+name, flushed, and counts as checked only when byte-identical. A name that
+already exists, a shortcut or symbolic link included, is never replaced.
+A crash can leave an empty placeholder: it is removed only when recorded, still
+empty and still ours; one with only the intention recorded is reported and
+removed only on the person's request. Not run on Windows (compiled only).
+
+**Start-up recovery and clean-up** (rules A12, A13, K5, K7, L3, X):
+
+```rust
+// Call once at start, before any saving, publishing or clean-up.
+pub fn recover_all(save: &SaveSettings<'_>, journal: &dyn WriteJournal, settings: &PublishSettings<'_>)
+    -> io::Result<RecoveryReport>;  // saves, then reservations, publishes, holds
+pub fn has_recovered() -> bool;
+pub struct RecoveryReport { pub saves, pub reservations, pub publishes: Vec<PublishRecovery>,
+    pub holds: Vec<HoldRecovery>, pub unknown_records: usize,
+    pub errors: Vec<RecoveryProblem> /* record_id, why: records whose recovery failed; kept and retried */ }  // .needs_attention()
+pub fn remove_leftovers(folders: &[PathBuf], &CleanupSettings) -> LeftoverReport;
+pub struct CleanupSettings { pub older_than /*24h*/, pub older_than_on_network /*7d*/,
+    pub machine_id, pub link_journal, pub write_journal }
+pub fn set_machine_id(&str);   // names this machine in owner records
+```
+
+An unresolved hold stays recorded and is reported every run; it never expires.
+A temporary holding the content of a missing final name is kept (`LeftoverKept::HoldsMissingName`).
+
+**Other writers** use the same safe route:
+
+```rust
+pub fn save_with_change(path, &SaveSettings, previous: Option<&PendingRetry>,
+    change: &mut dyn FnMut(&Path) -> Result<(), String>, confirm: Option<&Confirm>)
+    -> Result<(), SaveFailure>;     // any tag library; a panic refuses the save
+pub fn save_tagged_file(path, &lofty::file::TaggedFile, &SaveSettings, previous) -> Result<(), SaveFailure>;
+// TagFile::save_with(&SaveSettings, previous) in meedya-tags-extended.
+```
+
+**Replacing, holding, expiry and promotion** (rules B5, K, L4, C2):
+
+```rust
+pub fn publish_set(set: &FileSet, settings: &PublishSettings<'_>) -> Result<PublishedSet, PublishError>;
+pub fn discard_duplicate(new, existing, &Verdict) -> io::Result<DuplicateOutcome>;
+pub fn replace_and_hold(new_file, final_name, &Verdict, &SaveSettings, &PublishSettings)
+    -> Result<Replaced, HoldError>;            // needs overwrite + hold_place + Verdict::Passed
+pub fn expire_holds(journal, now_secs, period, confirm: &dyn Fn(&HeldRecord)->Confirmed,
+    &ExpirySettings) -> io::Result<ExpiryReport>;
+pub fn delete_held_now(id, journal) -> io::Result<bool>;
+pub fn put_back(id, journal, &PublishSettings) -> Result<PathBuf, PutBackError>;
+pub fn promote_numbered(&[Promotion], has_media, &Verdict, &PublishSettings) -> PromoteReport;
+```
+
+`PublishSettings` also has `overwrite` (off by default), `hold_place` (the app says
+where each folder's holds go; none means nothing is replaced), `open_cloud_only` and
+`save`. A clashing set takes the next free number for all its files together; a true
+duplicate is discarded only when the existing file is present and passed its check.
+`ExpirySettings` lets the app supply the Trash kind and move. Not run: Windows,
+cloud-only files, real drives and the real Trash.
+
 ### `meedya-providers`
 
 Shared metadata provider framework — traits, capabilities, registry, rate limiting, credentials, cover art, match scoring.
@@ -487,27 +1189,169 @@ Shared metadata provider framework — traits, capabilities, registry, rate limi
 pub use cover_art::CoverArtSize;
 pub use credentials::{CredentialSource, CredentialStore, ResolvedCredential};
 pub use error::CredentialError;
+pub use lucene::{escape_lucene, phrase_clause, quote_phrase};
 pub use match_scoring::{MatchScorer, ScoringWeights};
-pub use rate_limiter::{ProviderRateLimiter, RateLimiterRegistry};
+pub use rate_limiter::{default_limiter_for, ProviderRateLimiter, RateLimiterRegistry};
 pub use traits::{MetadataProvider, ProviderCapabilities, ProviderError};
 pub use types::{CoverArtInfo, MediaType, ProviderResult, SearchQuery};
 ```
+
+#### `lucene`
+
+Lucene/Solr query escaping for MusicBrainz search — always compiled (pure `std`, no feature gate, no dependencies). Every `providers::musicbrainz` / `providers::isrc` / `providers::iswc` query built from user-supplied text goes through this module rather than interpolating raw strings into the Lucene query.
+
+```rust
+pub fn escape_lucene(value: &str) -> String;
+pub fn quote_phrase(value: &str) -> String;
+pub fn phrase_clause(field: &str, value: &str) -> String;
+```
+
+The three helpers are **not interchangeable** — they implement two genuinely different
+Lucene escaping regimes:
+
+| Context | Helper | Escapes |
+| --- | --- | --- |
+| Bare / unquoted term | `escape_lucene` | all 19 Lucene special characters |
+| Inside a double-quoted phrase | `quote_phrase` | only `\` and `"` |
+| A whole `field:"value"` clause | `phrase_clause` | delegates to `quote_phrase` |
+
+Inside a quoted phrase Lucene treats `( ) : + - ?` as literal text, so escaping them there
+would make the backslashes part of the searched string. Outside a phrase they are operators
+and must be escaped — the MusicBrainz documentation's own `AC/DC` example escapes the slash
+for exactly this reason.
+
+- **`escape_lucene`** — backslash-escapes every Lucene special character (`+ - ! ( ) { } [ ] ^ " ~ * ? : \ /` and the boolean operators `&`/`|`, so `&&`/`||` become `\&\&`/`\|\|`). Does not handle whitespace or field-scoping.
+- **`quote_phrase`** — the quoting policy providers actually use for free-text field values (`title`, `artist`, etc.): escapes embedded `\` and `"` (backslash first, to avoid double-escaping), then wraps the result in double quotes. Other Lucene special characters are left as-is inside the phrase. The field qualifier stays outside the quoted value, e.g. `format!("recording:{}", quote_phrase(title))`.
+- **`phrase_clause`** — convenience over `quote_phrase` producing a complete `field:"value"` clause. `field` is a developer-controlled literal emitted verbatim; only `value` is escaped and quoted. This is the helper to reach for when building recording/release/artist search clauses from tag data.
+
+`MusicBrainzProvider::build_lucene_query` (private, returns `Result`) is the reference consumer:
+
+- **ISRC takes priority.** Normalised to the canonical 12-character form (ASCII alphanumerics only, uppercased) and emitted as `isrc:<CODE>`. Normalisation leaves nothing Lucene could misparse, so no quoting is applied. An ISRC that does not normalise to exactly 12 characters is **rejected** rather than forwarded upstream. `album`/`year` are ignored in this branch — an exact identifier needs no narrowing, and narrowing could only exclude the correct recording.
+- **Free-text search.** A trailing parenthetical/bracket group is stripped from `title`, `artist` and `album` (`strip_trailing_bracket_groups`, private) — this mitigates the common `"(2011 Remastered Version)"` / `"[Live]"` recall miss against MusicBrainz's canonical title. A *leading* group (e.g. `"(I Can't Get No) Satisfaction"`), or one whose removal would empty the term, is preserved.
+- **Clause composition.** `recording:"…"`, `artistname:"…"`, and — when present — `release:"…"` and `date:NNNN`, joined with ` AND `. A title or artist is **required**; `album`/`year` only narrow an already-anchored query, so an album/year-only query is rejected as too broad.
+- **`date` caveat.** This is an exact-year match, not a range: a recording whose only indexed release date falls outside `year` (a reissue vs. the original year) will not match. MusicBrainz also exposes `firstreleasedate` ("the release date of the earliest release including this recording"), which may suit earliest-release selection better — see issue #74.
+
+Tracked for live-service recall validation post-2026-11-30 in issue #69.
+
+**ISRC vs ISWC are normalised differently, on purpose.** MusicBrainz documents neither field's indexed form, so this was settled by **live probing** `musicbrainz.org/ws/2/` on 2026-09-01:
+
+| Field | Query form | Live result |
+| --- | --- | --- |
+| ISRC | `isrc:GBAYE0601498` (compact) | matches |
+| ISRC | `isrc:GB-AYE-06-01498` (hyphenated) | 0 results |
+| ISWC | `iswc:"T-304.031.869-8"` (dotted display form) | matches |
+| ISWC | `iswc:T3040318698` (compact) | 0 results |
+| ISWC | `iswc:"T-304031869-8"` (hyphen-only) | parse error |
+
+So `providers::isrc` strips separators and uppercases (`normalise_isrc`), while `providers::iswc` **reformats to MusicBrainz's stored display form** `T-DDD.DDD.DDD-C` (`normalise_iswc` -> `format_iswc_dotted`) and phrase-quotes it so its `-` and `.` cannot parse as Lucene operators. All accepted input forms (compact, hyphen-only, dotted) converge on the dotted query.
+
+`providers::iswc` additionally exposes `pub fn normalise_iswc(&str) -> String` (compact canonical form). Re-validate after the 2026-11-30 reindex — no ticket announces an identifier-analyzer change, but the stored-form query is the safest bet either way (issue #69).
+
+#### Error text contains no credentials
+
+Every `reqwest` error captured by a provider has its **query string stripped** before being
+stringified into `ProviderError::NetworkError`. `meedya-fingerprint`'s AcoustID client does
+the same for both its transport and decode errors.
+
+This matters because `reqwest`'s `Display` appends `" for url (…)"` with the *complete* URL,
+and three services take their credential as a query parameter — TMDb (`api_key`), OMDb
+(`apikey`) and AcoustID (`client`). Without redaction, any send failure (DNS, timeout, TLS)
+would produce an error string containing the live API key, which then flows into logs,
+tracing output and UI error surfaces.
+
+Scheme, host and path are **kept** — they are the useful part for diagnosing a failure in a
+multi-provider batch, and no secret appears in a path in this workspace. So a TMDb failure
+reads `error sending request for url (https://api.themoviedb.org/3/search/multi)`.
+
+The redaction is applied to **every** provider, not only the three that currently use query
+auth, so a provider added later with query-string credentials is safe by default. Both crates
+carry a canary test asserting a known secret cannot appear in the error string.
+
+> Providers using header auth (Spotify, TheTVDB, EIDR) were never exposed this way —
+> `reqwest` does not print headers. They go through the same helper regardless.
 
 #### `MetadataProvider` trait
 
 ```rust
 pub trait MetadataProvider {
     fn capabilities(&self) -> ProviderCapabilities;
-    async fn search(&self, query: &SearchQuery) -> Result<ProviderResult, ProviderError>;
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<ProviderResult>, ProviderError>;
     // ... (lookup, get_by_id, etc.)
 }
 ```
 
-Downstream apps implement this for each external service (MusicBrainz, TMDB, TheTVDB, Discogs, FanArt.tv, etc.).
+Implemented in-repo, one file per external service, each gated behind its own `provider-<name>` Cargo feature (`crates/meedya-providers/src/providers/`): `musicbrainz`, `spotify`, `apple_music`, `deezer`, `tmdb`, `thetvdb`, `omdb`, `apple_tv`, `itunes_store`, `apple_podcasts`, `isrc`, `eidr`, `iswc`. These are not stubs for downstream apps to fill in — apps opt into the ones they need via Cargo features and get a working `MetadataProvider` impl; a downstream app would only implement this trait itself for a service not already covered here.
 
-#### `ProviderRateLimiter`
+**MusicBrainz Solr 9→10 upgrade (2026-11-30)**: `musicbrainz`/`isrc`/`iswc` all default to `https://musicbrainz.org` but expose `with_base_url` for pointing at a self-hosted MusicBrainz mirror (e.g. a local `mbslave`/search-server instance). Anyone running such a mirror is responsible for following MusicBrainz's own Solr 9→10 re-index instructions (SEARCH-764) on their own schedule — this crate's query construction is hardened against the stricter Solr 10 parser (see `lucene` above), but it cannot re-index a mirror's search server for you.
 
-`governor`-backed rate limiter with configurable quotas per provider. `RateLimiterRegistry` manages multiple providers' limits.
+#### Rate limiting
+
+```rust
+impl ProviderRateLimiter {
+    pub fn new(provider_name: impl Into<String>, rpm: u32) -> Self;         // per-minute quota
+    pub fn per_second(provider_name: impl Into<String>, rps: u32) -> Self;  // per-second quota
+    pub fn check(&self) -> bool;            // non-blocking; consumes a cell when it returns true
+    pub async fn wait_until_ready(&self);   // blocking
+    pub fn provider_name(&self) -> &str;
+    pub fn rpm(&self) -> u32;               // sustained rate
+    pub fn burst(&self) -> u32;             // requests admissible back-to-back
+}
+
+pub fn default_limiter_for(provider_id: &str) -> Arc<ProviderRateLimiter>;
+
+// …and on every provider struct:
+pub fn with_rate_limiter(self, limiter: Arc<ProviderRateLimiter>) -> Self;
+```
+
+**The contract — read this before building a batch caller.**
+
+1. **Providers are throttled by default.** Every provider awaits its limiter immediately
+   before each outbound request (Spotify does so twice per search — the token POST and the
+   search GET both spend from its budget). There is nothing to opt into and no retry loop to
+   write; a caller that ignores rate limiting entirely still behaves.
+2. **It blocks, it does not error.** `wait_until_ready` delays the request rather than
+   returning `ProviderError::RateLimited`, because the correct response to "too fast" is to
+   go slower, and every caller writing its own backoff would be the same loop thirteen times.
+   `check()` stays public for fail-fast callers that would rather skip a provider than queue
+   behind it.
+3. **Budgets are keyed by upstream host, not by provider name.** Several providers share one
+   upstream allowance, and a limiter per provider name would multiply it by the number of
+   providers pointed at that host:
+
+   | Budget | Default | Providers sharing it |
+   | --- | --- | --- |
+   | `musicbrainz.org` | 1 req/**sec** | `musicbrainz`, `isrc`, `iswc` |
+   | `itunes.apple.com` | 20 RPM | `apple_music`, `apple_tv`, `itunes_store`, `apple_podcasts` |
+   | `api.spotify.com` | 100 RPM | `spotify` |
+   | `api.deezer.com` | 50 RPM | `deezer` |
+   | `api.themoviedb.org` | 40 RPM | `tmdb` |
+   | `api4.thetvdb.com` | 30 RPM | `thetvdb` |
+   | `www.omdbapi.com` | 10 RPM | `omdb` |
+   | `id.eidr.org` | 10 RPM | `eidr` |
+   | *(unrecognised id)* | 30 RPM | shared conservative fallback |
+
+   Each figure carries its source in `rate_limiter.rs`; where a service publishes no limit
+   the default is labelled a conservative guess.
+4. **`per_second` is not `per_minute / 60`.** `governor` treats a quota's cell count as its
+   burst capacity too, so `new(name, 60)` admits sixty requests back-to-back. MusicBrainz
+   documents a *one-per-second average* and answers such a burst with 503s, which is why its
+   budget is `per_second(1)` — `rpm()` reports 60, `burst()` reports 1.
+5. **Limiters are shared process-wide, across provider instances.** `default_limiter_for`
+   hands out `Arc`s from a `OnceLock` table; two `MusicBrainzProvider`s constructed in
+   different tasks share one budget, as do a `MusicBrainzProvider` and an `IsrcProvider`.
+   A per-instance limiter would throttle nothing useful, since batch callers construct a
+   provider per work item.
+6. **Overriding.** Provider constructors are unchanged (this addition is non-breaking); pass
+   a different budget with the consuming builder, e.g.
+   `MusicBrainzProvider::new(ua).with_rate_limiter(mine)`. Use it for a self-hosted mirror
+   with no published limit, a paid tier, or a permissive limiter in a test that points a
+   provider at a mock server — a test hitting the shared default would otherwise queue on a
+   real 1 req/sec budget.
+7. **`RateLimiterRegistry` is the app-level custom-budget mechanism**, not the source of the
+   defaults. `RateLimiterRegistry::with_defaults()` is pre-populated with the *same* `Arc`s
+   the process table hands to providers, so it observes the budgets already in force;
+   `get_or_create(name, rpm)` adds app-specific ones. Registry entries reach a provider only
+   when you install one with `with_rate_limiter`.
 
 #### `CredentialStore`
 
@@ -519,7 +1363,24 @@ Fuzzy-match scoring for metadata search results. `ScoringWeights` configures per
 
 #### `cover_art`
 
-Helpers for cover art selection — `CoverArtSize` (e.g., `Thumbnail`, `Square500`, `Full`), `CoverArtInfo` (URL + dimensions).
+Helpers for cover art selection. `CoverArtSize` variants: `Unknown`, `Thumbnail` (<200px), `Small` (200–499px), `Medium` (500–999px), `Large` (1000–1999px), `ExtraLarge` (>=2000px) — classified from the larger of an image's width/height via `CoverArtSize::from_dimension(px: u32)`. `CoverArtInfo` carries the URL + dimensions.
+
+`best_cover_art` and `has_cover_art` are crate-root re-exports; the rest live in the `cover_art` module:
+
+```rust
+pub fn best_cover_art(r: &ProviderResult) -> Option<&CoverArtInfo>;      // root re-export
+pub fn has_cover_art(r: &ProviderResult) -> bool;                        // root re-export
+
+pub fn classify(art: &CoverArtInfo) -> CoverArtSize;
+pub fn select_largest(arts: &[CoverArtInfo]) -> Option<&CoverArtInfo>;
+pub fn select_smallest(arts: &[CoverArtInfo]) -> Option<&CoverArtInfo>;
+pub fn select_best(arts: &[CoverArtInfo], min_size: CoverArtSize) -> Option<&CoverArtInfo>;
+pub fn filter_by_min_size(arts: &[CoverArtInfo], min_size: CoverArtSize) -> Vec<&CoverArtInfo>;
+pub fn is_valid_art_url(url: &str) -> bool;
+pub fn url_has_image_extension(url: &str) -> bool;
+pub fn mime_type_for_url(url: &str) -> &'static str;
+pub fn deduplicate(arts: &[CoverArtInfo]) -> Vec<CoverArtInfo>;
+```
 
 ---
 
@@ -562,17 +1423,36 @@ impl TagFile {
 
 Lofty preserves unrecognised frames automatically. Open → edit standard fields → save will round-trip Serato/Rekordbox/Traktor blobs untouched.
 
+**Known fault, not yet fixed: several languages on an ID3v2 file do not survive `save`.** Measured on a real MP3 (stand-in review of revision 5): a file whose one `TLAN` frame lists `por`, `deu` and `zho` comes back from `open` → `save` with three `TLAN` frames, and lofty then reads only the last (`zho`). It is the fault `meedya-metadata`'s `gather_languages_before_saving` fixes for that crate's saves, but this crate is built on lofty **0.21**, whose `TaggedFile` is a different type that helper cannot take; moving this crate to lofty 0.22 changes the lofty types its public API hands out (`inner`, `primary_tag`, …), so it is left for a separate change. Until then, a caller that needs several languages kept should not save such a file through `TagFile`. Since the stand-in review of revision 6, a file split this way is mended by `meedya-metadata`'s next save (`tag_io` writes and `embed_synced` read every split frame back and write one), and `read_tags` returns every language; it is `TagFile::save` itself that still splits them (#100).
+
 #### `model::ExtendedTags`
 
 ```rust
 pub struct ExtendedTags {
     pub bpm: Option<f64>,
     pub key: Option<MusicalKey>,
-    pub energy: Option<u8>,
+    /// Source-scale-aware. NOT `Option<u8>` — see EnergyValue below.
+    pub energy: Option<EnergyValue>,
     pub cue_points: Vec<CuePoint>,
     pub loops: Vec<LoopPoint>,
     pub beat_grid: Option<BeatGrid>,
     pub comment: Option<String>,
+    pub ai_content: AiContentFlags,
+    pub stems: Option<StemMetadata>,
+    pub play_history: PlayHistory,
+}
+
+/// Energy carries its source scale so consumers can canonicalise correctly.
+/// `to_canonical()` returns `Option<u8>` on a 1-10 scale, and `None` for
+/// `Unknown` — we do not guess about scale.
+pub enum EnergyValue {
+    Mik(u8),          // canonical 1-10
+    Serato(f32),      // float, typically 1.0-10.0
+    Rekordbox(u8),    // 1-10
+    Beatport(u8),     // 1-10
+    Spotify(f32),     // continuous 0.0-1.0
+    Normalised(u8),   // already canonical 1-10
+    Unknown(f32),     // scale unknown; to_canonical() -> None
 }
 
 pub enum Source {
@@ -661,6 +1541,64 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 
 `serato`, `rekordbox`, `traktor`, `virtualdj` modules. Each will be implemented in its own focused session against real DJ-tagged fixture files. See [`.claude/PROMPTS.md`](../.claude/PROMPTS.md#implementing-a-proprietary-dj-reader) for the procedure and guardrails.
 
+#### Modules not covered above
+
+These are fully implemented and root-re-exported, and were missing from earlier revisions of
+this file. Signatures below are the crate-root re-exports.
+
+**`ai_content`** — AI-disclosure flags (#43).
+```rust
+pub struct AiContentFlags { /* is_ai, ai_used, ai_enhanced, detail */ }
+pub fn read_ai_content(..); pub fn write_ai_content(..); pub fn clear_ai_content(..);
+pub fn parse_bool_truthy(value: &str) -> Option<bool>;
+```
+
+**`stems`** — stem-collection metadata (#42).
+```rust
+pub struct StemMetadata; pub enum StemRole; pub enum StemSource;
+pub fn read_stems(..); pub fn write_stems(..); pub fn clear_stems(..);
+```
+
+**`play_history`** — play/skip counts with timestamps (#56).
+```rust
+pub struct PlayHistory;
+pub fn read_play_history(..); pub fn write_play_history(..); pub fn clear_play_history(..);
+pub fn record_play(..); pub fn record_skip(..);
+```
+
+**`genre_hierarchy`** — Beatport-style genre → subgenre → style (#46). Writes the leaf to the
+standard `Genre` field and the structured levels to `MeedyaMeta` (standards-first).
+```rust
+pub struct GenreHierarchy;
+pub fn read_genre_hierarchy(..); pub fn write_genre_hierarchy(..); pub fn clear_genre_hierarchy(..);
+```
+
+**`quick_tag`** — TOML-driven mood/energy/style buckets (#48).
+```rust
+pub struct QuickTagSchema; pub struct QuickTagCategory; pub struct QuickTagValues;
+pub enum QuickTagValidationError;
+pub fn read_quick_tags(..); pub fn write_quick_tags(..); pub fn clear_quick_tags(..);
+pub fn validate_quick_tags(..);   // re-export of quick_tag::validate
+```
+
+**`conflict_policy`** — declarative tag-conflict resolution with an audit trail (#54). The
+caller builds `Vec<Candidate<T>>` from source-specific readers and calls `resolve_conflict`;
+`Resolution<T>` carries the winner **and** the losers.
+```rust
+pub struct Candidate<T>; pub struct ConflictPolicy; pub enum Tiebreak;
+pub trait ResolvableField; pub enum ResolutionError;
+pub fn resolve_conflict(..);      // re-export of conflict_policy::resolve
+```
+
+**`sidecar_json`** — `.meedya.json` sidecar writer (#57). Schema version is strict: the
+reader rejects a newer `SCHEMA_VERSION` rather than silently misreading it.
+```rust
+pub struct MeedyaSidecar; pub enum SidecarFormat; pub enum SidecarError;
+pub fn read_sidecar(..); pub fn write_sidecar(..); pub fn write_sidecar_with_format(..);
+pub fn sidecar_path_for(..);
+pub const SIDECAR_SCHEMA_VERSION; pub const SIDECAR_SUFFIX;
+```
+
 ---
 
 ## Common workflows
@@ -682,22 +1620,30 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 1. fingerprint::AcoustIdClient::new(...).lookup(&fingerprint, duration_seconds)?
    → AcoustIdResult
 2. metadata::tag_io::write_acoustid_tags(&path, &acoustid_result)?
+   // refused on an M4A file (no atom for the AcoustID item): there, write
+   // CommonTag::MusicBrainzRecordingId with write_tags instead
 ```
 
 ### ReplayGain analysis + tagging
 
 ```text
-1. fingerprint::ReplayGainAnalyzer.analyze(&path)? → ReplayGainResult
-2. metadata::tag_io::write_replaygain_tags(&path, &replaygain_result)?
-   // For album mode: collect ReplayGainResult per track, build AlbumGainResult, then write both
+1. let analyzer = fingerprint::ReplayGainAnalyzer::new(ffmpeg_path);
+2. let result = analyzer.analyze_track(&path).await? → ReplayGainResult
+3a. Track mode: metadata::tag_io::write_replaygain_tags(&path, &result, None)?
+3b. Album mode: collect one ReplayGainResult per track into `tracks: Vec<ReplayGainResult>`,
+    then let album_result = analyzer.compute_album_gain(&tracks); // Option<AlbumGainResult>
+    and call write_replaygain_tags(&track_path, &track_result, album_result.as_ref())? per
+    track (album_result is threaded through the same call, not a separate write)
+   // refused on an M4A file (no atom for the reference loudness): there, write
+   // the gains and peaks with write_tags instead
 ```
 
 ### Lyrics fetch + write
 
 ```text
-1. let lyrics = lyrics::LrclibProvider::new().fetch(&TrackQuery { ... }).await?;
-2a. lyrics::sidecar::write(&lyrics, &media_path)?;        // .lrc next to file
-2b. lyrics::embed::embed(&lyrics, &media_path)?;          // tag-embed via meedya-metadata
+1. let lyrics = lyrics::LrclibProvider::new().fetch(&TrackQuery { ... }).await?;  // Err, not None, when not found
+2a. lyrics::sidecar::write(&media_path, &lyrics)?;        // .lrc next to file; Ok(None) if no synced lines
+2b. lyrics::embed::embed(&media_path, &lyrics)?;          // tag-embed via meedya-metadata
 ```
 
 ### Library import → apply soft trim
@@ -750,7 +1696,7 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 ### Embed lyrics with both plain text and synchronised SYLT (MP3)
 
 ```text
-1. let lyrics = LrclibProvider::new().fetch(&query).await?.unwrap();
+1. let lyrics = LrclibProvider::new().fetch(&query).await?;   // Err (not None) when not found
 2. let _ = meedya_lyrics::embed(&path, &lyrics)?;     // USLT/©lyr/LYRICS
 3. if lyrics.synced.is_some() {
        // SYLT — succeeds on ID3v2 (MP3) only; ignore Error::UnsupportedForSync.
@@ -768,7 +1714,9 @@ Source fields (Artist/Title/Comment/Grouping/Label) are **read-only**; the origi
 | **Foundation stable + MIK reader** | `meedya-tags-extended` | Core types (`ExtendedTags`, `MusicalKey`, `CuePoint`) and the Mixed In Key reader (`read_mik`, `normalise_to_standards`, `MikAnalysis`) are stable. Other proprietary reader modules (`serato`, `rekordbox`, `traktor`, `virtualdj`) are not yet implemented — when added, they will populate the existing `ExtendedTags` shape, not change it. |
 | **Experimental** | (none currently) | — |
 
-All crates share workspace `version = "0.3.0"` (0.3.0 added `meedya-metadata::check` and the `check-ffmpeg` feature; 0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
+All crates share workspace `version = "0.4.0"` (0.4.0 made every writer save through one safe route and added `publish`, see [release notes](release-notes/0.4.0.md); 0.3.0 added `meedya-metadata::check` and the `check-ffmpeg` feature; 0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
+
+As of **0.2.0** (#65), `CommonTag` is `#[non_exhaustive]` and `identifier_types` is a new additive module. `meedya_metadata::MetadataError` gained `UnrecognisedLanguage` and is `#[non_exhaustive]`.
 
 ---
 
@@ -787,6 +1735,8 @@ meedya-core = { git = "https://github.com/MWBMPartners/MeedyaSuite-core", rev = 
 ```
 
 Pin to a specific `rev = "<sha>"` or `tag = "..."` in production — `branch = "main"` will pull the latest and may break unexpectedly until 1.0.
+
+**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by every member crate; driven by `Option::is_none_or`).
 
 ### Swift (MeedyaConverter, MeedyaDB)
 

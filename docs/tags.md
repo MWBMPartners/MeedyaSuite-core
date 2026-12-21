@@ -233,7 +233,8 @@ let result = edit_tags_with(path, &settings, previous, |tag| {
     }
     meedya_metadata::codec_tags::write_lossless_tags(tag);
     write_last_modified(tag, last_modified);
-    set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
+    // Only a language value can be refused (it is never guessed).
+    let _ = set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
     // ...and any mp4ameta change of the app's own
 });
 match result {
@@ -278,6 +279,10 @@ The app's choices (`SaveSettings`), with their defaults:
 | `two_step_publish` | on | off: a drive without a one-step swap is refused (`SaveError::NoOneStep`) |
 | `lock_wait` | 30 seconds | the longest wait for another save of the same file (`SaveError::Busy`) |
 | `on_warning` | none | told of a drive's limits (`SaveWarning`) |
+| `warned` | none | a durable memory (`WarnedStore`) of the limits the user was already told about, so each is told once, not once per run |
+| `refuse_unknown_link_count` | off | on: a file whose drive cannot say how many names it has is left unchanged (`SaveError::StricterSetting`). Can only make saving stricter |
+| `refuse_without_locks` | off | on: a file whose drive cannot lock files is left unchanged. Can only make saving stricter |
+| `open_cloud_only` | off | on: a file held only by an online service may be opened and replaced; nothing else changes |
 
 The writers also take `StandardAtoms::Keep` (default) or `Replace`.
 
@@ -297,6 +302,27 @@ The writers also take `StandardAtoms::Keep` (default) or `Replace`.
 
 Any failure removes the copy and leaves the original as it was. The file keeps
 the capitals and Unicode form of its name as the folder stores it.
+
+### Room, cloud-only files, aliases and file details
+
+- **Room.** Before the copy is made, the free space of the folder is compared
+  with the file's size plus 1 MiB. Too little: nothing starts
+  (`SaveError::NotEnoughSpace`, tried again in a later run). A drive that cannot
+  say what is free goes ahead and fails cleanly if it is full.
+- **Cloud-only files** (listed on this computer but held only by an online
+  service) are neither opened nor replaced (`SaveError::CloudOnly`) unless
+  `open_cloud_only` is on.
+- **A macOS alias** is a small file that points to another one. It is followed
+  like a symbolic link (D-047): the file it points to is changed (with its other
+  hard-linked names) and the alias stays as it was. An alias whose file cannot
+  be found is refused (`SaveError::IsAlias`). Symbolic links are followed, and
+  the link stays.
+- **A drive that can neither count a file's names nor lock files** leaves the
+  file unchanged (`SaveError::CannotCountOrLock`).
+- **File details.** Permissions, owner, group, extended attributes (Linux and
+  macOS), the access list, the creation date (macOS and Windows) and Windows
+  extra data streams go onto the copy. A detail that cannot be carried over is
+  reported (`SaveWarning::DetailNotKept`) and the file is still saved.
 
 ### One save per file at a time
 
@@ -703,6 +729,33 @@ positions (issue #124). `ffmpeg`'s fragmented output (without
 `plan_writes`, `plan_removals` and `plan_migration` are pure functions, for dry
 runs and tests.
 
+## How files are saved
+
+Two routes, one standard (SAFE-FILE-WRITING), both in this library:
+
+- **An existing file** (changing tags, replacing a damaged file): the save
+  described above. Writers that use a tag library of their own call
+  `save_with_change` or `save_tagged_file`; `TagFile::save` and the lyrics embed
+  writer do. A tag library that panics on a damaged file refuses the save and
+  the file stays as it was.
+- **A new file** (`meedya_metadata::publish`): the finished, checked file is
+  given its final name without ever overwriting another file. Where the name is
+  taken, the next free number is used for the file and all its side files
+  together. A replacement holds the original first and never overwrites it.
+
+**At start-up** the app calls `publish::recover_all` once, before any saving,
+publishing or clean-up. It finishes or undoes what a crash left half done: saves
+of files with several names, reservations of names, unfinished publishes and
+unfinished replacements. A taken name keeps both files and is reported. A
+replacement that cannot be shown to be complete stays recorded and never
+expires.
+
+**Clean-up** (`remove_leftovers`) removes only temporary files with this
+library's own names, no live owner and old enough: 24 hours, or 7 days on a
+network drive unless the owner record shows a process that ended on this
+machine. A temporary that holds the only copy of a missing name is kept and
+reported.
+
 ## Known limits
 
 - **Any writer that does not go through the checked save is unsafe.** `lofty`
@@ -794,13 +847,16 @@ runs and tests.
 | ai_enhanced | `MeedyaMeta:AIEnhanced`<br>`generic:AI_ENHANCED` | flag or text | AI content | - | - |
 | ai_used | `MeedyaMeta:AIUsed`<br>`generic:AI_USED` | flag or text | AI content | - | - |
 | album_artist | `standard:aART` | full album artist | Apple Music: attributes.artistName | - | - |
+| arranger | `com.apple.iTunes:ARRANGER` | text | app | - | - |
 | bpm | `standard:tmpo` | beats per minute | audio analysis | - | Listed for completeness; MeedyaDL does not write it yet. |
 | catalog_number | `com.apple.iTunes:CATALOGNUMBER` | text | app | - | - |
 | channel_config | `com.apple.iTunes:ChannelConfig` | 2.0, 5.1 or 7.1 | ffprobe | - | - |
+| conductor | `com.apple.iTunes:CONDUCTOR` | text | app | - | - |
 | dj_last_played | `MeedyaMeta:DjLastPlayed` | number or date | play history | - | - |
 | dj_play_count | `MeedyaMeta:DjPlayCount` | number or date | play history | - | - |
 | encode_source | `com.apple.iTunes:EncodeSource` | Web | app | - | - |
 | energy | `MeedyaMeta:Energy` | energy rating | Mixed In Key | - | - |
+| engineer | `com.apple.iTunes:ENGINEER` | text | app | - | - |
 | first_played | `MeedyaMeta:FirstPlayed` | number or date | play history | - | - |
 | genre_full | `MeedyaMeta:GenreFull` | text | genre hierarchy | - | - |
 | genre_root | `MeedyaMeta:GenreRoot` | text | genre hierarchy | - | - |
@@ -812,22 +868,42 @@ runs and tests.
 | is_downmix | `com.apple.iTunes:isDownmix`<br>`MeedyaMeta:isDownmix` | Y; removed for other codecs | codec | - | - |
 | is_lossless | `com.apple.iTunes:isLossless` | Y (ALAC only) | codec | - | - |
 | is_medley | `com.apple.iTunes:isMedley` | Y (title contains Medley) | app | - | - |
+| iswc | `com.apple.iTunes:ISWC` | text | app | - | - |
 | itunes_former_album_ids | `MeedyaMeta:iTunesFormerAlbumIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_former_song_ids | `MeedyaMeta:iTunesFormerSongIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music (songs only) | app | - | - |
+| itunes_plain_album | `com.apple.iTunes:ALBUM` | text | app | - | - |
+| itunes_plain_albumartist | `com.apple.iTunes:ALBUMARTIST` | text | app | - | - |
+| itunes_plain_artist | `com.apple.iTunes:ARTIST` | text | app | - | - |
+| itunes_plain_comment | `com.apple.iTunes:COMMENT` | text | app | - | - |
+| itunes_plain_date | `com.apple.iTunes:DATE` | text | app | - | - |
+| itunes_plain_description | `com.apple.iTunes:DESCRIPTION` | text | app | - | - |
+| itunes_plain_discnumber | `com.apple.iTunes:DISCNUMBER` | text | app | - | - |
+| itunes_plain_encoder | `com.apple.iTunes:ENCODER` | text | app | - | - |
+| itunes_plain_lyrics | `com.apple.iTunes:LYRICS` | text | app | - | - |
+| itunes_plain_title | `com.apple.iTunes:TITLE` | text | app | - | - |
+| itunes_plain_totaldiscs | `com.apple.iTunes:TOTALDISCS` | text | app | - | - |
+| itunes_plain_tracknumber | `com.apple.iTunes:TRACKNUMBER` | text | app | - | - |
 | itunes_vendor | `com.apple.iTunes:Vendor` | Label:isrc:CODE | download source | - | Written by the download engine; MeedyaSuite apps only read it. |
+| language | `com.apple.iTunes:LANGUAGE` | text | app | - | - |
 | last_played | `MeedyaMeta:LastPlayed` | number or date | play history | - | - |
+| lyricist | `com.apple.iTunes:LYRICIST` | text | app | - | - |
 | lyrics | `standard:©lyr` | lyrics, Enhanced LRC when word timed | lyrics file | - | - |
 | mik_source_locations | `MeedyaMeta:MikSourceLocations` | where values were found | Mixed In Key | - | - |
+| mixer | `com.apple.iTunes:MIXER` | text | app | - | - |
 | musicbrainz_recording_id | `com.apple.iTunes:MusicBrainz Track Id` | text | app | - | - |
+| musicbrainz_release_group_id | `com.apple.iTunes:MusicBrainz Release Group Id` | text | app | - | - |
 | musicbrainz_release_id | `com.apple.iTunes:MusicBrainz Album Id` | text | app | - | - |
+| musicbrainz_work_id | `com.apple.iTunes:MusicBrainz Work Id` | text | app | - | - |
 | original_date | `com.apple.iTunes:ORIGINALDATE` | text | app | - | - |
 | play_count | `MeedyaMeta:PlayCount` | number or date | play history | - | - |
 | playback_start | `MeedyaMeta:PlaybackStart` | HH:MM:SS.mmm | user | - | - |
 | playback_start_ms | `MeedyaMeta:PlaybackStartMs` | milliseconds | user | - | - |
 | playback_stop | `MeedyaMeta:PlaybackStop` | HH:MM:SS.mmm | user | - | - |
 | playback_stop_ms | `MeedyaMeta:PlaybackStopMs` | milliseconds | user | - | - |
+| producer | `com.apple.iTunes:PRODUCER` | text | app | - | - |
 | quick_tag | `MeedyaMeta:QuickTag{Category}` | comma-separated values | Quick Tag schema | - | One tag per category of the Quick Tag schema. |
+| remixer | `com.apple.iTunes:REMIXER` | text | app | - | - |
 | replaygain_album_gain | `com.apple.iTunes:replaygain_album_gain` | gain in dB | loudness analysis | `com.apple.iTunes:REPLAYGAIN_ALBUM_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN. |
 | replaygain_album_peak | `com.apple.iTunes:replaygain_album_peak` | peak | loudness analysis | `com.apple.iTunes:REPLAYGAIN_ALBUM_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK. |
 | replaygain_reference_loudness | `com.apple.iTunes:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
@@ -867,6 +943,7 @@ runs and tests.
 | stem_role | `MeedyaMeta:StemRole` | text or number | stems | - | - |
 | stem_source | `MeedyaMeta:StemSource` | text or number | stems | - | - |
 | stem_total_count | `MeedyaMeta:StemTotalCount` | text or number | stems | - | - |
+| subtitle | `com.apple.iTunes:SUBTITLE` | text | app | - | - |
 | subtitles_srt | `com.apple.iTunes:subtitles-srt` | subtitle text | lyrics file | - | - |
 | subtitles_srt_language | `MeedyaMeta:SubtitlesSrtLanguage` | BCP 47 tag (rules in meedya-lang); und when unknown | lyrics file | - | - |
 | subtitles_srt_purpose | `MeedyaMeta:SubtitlesSrtPurpose` | lyrics | app | - | - |
