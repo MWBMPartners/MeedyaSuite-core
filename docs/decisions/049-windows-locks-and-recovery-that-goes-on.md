@@ -14,5 +14,6 @@
   - Windows extra data streams come with the copy (`CopyFileExW`), so no code of ours copies them; the macOS access list is read with `exacl` instead of raw calls.
 - **Rules out:** a mandatory lock over a file whose content others must read; removing a hold on a guess; stopping recovery at the first fault; a set promoted in part.
 - **Implemented in:** `src/fsx.rs`, `src/fsx/windows.rs`, `src/leftovers.rs`, `src/publish/{hold,recover,reserve,one,set,promote}.rs`, `src/safe_save.rs`, `src/replace.rs`.
-- **Supersedes:** nothing. **Superseded in part by:** D-050 (the "never split" and "`has_recovered` stays false" lines).
+- **Supersedes:** nothing.
+- **Superseded in part by:** D-050 (the "never split" and "`has_recovered` stays false" lines).
 - **Builds on:** D-036, D-037, D-039 and D-043. **Issue:** #125
