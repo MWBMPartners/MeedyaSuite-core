@@ -80,6 +80,8 @@ pub enum PublishMethod {
     /// The name was reserved with a placeholder and the file renamed over it
     /// (rule L3).
     Reservation,
+    /// An existing file was replaced and held (`replace_and_hold`).
+    Replaced,
 }
 
 /// A file that has its final name.

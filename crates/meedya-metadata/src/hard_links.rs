@@ -64,9 +64,21 @@ pub struct LinkRecord {
     new: Stamp,
     copy: PathBuf,
     names: Vec<Name>,
+    /// A name of the old file kept in a hold folder (`publish::hold`): not one
+    /// of the names replaced, never linked again, but counted in the old
+    /// file's link count while it still holds the old file (rules A7, A8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold: Option<PathBuf>,
 }
 
 impl LinkRecord {
+    /// 1 while the hold name still holds the old file, else 0.
+    fn hold_links(&self) -> u64 {
+        self.hold
+            .as_deref()
+            .map_or(0, |h| u64::from(holds(h, &self.old)))
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -207,7 +219,10 @@ fn find_names(
                 } else {
                     why.push("some folders are nested too deeply to search".into());
                 }
-            } else if kind.is_file() && is_the_file(&entry, &wanted) {
+            } else if kind.is_file()
+                && is_the_file(&entry, &wanted)
+                && target.hold_name() != Some(entry.path().as_path())
+            {
                 if is_ours(&entry.file_name()) {
                     why.push(
                         "an unfinished save left a further name; finish it or clean up first"
@@ -380,6 +395,7 @@ fn recorded_save(
                 old: old.path().into(),
             })
             .collect(),
+        hold: target.hold_name().map(Into::into),
     };
     journal
         .save(&record)
@@ -579,7 +595,9 @@ fn swap(record: &LinkRecord, settings: &SaveSettings<'_>) -> Result<(), SaveErro
             // Just before the rename: still the old file, unchanged, with no
             // name we do not know of (where the drive can count them).
             match stamp(&name.path) {
-                Ok((now, links)) if now == record.old && (links == 0 || links == left) => {}
+                Ok((now, links))
+                    if now == record.old && (links == 0 || links == left + record.hold_links()) => {
+                }
                 Ok(_) => return Err(SaveError::Changed { path: path.into() }),
                 Err(e) => return Err(io_error(path, "check a name of the file", e)),
             }
@@ -814,7 +832,7 @@ fn names_waiting(record: &LinkRecord) -> Result<usize, SaveError> {
             .iter()
             .filter(|n| holds(&n.old, &record.old))
             .count();
-        if links != 0 && links != (waiting.len() + spare) as u64 {
+        if links != 0 && links != (waiting.len() + spare) as u64 + record.hold_links() {
             return Err(mismatch(
                 "the old file has gained or lost a name since the save began".into(),
             ));

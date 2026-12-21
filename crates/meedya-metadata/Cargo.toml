@@ -32,6 +32,9 @@ meedya-lang = { workspace = true }
 # Names are compared ignoring Unicode form when a free number is chosen
 # (`publish::numbering`). MIT OR Apache-2.0.
 unicode-normalization = "0.1"
+# A fingerprint of a new file, so that a held file is deleted only while the
+# file that replaced it is still the same one (`publish::hold`). MIT OR Apache-2.0.
+sha2 = "0.10"
 
 # Lower priority for the FFmpeg runs of the `ffmpeg` feature.
 [target.'cfg(unix)'.dependencies]

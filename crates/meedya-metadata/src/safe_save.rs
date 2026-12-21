@@ -470,6 +470,10 @@ pub(crate) struct Target {
     links: u64,
     /// Set for a replacement: the change time must stay as it is too.
     changed: Option<Option<SystemTime>>,
+    /// A further name made to hold the original while it is replaced
+    /// (`publish::hold`). It is not one of the names to replace and is never
+    /// linked again, but it counts in the file's link count (rules A7, A8).
+    hold: Option<PathBuf>,
     _lock: FileLock,
 }
 
@@ -556,6 +560,7 @@ impl Target {
                 stamp,
                 links,
                 changed: None,
+                hold: None,
                 _lock: lock,
             });
         }
@@ -575,6 +580,18 @@ impl Target {
     /// The file as it was when work began.
     pub(crate) fn stamp(&self) -> Stamp {
         self.stamp
+    }
+
+    /// The name made to hold the original, if any.
+    pub(crate) fn hold_name(&self) -> Option<&Path> {
+        self.hold.as_deref()
+    }
+
+    /// Note that `hold` is now a further name of the file: it counts in the
+    /// link count and is never one of the names replaced.
+    pub(crate) fn count_hold_name(&mut self, hold: PathBuf) {
+        // The search lists folders by their real paths.
+        self.hold = Some(std::fs::canonicalize(&hold).unwrap_or(hold));
     }
 
     /// How many names the file had when work began.
@@ -599,13 +616,23 @@ impl Target {
         self.changed = Some(seen);
     }
 
+    /// The link count the file should have now: a drive that cannot count
+    /// (0) still cannot.
+    fn live_links(&self) -> u64 {
+        if self.links == 0 || self.hold.is_none() {
+            self.links
+        } else {
+            self.links + 1
+        }
+    }
+
     pub(crate) fn check_not_changed(&self) -> Result<(), SaveError> {
         let same_change_time = || {
             self.changed
                 .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
         };
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.links) && same_change_time() => Ok(()),
+            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => Ok(()),
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),

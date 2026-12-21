@@ -32,7 +32,7 @@ pub use numbering::{first_free_number, numbered, numbered_side, side_suffix};
 mod one;
 mod settings;
 pub use one::{publish_one, PublishError, PublishMethod, PublishedOne};
-pub use settings::{DriveLimits, PublishSettings, PublishWarning};
+pub use settings::{DriveLimits, HoldPlace, HoldPlaceFn, PublishSettings, PublishWarning};
 
 #[cfg(test)]
 mod one_tests;
@@ -40,12 +40,17 @@ mod one_tests;
 #[cfg(test)]
 mod kill_tests;
 
+mod hold;
+pub use hold::{replace_and_hold, HeldFile, HoldError, Replaced};
+
 mod set;
 pub use set::{
     discard_duplicate, publish_set, DuplicateOutcome, FileSet, NewFile, NumberedWhy, PublishedFile,
     PublishedSet, SkipReason, Skipped, Verdict,
 };
 
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod set_tests;
 

@@ -62,6 +62,14 @@ pub(crate) enum Step {
     /// A new file on another drive is copied beside its final name, not yet
     /// compared with the source.
     CrossCopied,
+    /// A replaced original has a name in the hold folder; the new file is not
+    /// yet in its place.
+    HoldMade,
+    /// The original was renamed into the hold folder; the final name is absent.
+    HoldRenamed,
+    /// The new file has replaced the original; the hold is not yet marked
+    /// complete.
+    Replaced,
 }
 
 #[cfg(not(test))]

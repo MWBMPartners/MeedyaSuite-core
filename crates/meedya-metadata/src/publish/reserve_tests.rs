@@ -58,6 +58,7 @@ fn reserving_is_refused_when_switched_off_and_the_file_is_kept() {
     let journal = MemoryJournal::default();
     let limits = DriveLimits {
         placeholder_publish: false,
+        ..Default::default()
     };
     let settings = PublishSettings {
         journal: Some(&journal),
