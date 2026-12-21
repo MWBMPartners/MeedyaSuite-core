@@ -40,6 +40,15 @@ mod one_tests;
 #[cfg(test)]
 mod kill_tests;
 
+mod set;
+pub use set::{
+    discard_duplicate, publish_set, DuplicateOutcome, FileSet, NewFile, NumberedWhy, PublishedFile,
+    PublishedSet, SkipReason, Skipped, Verdict,
+};
+
+#[cfg(test)]
+mod set_tests;
+
 mod reserve;
 pub use reserve::{recover_reservations, remove_placeholder_on_request, Recovery};
 

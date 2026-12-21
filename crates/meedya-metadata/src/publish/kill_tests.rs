@@ -68,7 +68,7 @@ pub(super) enum Mode {
 impl Mode {
     pub(super) const ALL: [Mode; 4] = [Self::Rename, Self::Link, Self::Cross, Self::Reservation];
 
-    fn start(self) {
+    pub(super) fn start(self) {
         match self {
             Self::Rename => {}
             Self::Link => fault::refuse_no_replace(true),
@@ -95,6 +95,13 @@ pub(super) fn set_up(root: &Path) {
     std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
     std::fs::create_dir_all(root.join("store")).unwrap();
     std::fs::write(&staged, CONTENT).unwrap();
+}
+
+/// A library folder, a staging folder with a song and its lyrics, and a store.
+pub(super) fn set_up_dirs(root: &Path) {
+    set_up(root);
+    std::fs::write(root.join("staging/a.m4a"), CONTENT).unwrap();
+    std::fs::write(root.join("staging/a.ttml"), b"new lyrics").unwrap();
 }
 
 /// The first app: publishes, and at the chosen step waits to be killed.
@@ -135,14 +142,15 @@ fn killed_publish() {
 
 /// Run the first app and kill it at step `step`. `None`: it has fewer steps.
 pub(super) fn kill_at(root: &Path, step: usize, mode: usize) -> Option<String> {
+    kill_test("publish::kill_tests::killed_publish", root, step, mode)
+}
+
+/// The same, for the first-app test named `test`.
+pub(super) fn kill_test(test: &str, root: &Path, step: usize, mode: usize) -> Option<String> {
     let ready = root.join("ready");
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([
-            "--exact",
-            "publish::kill_tests::killed_publish",
-            "--test-threads=1",
-        ])
+        .args(["--exact", test, "--test-threads=1"])
         .env(ROOT, root)
         .env(STEP, step.to_string())
         .env(MODE, mode.to_string())

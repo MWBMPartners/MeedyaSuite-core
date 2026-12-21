@@ -307,7 +307,7 @@ fn copy_across(
 }
 
 /// Whether two files hold the same bytes.
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+pub(super) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     let (mut a, mut b) = (File::open(a)?, File::open(b)?);
     if a.metadata()?.len() != b.metadata()?.len() {
         return Ok(false);
