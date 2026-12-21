@@ -49,6 +49,11 @@ pub(super) fn identity(file: &File) -> io::Result<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 
+pub(super) fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+    let m = path.symlink_metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
 pub(super) fn link_kind(path: &Path) -> io::Result<LinkKind> {
     let metadata = match path.symlink_metadata() {
         Ok(m) => m,

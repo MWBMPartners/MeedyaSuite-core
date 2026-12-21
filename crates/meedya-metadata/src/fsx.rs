@@ -164,6 +164,12 @@ pub fn identity_of(file: &File) -> io::Result<(u64, u64)> {
     imp::identity(file)
 }
 
+/// The volume and file number of what stands at `path`, without following a
+/// shortcut there.
+pub fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+    imp::identity_at(path)
+}
+
 /// What stands at `path`, without following it.
 pub fn link_kind(path: &Path) -> io::Result<LinkKind> {
     imp::link_kind(path)

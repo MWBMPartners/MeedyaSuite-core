@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use super::reserve;
 use super::settings::{PublishSettings, PublishWarning};
 use super::write_journal::{new_id, FileIdentity, PublishRecord, WriteRecord};
 use crate::fault::{self, Step};
@@ -174,7 +175,14 @@ pub fn publish_one(
             .save(&record)
             .map_err(|e| io_error(final_name, "record the publish", e))?;
     }
-    let result = give_name(finished, final_name, folder, identity.volume, settings);
+    let result = give_name(
+        finished,
+        identity,
+        final_name,
+        folder,
+        record.id(),
+        settings,
+    );
     match &result {
         // A crash leaves the record: the name is ours if its identity matches.
         Ok(_) | Err(PublishError::NameTaken { .. } | PublishError::Refused { .. }) => {
@@ -200,12 +208,14 @@ pub fn publish_one(
 /// The steps from a flushed file to a published one.
 fn give_name(
     finished: &Path,
+    identity: FileIdentity,
     final_name: &Path,
     folder: &Path,
-    volume: u64,
+    id: &str,
     settings: &PublishSettings<'_>,
 ) -> Result<PublishMethod, PublishError> {
     fault::at(Step::Publish).map_err(|e| io_error(final_name, "publish the file", e))?;
+    let volume = identity.volume;
     let taken = || PublishError::NameTaken {
         path: final_name.into(),
     };
@@ -233,11 +243,12 @@ fn give_name(
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken()),
                 Err(e) => return Err(io_error(final_name, "publish the file", e)),
+                // Neither works: reserve the name first (rule L3).
                 Ok(_) => {
-                    return Err(PublishError::Refused {
-                        path: final_name.into(),
-                        why: "this drive can neither rename nor link without overwriting".into(),
-                    })
+                    reserve::publish_by_reservation(
+                        finished, identity, final_name, folder, id, volume, settings,
+                    )?;
+                    PublishMethod::Reservation
                 }
             }
         }

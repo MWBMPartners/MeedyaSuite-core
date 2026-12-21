@@ -47,3 +47,5 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-032 | 2026-11-30 | [New files are checked by one shared checker that runs FFmpeg](032-new-file-checks.md) | Current |
 | D-033 | 2026-12-01 | [A damaged download is replaced by a checked copy, and not held](033-replace-damaged-file.md) | Superseded in part by D-034 |
 | D-034 | 2026-12-01 | [A repair is never locked out, and any change to the file counts](034-repair-facts-and-leftovers.md) | Current |
+| D-035 | 2026-12-21 | [New files are published by core, never over another file](035-publish-new-files.md) | Current |
+| D-036 | 2026-12-21 | [A cross-drive copy counts as checked when byte-identical; a lone placeholder is never removed by itself](036-cross-drive-and-reservation.md) | Current |

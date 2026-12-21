@@ -27,6 +27,10 @@ pub(super) fn identity(_: &File) -> io::Result<(u64, u64)> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+pub(super) fn identity_at(_: &Path) -> io::Result<(u64, u64)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub(super) fn link_kind(path: &Path) -> io::Result<LinkKind> {
     match path.symlink_metadata() {
         Ok(m) if m.file_type().is_symlink() => Ok(LinkKind::Symlink),

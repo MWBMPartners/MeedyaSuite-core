@@ -49,6 +49,16 @@ pub(crate) enum Step {
     Published,
     /// The folder is flushed after a new file was given its final name.
     FolderFlushed,
+    /// The intention to reserve a final name is recorded.
+    Intended,
+    /// The empty placeholder exists, unlocked and unrecorded.
+    PlaceholderMade,
+    /// The placeholder is locked, still unrecorded.
+    PlaceholderLocked,
+    /// The placeholder's identity is recorded.
+    PlaceholderRecorded,
+    /// The last check found the placeholder still ours and empty.
+    PlaceholderChecked,
     /// A new file on another drive is copied beside its final name, not yet
     /// compared with the source.
     CrossCopied,

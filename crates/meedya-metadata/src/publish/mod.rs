@@ -15,9 +15,9 @@
 //    (`reserve`).
 
 pub use crate::fsx::{
-    available_space, create_exclusive, flush_folder, identity_of, is_cloud_only, is_network,
-    link_kind, link_no_replace, lock_placeholder, rename_no_replace, trash_kind, LinkKind,
-    NoReplace, TrashKind,
+    available_space, create_exclusive, flush_folder, identity_at, identity_of, is_cloud_only,
+    is_network, link_kind, link_no_replace, lock_placeholder, rename_no_replace, trash_kind,
+    LinkKind, NoReplace, TrashKind,
 };
 
 mod write_journal;
@@ -39,3 +39,9 @@ mod one_tests;
 
 #[cfg(test)]
 mod kill_tests;
+
+mod reserve;
+pub use reserve::{recover_reservations, remove_placeholder_on_request, Recovery};
+
+#[cfg(test)]
+mod reserve_tests;

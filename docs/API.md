@@ -1087,6 +1087,48 @@ review the golden file and `docs/tags.md`, and run `cargo test -p meedya-metadat
 
 ---
 
+#### Writing new files (`meedya_metadata::publish`)
+
+Gives a finished, checked file its final name without ever overwriting
+another file (SAFE-FILE-WRITING rules B, G, L, N). The caller builds the file
+under a temporary name beside or away from the final name, checks it, then
+calls `publish_one`. Settings are passed in as plain structs; nothing is global.
+
+```rust
+pub fn publish_one(temp: &Path, final_name: &Path, settings: &PublishSettings<'_>)
+    -> Result<PublishedOne, PublishError>;
+pub struct PublishSettings<'a> { pub journal: Option<&'a dyn WriteJournal>,
+    pub drive_limits: DriveLimits, pub space_margin: u64,
+    pub cancel: Option<&'a dyn Fn() -> bool>, pub on_warning: Option<&'a dyn Fn(&PublishWarning)> }
+pub struct DriveLimits { pub placeholder_publish: bool } // default true
+pub enum PublishMethod { Rename, Link, Reservation }
+pub enum PublishError { NameTaken, NotEnoughSpace, CopyDiffers, Refused, Cancelled, Io }
+// Numbered names: core chooses them, comparing ignoring case and Unicode form.
+pub fn numbered(..); pub fn numbered_side(..); pub fn side_suffix(..);
+pub fn first_free_number(folder, media_final, side_suffixes, start) -> ..;
+// Records of multi-step writes, kept by the app and handed in as a trait.
+pub trait WriteJournal { fn save(..); fn remove(..); fn records(..); }
+pub enum WriteRecord { Publish, Reserve, Hold, Held, Unknown { .. } } // unknown kinds are kept
+// Crash recovery of a name reservation (rule L3); run before any new publish.
+pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recovery>>;
+pub fn remove_placeholder_on_request(path: &Path, journal: &dyn WriteJournal) -> io::Result<bool>;
+// Drive basics: rename_no_replace, link_no_replace, create_exclusive, lock_placeholder,
+// identity_of, identity_at, link_kind, is_cloud_only, available_space, trash_kind,
+// is_network, flush_folder; enums NoReplace, LinkKind, TrashKind.
+```
+
+How a name is given, in order: rename that refuses to overwrite (Linux/macOS
+`renameat2`/`RENAME_EXCL`, Windows `MoveFileExW` without replace) → a hard link
+then removing the temporary name → reserving the name (an exclusive empty
+placeholder, locked, recorded, checked, renamed over; needs a record store and
+`placeholder_publish`; a warning is given). A drive that supports none refuses
+and keeps the finished file. A file on another drive is copied beside the final
+name, flushed, and counts as checked only when byte-identical. A name that
+already exists, a shortcut or symbolic link included, is never replaced.
+A crash can leave an empty placeholder: it is removed only when recorded, still
+empty and still ours; one with only the intention recorded is reported and
+removed only on the person's request. Not run on Windows (compiled only).
+
 ### `meedya-providers`
 
 Shared metadata provider framework — traits, capabilities, registry, rate limiting, credentials, cover art, match scoring.

@@ -73,6 +73,9 @@ pub struct ReserveRecord {
     pub temp: PathBuf,
     /// The name being reserved.
     pub final_name: PathBuf,
+    /// Which file the finished one is, so that a finished publish is told from
+    /// a name somebody else took.
+    pub finished: FileIdentity,
     /// The placeholder's identity. `None`: only the intention is recorded, so
     /// whatever stands at `final_name` cannot be shown to be ours and is never
     /// removed automatically.
@@ -322,12 +325,14 @@ mod tests {
                 id: "r1".into(),
                 temp: "/m/.t".into(),
                 final_name: "/m/01 Song.m4a".into(),
+                finished: identity(),
                 placeholder: None,
             }),
             WriteRecord::Reserve(ReserveRecord {
                 id: "r2".into(),
                 temp: "/m/.t".into(),
                 final_name: "/m/01 Song.m4a".into(),
+                finished: identity(),
                 placeholder: Some(identity()),
             }),
             WriteRecord::Hold(HoldRecord {

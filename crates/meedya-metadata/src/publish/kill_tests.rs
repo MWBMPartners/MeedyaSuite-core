@@ -189,10 +189,6 @@ fn survivors(root: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_killed_publish_never_leaves_a_partial_file_or_loses_the_song() {
     for (index, mode) in Mode::ALL.iter().enumerate() {
-        // Reservation is checked by its own tests (`reserve_tests`).
-        if *mode == Mode::Reservation {
-            continue;
-        }
         for step in 0.. {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
@@ -204,6 +200,25 @@ fn a_killed_publish_never_leaves_a_partial_file_or_loses_the_song() {
                 break;
             };
             let label = format!("{mode:?} killed at step {step} ({at})");
+            if *mode == Mode::Reservation {
+                // An empty placeholder may stand at the name until recovery.
+                let store = Store(root.join("store"));
+                let found = super::reserve::recover_reservations(&store).unwrap();
+                for outcome in &found {
+                    if let super::reserve::Recovery::PlaceholderNeedsPerson { final_name, .. } =
+                        outcome
+                    {
+                        // Only the intention was recorded (SFW-L-11): reported,
+                        // never removed by itself, removed on request.
+                        assert!(final_name.exists(), "{label}");
+                        assert!(
+                            super::reserve::remove_placeholder_on_request(final_name, &store)
+                                .unwrap(),
+                            "{label}"
+                        );
+                    }
+                }
+            }
             // The final name never holds a partial file.
             match std::fs::read(&final_name) {
                 Ok(bytes) => assert_eq!(bytes, CONTENT, "{label}: partial file"),

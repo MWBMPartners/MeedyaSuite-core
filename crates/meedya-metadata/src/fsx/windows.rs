@@ -92,6 +92,16 @@ fn reparse_tag(path: &Path) -> io::Result<u32> {
     Ok(info.ReparseTag)
 }
 
+/// Opened for its attributes only, which a sharing mode of "none" on another
+/// handle does not refuse, and without following a reparse point.
+pub(super) fn identity_at(path: &Path) -> io::Result<(u64, u64)> {
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    identity(&file)
+}
+
 pub(super) fn link_kind(path: &Path) -> io::Result<LinkKind> {
     let metadata = match path.symlink_metadata() {
         Ok(m) => m,
