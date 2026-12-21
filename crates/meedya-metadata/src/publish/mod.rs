@@ -50,6 +50,11 @@ pub use expiry::{
 mod expiry_tests;
 
 mod hold;
+mod promote;
+pub use promote::{promote_numbered, LeftWhy, PromoteReport, Promoted, Promotion};
+#[cfg(test)]
+mod promote_tests;
+
 pub use hold::{replace_and_hold, HeldFile, HoldError, Replaced};
 
 mod set;
