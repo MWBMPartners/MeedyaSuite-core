@@ -107,14 +107,12 @@ jobs:
       # which is what catches a module that only compiles when a sibling
       # feature happens to be on. Scoped to the three crates with a real
       # feature surface — the powerset of all 13 provider flags would be
-      # pointless minutes. --no-dev-deps keeps it to the shipping surface.
-      # No `--locked` here, on purpose: `--no-dev-deps` makes cargo-hack rewrite each
-      # manifest without its dev-dependencies, so the lockfile can never match and
-      # `--locked` always fails ("cannot update the lock file"). cargo-hack restores
-      # the manifests afterwards, and every other leg in this workflow is --locked.
+      # pointless minutes. `cargo check` does not build dev-dependencies anyway;
+      # --no-dev-deps is left out because it rewrites the manifests, which makes
+      # --locked fail (the lock file would need to change).
       - name: cargo hack --each-feature (crates with feature surfaces)
         run: |
-          cargo hack check --each-feature --no-dev-deps \
+          cargo hack check --each-feature --locked \
             -p meedya-core -p meedya-providers -p meedya-fingerprint -p meedya-audio-analysis
 
   doc-counts:
