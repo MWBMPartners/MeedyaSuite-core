@@ -29,7 +29,6 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use lofty::config::WriteOptions;
 use lofty::file::TaggedFile;
 use lofty::id3::v2::{
     BinaryFrame, Frame, FrameId, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame,
@@ -38,7 +37,7 @@ use lofty::id3::v2::{
 use lofty::prelude::*;
 use lofty::tag::TagType;
 use lofty::TextEncoding;
-use meedya_metadata::{tag_io, CommonTag};
+use meedya_metadata::{tag_io, CommonTag, SaveSettings};
 
 use crate::{Error, Lyrics, Result};
 
@@ -227,15 +226,18 @@ pub fn embed_synced(media: &Path, lyrics: &Lyrics, lang: [u8; 3]) -> Result<()> 
     // save in `tag_io` does. It does not read the file.
     tag_io::gather_languages_before_saving(&mut tagged);
 
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(media)
-        .map_err(|e| Error::Metadata(meedya_metadata::MetadataError::WriteError(e.to_string())))?;
-    let mut file = file;
-    tagged
-        .save_to(&mut file, WriteOptions::default())
-        .map_err(|e| Error::Metadata(meedya_metadata::MetadataError::WriteError(e.to_string())))?;
+    // Through the one safe route: a copy is changed and checked, then swapped
+    // in. A file that cannot be saved safely is refused and left as it was.
+    tag_io::save_tagged_file(media, &tagged, &SaveSettings::default(), None).map_err(
+        |failure| {
+            let text = match failure {
+                meedya_metadata::SaveFailure::RetryLater { error, .. }
+                | meedya_metadata::SaveFailure::Final { error, .. } => error.to_string(),
+                other => format!("{other:?}"),
+            };
+            Error::Metadata(meedya_metadata::MetadataError::WriteError(text))
+        },
+    )?;
 
     Ok(())
 }
@@ -270,6 +272,8 @@ fn plain_text(lyrics: &Lyrics) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use lofty::config::WriteOptions;
 
     use super::*;
     use crate::lyrics::SyncedLine;

@@ -1288,6 +1288,7 @@ dependencies = [
  "chrono",
  "lofty 0.21.1",
  "log",
+ "meedya-metadata",
  "serde",
  "serde_json",
  "tempfile",

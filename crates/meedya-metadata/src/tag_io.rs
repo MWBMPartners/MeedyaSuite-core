@@ -438,6 +438,87 @@ fn write_tags_once(
     save_lofty_safely(&target, settings, &tagged_file, tag_type, &intended)
 }
 
+/// A check of the changed copy: `Ok`, or why it must not replace the file.
+pub type Confirm = dyn Fn(&Path) -> Result<(), String>;
+
+/// Save a change to any file the tag library can write, through the one safe
+/// route: the change is made on a copy, the copy is checked, and only then does
+/// it replace the file (SAFE-FILE-WRITING rule A). For callers that use a tag
+/// library of their own.
+///
+/// `change` writes the new tags into the copy it is given; `confirm` checks
+/// the copy (it may be `None`). The audio of the copy must be the same as the
+/// original's, whatever else `confirm` says, and a panic inside either closure
+/// (some damaged files make tag libraries panic) refuses the save with the
+/// file untouched. The file is read-checked before anything is copied: a file
+/// whose audio cannot be verified is not saved.
+pub fn save_with_change(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+    change: &mut dyn FnMut(&Path) -> Result<(), String>,
+    confirm: Option<&Confirm>,
+) -> Result<(), SaveFailure> {
+    with_retries(path, settings, previous, || {
+        let target = Target::open(path, settings)?;
+        let before = audio_check::read(target.path()).map_err(|reason| {
+            target.refusal(&format!(
+                "its audio data cannot be verified, so it was not saved: {reason}"
+            ))
+        })?;
+        let guard = |work: &mut dyn FnMut() -> Result<(), String>| match std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(work),
+        ) {
+            Ok(result) => result,
+            Err(_) => Err("the file is damaged in a way the tag library cannot handle".into()),
+        };
+        save(
+            &target,
+            settings,
+            |output| guard(&mut || change(output)).map_err(StepError::Other),
+            |output| {
+                if let Some(confirm) = confirm {
+                    guard(&mut || confirm(output)).map_err(StepError::Refused)?;
+                }
+                let after = audio_check::read(output).map_err(|reason| {
+                    StepError::Refused(format!("the audio data cannot be verified: {reason}"))
+                })?;
+                match before.same(&after) {
+                    true => Ok(()),
+                    false => Err(StepError::Refused("the audio data changed".into())),
+                }
+            },
+        )
+    })
+}
+
+/// Save a tag file the caller has edited (read with this crate's `lofty`)
+/// through the safe route (see [`save_with_change`]). The tags of every type
+/// in the file are written; the copy is read back before it replaces the file.
+pub fn save_tagged_file(
+    path: &Path,
+    tagged: &lofty::file::TaggedFile,
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+) -> Result<(), SaveFailure> {
+    save_with_change(
+        path,
+        settings,
+        previous,
+        &mut |output| {
+            tagged
+                .save_to_path(output, WriteOptions::default())
+                .map_err(|e| e.to_string())
+        },
+        Some(&|output| {
+            Probe::open(output)
+                .and_then(|probe| probe.guess_file_type()?.read())
+                .map(|_| ())
+                .map_err(|e| format!("the saved file cannot be read: {e}"))
+        }),
+    )
+}
+
 /// Write ReplayGain analysis results to a media file.
 ///
 /// Writes track-level gain and peak. Optionally writes album-level values
