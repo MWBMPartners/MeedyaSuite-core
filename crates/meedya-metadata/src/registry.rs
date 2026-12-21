@@ -10,19 +10,12 @@
 // Adding a new metadata tag requires only editing `tags.toml` — zero Rust
 // code changes.
 
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use serde::Deserialize;
-
-/// Compiled-in tags.toml content. Changes require library rebuild.
-const TAGS_TOML: &str = include_str!("../tags.toml");
-
-/// iTunes freeform atom namespace (player-compatible).
-pub const ITUNES_NAMESPACE: &str = "com.apple.iTunes";
-
-/// MeedyaSuite-branded freeform atom namespace.
-pub const MEEDYA_NAMESPACE: &str = "MeedyaMeta";
+pub use crate::json_path::{extract_json_value, value_to_string};
+pub use crate::names::{ITUNES_NAMESPACE, MEEDYA_NAMESPACE};
+use crate::tag_registry::{self, KnownAtom};
+pub use crate::tag_registry::{KnownWrong, LocalTagDefinition, ReadAlias, TagScope, TagValueType};
 
 /// Lazily-loaded global tag registry. Parsed once on first access.
 pub static TAG_REGISTRY: LazyLock<TagRegistry> = LazyLock::new(load_tag_registry);
@@ -38,6 +31,16 @@ pub struct TagRegistry {
     pub album_tags: Vec<TagDefinition>,
     /// Tags written per-track (matched by track/disc number).
     pub track_tags: Vec<TagDefinition>,
+    /// Per-track tags from an iTunes Store lookup result.
+    pub itunes_tags: Vec<TagDefinition>,
+    /// Tags not read from the API JSON.
+    pub local_tags: Vec<LocalTagDefinition>,
+}
+
+/// Every name in the master list, old names included, for code that reads
+/// files. Families of names (`name_pattern`) are not listed.
+pub fn all_atoms() -> Vec<KnownAtom<'static>> {
+    tag_registry::TagRegistry::bundled().all_atoms()
 }
 
 /// A single tag definition from tags.toml.
@@ -51,23 +54,36 @@ pub struct TagDefinition {
     pub value_type: TagValueType,
     /// Freeform atoms to write this value to.
     pub atoms: Vec<AtomTarget>,
+    /// Paths tried in order when `json_path` gives no value.
+    pub fallback_paths: Vec<String>,
+    /// `false`: the automatic pass skips this entry; the app writes it.
+    pub auto_write: bool,
+    /// A standard atom the writer also sets (only `aART` is supported).
+    pub writes_standard: Option<String>,
+    /// Standard atoms given the same value when the file has none.
+    pub fills_standard: Vec<String>,
+    /// The list an ID this entry replaces is added to.
+    pub former_list: Option<tag_registry::AtomTarget>,
+    /// Whose names these are: a platform key, "neutral" or "by_name".
+    pub platform: Option<String>,
+    /// Old names: accepted when reading, never written.
+    pub read_aliases: Vec<ReadAlias>,
+    /// Standard atoms with the same meaning (documentation only).
+    pub standard: Vec<String>,
+    /// Documentation only.
+    pub description: Option<String>,
 }
 
-/// Rules for converting a JSON value to a freeform atom UTF-8 string.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TagValueType {
-    /// Direct string value.
-    String,
-    /// JSON bool → "true" or "false".
-    Bool,
-    /// JSON number → decimal string (u32 range).
-    U32,
-    /// JSON number → decimal string (u64 range).
-    U64,
-    /// JSON array of strings → comma-separated (e.g., "Pop, Music").
-    Array,
-    /// First element of a JSON string array (e.g., primary genre).
-    FirstOfArray,
+impl TagDefinition {
+    /// The string this entry takes from `json`: `json_path` first, then each
+    /// of `fallback_paths`. An empty string counts as no value.
+    pub fn value_from(&self, json: &serde_json::Value) -> Option<String> {
+        std::iter::once(&self.json_path)
+            .chain(&self.fallback_paths)
+            .filter_map(|path| extract_json_value(json, path))
+            .filter_map(|value| value_to_string(&value, &self.value_type))
+            .find(|s| !s.is_empty())
+    }
 }
 
 /// A target freeform atom (namespace + name).
@@ -75,169 +91,59 @@ pub enum TagValueType {
 pub struct AtomTarget {
     /// Full namespace string (e.g., "com.apple.iTunes" or "MeedyaMeta").
     pub namespace: &'static str,
-    /// Atom name (e.g., "ISRC", "AppleReleaseDate").
+    /// Atom name (e.g., "ISRC", "AppleMusicReleaseDate").
     pub name: String,
-}
-
-// ============================================================
-// TOML Deserialization Types (private)
-// ============================================================
-
-#[derive(Deserialize)]
-struct RawTagsToml {
-    #[serde(default)]
-    album: HashMap<String, RawTagDefinition>,
-    #[serde(default)]
-    track: HashMap<String, RawTagDefinition>,
-}
-
-#[derive(Deserialize)]
-struct RawTagDefinition {
-    json_path: String,
-    value_type: String,
-    atoms: Vec<RawAtom>,
-}
-
-#[derive(Deserialize)]
-struct RawAtom {
-    namespace: String,
-    name: String,
 }
 
 // ============================================================
 // Loading
 // ============================================================
 
-/// Parse the compiled-in tags.toml into a `TagRegistry`.
+/// Load the compiled-in tags.toml into a `TagRegistry`.
 ///
 /// Prefer using the `TAG_REGISTRY` static for cached access.
 pub fn load_tag_registry() -> TagRegistry {
-    let raw: RawTagsToml =
-        toml::from_str(TAGS_TOML).expect("Failed to parse compiled-in tags.toml");
-
-    let mut album_tags: Vec<TagDefinition> = raw
-        .album
-        .into_iter()
-        .map(|(id, raw_def)| convert_definition(id, raw_def))
-        .collect();
-    album_tags.sort_by(|a, b| a.id.cmp(&b.id));
-
-    let mut track_tags: Vec<TagDefinition> = raw
-        .track
-        .into_iter()
-        .map(|(id, raw_def)| convert_definition(id, raw_def))
-        .collect();
-    track_tags.sort_by(|a, b| a.id.cmp(&b.id));
-
+    let bundled = tag_registry::TagRegistry::bundled();
     TagRegistry {
-        album_tags,
-        track_tags,
+        album_tags: bundled.album_tags.iter().map(convert_definition).collect(),
+        track_tags: bundled.track_tags.iter().map(convert_definition).collect(),
+        itunes_tags: bundled.itunes_tags.iter().map(convert_definition).collect(),
+        local_tags: bundled.local_tags.clone(),
     }
 }
 
-/// Convert a raw TOML definition into a typed `TagDefinition`.
-fn convert_definition(id: String, raw: RawTagDefinition) -> TagDefinition {
-    let value_type = match raw.value_type.as_str() {
-        "string" => TagValueType::String,
-        "bool" => TagValueType::Bool,
-        "u32" => TagValueType::U32,
-        "u64" => TagValueType::U64,
-        "array" => TagValueType::Array,
-        "first_of_array" => TagValueType::FirstOfArray,
-        other => panic!("Unknown value_type '{other}' in tags.toml for tag '{id}'"),
-    };
-
-    let atoms = raw
+fn convert_definition(def: &tag_registry::TagDefinition) -> TagDefinition {
+    let atoms = def
         .atoms
-        .into_iter()
-        .map(|raw_atom| AtomTarget {
-            namespace: match raw_atom.namespace.as_str() {
-                "itunes" => ITUNES_NAMESPACE,
-                "meedya" => MEEDYA_NAMESPACE,
+        .iter()
+        .map(|atom| AtomTarget {
+            namespace: match atom.namespace.as_str() {
+                ITUNES_NAMESPACE => ITUNES_NAMESPACE,
+                MEEDYA_NAMESPACE => MEEDYA_NAMESPACE,
                 other => panic!(
-                    "Unknown namespace '{other}' in tags.toml for tag '{id}' \
-                     (expected 'itunes' or 'meedya')"
+                    "Unknown namespace '{other}' in tags.toml for tag '{}' \
+                     (expected 'itunes' or 'meedya')",
+                    def.id
                 ),
             },
-            name: raw_atom.name,
+            name: atom.name.clone(),
         })
         .collect();
 
     TagDefinition {
-        id,
-        json_path: raw.json_path,
-        value_type,
+        id: def.id.clone(),
+        json_path: def.json_path.clone(),
+        value_type: def.value_type.clone(),
         atoms,
-    }
-}
-
-// ============================================================
-// JSON Path Extraction
-// ============================================================
-
-/// Extract a value from a `serde_json::Value` using a dotted path.
-///
-/// Supports:
-/// - Simple paths: `"attributes.name"` → `json["attributes"]["name"]`
-/// - Nested objects: `"attributes.editorialNotes.short"`
-/// - Array indexing: `"attributes.previews[0].url"`
-/// - Relationship paths: `"relationships.artists.data[0].id"`
-///
-/// Returns `None` if any segment of the path is missing or the index is
-/// out of bounds.
-pub fn extract_json_value(json: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
-    let mut current = json;
-
-    for segment in path.split('.') {
-        if let Some(bracket_pos) = segment.find('[') {
-            let key = &segment[..bracket_pos];
-            let index_str = segment[bracket_pos + 1..].strip_suffix(']')?;
-            let index: usize = index_str.parse().ok()?;
-
-            if !key.is_empty() {
-                current = current.get(key)?;
-            }
-            current = current.as_array()?.get(index)?;
-        } else {
-            current = current.get(segment)?;
-        }
-    }
-
-    Some(current.clone())
-}
-
-/// Convert a JSON value to a UTF-8 string according to the `TagValueType` rules.
-///
-/// Returns `None` if the value cannot be converted (e.g., null, wrong type,
-/// or empty array).
-pub fn value_to_string(value: &serde_json::Value, value_type: &TagValueType) -> Option<String> {
-    match value_type {
-        TagValueType::String => value
-            .as_str()
-            .map(std::string::ToString::to_string)
-            .or_else(|| {
-                if value.is_null() {
-                    None
-                } else {
-                    Some(value.to_string())
-                }
-            }),
-        TagValueType::Bool => value.as_bool().map(|b| b.to_string()),
-        TagValueType::U32 | TagValueType::U64 => value.as_u64().map(|n| n.to_string()),
-        TagValueType::Array => {
-            let arr = value.as_array()?;
-            let items: Vec<&str> = arr.iter().filter_map(serde_json::Value::as_str).collect();
-            if items.is_empty() {
-                None
-            } else {
-                Some(items.join(", "))
-            }
-        }
-        TagValueType::FirstOfArray => value
-            .as_array()?
-            .first()
-            .and_then(serde_json::Value::as_str)
-            .map(std::string::ToString::to_string),
+        fallback_paths: def.fallback_paths.clone(),
+        auto_write: def.auto_write,
+        writes_standard: def.writes_standard.clone(),
+        fills_standard: def.fills_standard.clone(),
+        former_list: def.former_list.clone(),
+        platform: def.platform.clone(),
+        read_aliases: def.read_aliases.clone(),
+        standard: def.standard.clone(),
+        description: def.description.clone(),
     }
 }
 
@@ -286,13 +192,13 @@ mod tests {
     #[test]
     fn album_tags_count() {
         let registry = load_tag_registry();
-        assert_eq!(registry.album_tags.len(), 17);
+        assert_eq!(registry.album_tags.len(), 19);
     }
 
     #[test]
     fn track_tags_count() {
         let registry = load_tag_registry();
-        assert_eq!(registry.track_tags.len(), 14);
+        assert_eq!(registry.track_tags.len(), 16);
     }
 
     #[test]
@@ -304,6 +210,7 @@ mod tests {
             .find(|t| t.id == "upc")
             .expect("upc tag should exist");
         assert_eq!(upc.atoms.len(), 3);
+        assert!(upc.atoms.iter().any(|a| a.name == "BARCODE"));
         assert_eq!(upc.value_type, TagValueType::String);
     }
 

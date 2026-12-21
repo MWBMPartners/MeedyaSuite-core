@@ -1,0 +1,1189 @@
+// Copyright (c) 2026 MeedyaSuite
+// Licensed under the MIT License. See LICENSE file in the project root.
+//
+// Safe saving. NO FILE IS EVER EDITED IN PLACE.
+//
+// 1. Note the original's length, modification time, identity and link count.
+// 2. Copy it to a temporary file beside it.
+// 3. Change the copy.
+// 4. Read the copy back and confirm the result against the original.
+// 5. Flush it to disk, check that nobody else has changed the original, and
+//    swap the copy in with one rename.
+//
+// A failure, a panic or a crash at any point before the rename leaves the
+// original exactly as it was. The copy is removed on every failure the
+// process survives; a killed process can leave one behind, which
+// `remove_leftover_save_files` removes.
+//
+// A file with more than one name (hard links) gets step 5 under every name:
+// see `hard_links`.
+
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::access_rules;
+use crate::fault::{self, Step};
+use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
+use crate::leftovers::{folder_of, stored_name, unfinished_beside, Kind, Scratch};
+use crate::lock::{self, FileLock};
+use crate::save_settings::{classify_io, FailureClass, SaveSettings, SaveWarning};
+
+/// Why a file was not saved. Except for [`SaveError::Incomplete`] and
+/// [`SaveError::RecordMismatch`], every name of the file is as this library
+/// found it.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum SaveError {
+    #[error(
+        "not enough disk space to save {path} safely (a full temporary copy is \
+         needed beside it); the file was left unchanged"
+    )]
+    NotEnoughSpace { path: PathBuf },
+    #[error("{path} cannot be written to; it was left unchanged")]
+    ReadOnly { path: PathBuf },
+    #[error("could not {step} while saving {path}; the file was left unchanged: {source}")]
+    Io {
+        path: PathBuf,
+        step: &'static str,
+        source: io::Error,
+    },
+    #[error("could not write the tags of {path}; the file was left unchanged: {reason}")]
+    Write { path: PathBuf, reason: String },
+    #[error("{path} was not saved and was left unchanged: {reason}")]
+    NotConfirmed { path: PathBuf, reason: String },
+    #[error(
+        "another program changed {path} while it was being saved; its change was left \
+         in place and nothing of ours was saved"
+    )]
+    Changed { path: PathBuf },
+    #[error(
+        "{path} has {expected} names (hard links) but only {} were found, so nothing \
+         was changed: {why}",
+        found.len()
+    )]
+    NamesNotAllFound {
+        path: PathBuf,
+        expected: u64,
+        found: Vec<PathBuf>,
+        why: String,
+    },
+    #[error(
+        "saving {path} ({names} name(s)) needs a record that survives a crash and the \
+         app gave no store for one; nothing was changed"
+    )]
+    NoRecordStore { path: PathBuf, names: u64 },
+    /// Only when the app switched two-step saving off.
+    #[error(
+        "the drive holding {path} cannot swap a file in one step and two-step saving \
+         is switched off; the file was left unchanged"
+    )]
+    NoOneStep { path: PathBuf },
+    #[error(
+        "no hard link could be made beside {name}, so no name of {path} was changed: \
+         {source}"
+    )]
+    Links {
+        path: PathBuf,
+        name: PathBuf,
+        source: io::Error,
+    },
+    /// A hard-link save stopped part-way. Every name opens a whole file; the
+    /// record is kept for [`crate::finish_interrupted_save`].
+    #[error(
+        "saving {path} stopped part-way ({reason}) and could not be undone ({repair}): \
+         {} name(s) hold the new file and {} the old one",
+        updated.len(),
+        not_updated.len()
+    )]
+    Incomplete {
+        path: PathBuf,
+        reason: String,
+        repair: String,
+        updated: Vec<PathBuf>,
+        not_updated: Vec<PathBuf>,
+    },
+    #[error(
+        "the unfinished save of {path} no longer matches its record, so nothing was \
+         changed: {reason}"
+    )]
+    RecordMismatch { path: PathBuf, reason: String },
+    #[error("another save of {path} is in progress; nothing was changed")]
+    Busy { path: PathBuf },
+    /// Finish the recorded save first ([`crate::finish_interrupted_saves`]).
+    #[error(
+        "an earlier save of {path} under its several names is unfinished, so it was \
+         not saved again"
+    )]
+    UnfinishedSave { path: PathBuf },
+    /// Only for a file with several names: without a lock another save could
+    /// split them.
+    #[error(
+        "{path} has {names} names (hard links) and its drive cannot lock files \
+         ({reason}), so it was left unchanged"
+    )]
+    CannotLock {
+        path: PathBuf,
+        names: u64,
+        reason: String,
+    },
+    /// A save of this file, perhaps by another app with its own record
+    /// store, has not finished. The app that started it can finish it.
+    #[error(
+        "{path} was not saved: an unfinished save involves its name {name}, whose \
+         temporary file {temporary} is beside it. Start the app that began that save \
+         so it can finish, then try again; nothing was changed"
+    )]
+    OtherUnfinishedSave {
+        path: PathBuf,
+        name: PathBuf,
+        temporary: PathBuf,
+    },
+    /// Only from [`crate::discard_interrupted_save`].
+    #[error(
+        "the unfinished save of {path} still matches its record, so it was not \
+         given up: finishing it keeps the file's names together"
+    )]
+    CanStillBeFinished { path: PathBuf },
+    /// Only from [`crate::replace_with_checked`].
+    #[error(
+        "{path} has changed since it was checked, or its drive cannot show that it \
+         has not, so it was left as it is"
+    )]
+    ChangedSinceChecked { path: PathBuf },
+    #[error("saving {path} was cancelled; it was left unchanged")]
+    Cancelled { path: PathBuf },
+}
+
+impl SaveError {
+    /// The file could not even be read.
+    pub(crate) fn unreadable(path: &Path, error: StepError) -> Self {
+        match error {
+            StepError::Io(e) => io_error(path, "read the file", e),
+            StepError::Other(reason) | StepError::Refused(reason) => Self::Write {
+                path: path.into(),
+                reason,
+            },
+        }
+    }
+
+    pub(crate) fn links(path: &Path, name: &Path, source: io::Error) -> Self {
+        if is_out_of_space(&source) {
+            Self::NotEnoughSpace { path: path.into() }
+        } else {
+            Self::Links {
+                path: path.into(),
+                name: name.into(),
+                source,
+            }
+        }
+    }
+
+    /// Whether and when it is worth trying again.
+    pub fn class(&self) -> FailureClass {
+        match self {
+            Self::NotEnoughSpace { .. } => FailureClass::NoSpace,
+            Self::ReadOnly { .. }
+            | Self::Write { .. }
+            | Self::NotConfirmed { .. }
+            | Self::NoRecordStore { .. }
+            | Self::NoOneStep { .. }
+            | Self::CannotLock { .. }
+            | Self::CanStillBeFinished { .. }
+            | Self::ChangedSinceChecked { .. }
+            | Self::RecordMismatch { .. } => FailureClass::Permanent,
+            Self::Changed { .. } | Self::Busy { .. } => FailureClass::Temporary,
+            Self::Io { source, .. } | Self::Links { source, .. } => classify_io(source),
+            Self::NamesNotAllFound { .. } => FailureClass::NamesNotFound,
+            Self::Incomplete { .. }
+            | Self::UnfinishedSave { .. }
+            | Self::OtherUnfinishedSave { .. } => FailureClass::Unfinished,
+            Self::Cancelled { .. } => FailureClass::Cancelled,
+        }
+    }
+}
+
+/// What went wrong while changing or checking a file.
+#[derive(Debug)]
+pub(crate) enum StepError {
+    Io(io::Error),
+    /// Writing failed.
+    Other(String),
+    /// A check said no.
+    Refused(String),
+}
+
+impl From<mp4ameta::Error> for StepError {
+    fn from(error: mp4ameta::Error) -> Self {
+        let text = error.to_string();
+        match error.kind {
+            mp4ameta::ErrorKind::Io(io) => Self::Io(io),
+            _ => Self::Other(text),
+        }
+    }
+}
+
+impl From<io::Error> for StepError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Run `mp4ameta` on a file. Some damaged files make it panic instead of
+/// returning an error; the panic becomes an error here. (A program built with
+/// `panic = "abort"` still stops.)
+pub(crate) fn guarded<T>(
+    work: impl FnOnce() -> Result<T, mp4ameta::Error>,
+) -> Result<T, StepError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(StepError::Other(
+            "the file is damaged in a way the tag library cannot handle".into(),
+        )),
+    }
+}
+
+fn is_out_of_space(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
+}
+
+pub(crate) fn io_error(path: &Path, step: &'static str, source: io::Error) -> SaveError {
+    if is_out_of_space(&source) {
+        SaveError::NotEnoughSpace { path: path.into() }
+    } else {
+        SaveError::Io {
+            path: path.into(),
+            step,
+            source,
+        }
+    }
+}
+
+/// What tells one state of a file from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stamp {
+    pub(crate) len: u64,
+    modified: Option<SystemTime>,
+    /// Volume and file number: inode, or the Windows file index.
+    pub(crate) identity: (u64, u64),
+}
+
+impl Stamp {
+    pub(crate) fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
+}
+
+/// When the file's content or details last changed (Unix `ctime`, Windows
+/// `ChangeTime`), links followed. On Unix a program cannot set it back; on
+/// Windows one can, with a low-level call made for that. `None`: the drive
+/// gives none.
+#[cfg(unix)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    let since = match (u64::try_from(m.ctime()), u32::try_from(m.ctime_nsec())) {
+        (Ok(0), Ok(0)) => None,
+        (Ok(seconds), Ok(nanos)) => Some(std::time::Duration::new(seconds, nanos)),
+        _ => None,
+    };
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(windows)]
+pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    /// 100 ns steps from 1601 to 1970.
+    const TO_1970: u64 = 116_444_736_000_000_000;
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the structure is plain numbers, for which all zeros is a value.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for as long as the call, and the buffer is a
+    // `FILE_BASIC_INFO` of the size given, which this class fills.
+    let answered = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    // A drive that cannot say answers with a failure or a zero.
+    if answered == 0 {
+        return Ok(None);
+    }
+    let since = u64::try_from(info.ChangeTime)
+        .ok()
+        .and_then(|ticks| ticks.checked_sub(TO_1970))
+        .map(|ticks| {
+            std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100)
+        });
+    Ok(since.and_then(|d| SystemTime::UNIX_EPOCH.checked_add(d)))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn change_time(_: &Path) -> io::Result<Option<SystemTime>> {
+    Ok(None)
+}
+
+/// The volume and file number of a folder, links followed.
+#[cfg(unix)]
+pub(crate) fn folder_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    Ok((m.dev(), m.ino()))
+}
+
+/// The volume and file number of a folder, links followed.
+#[cfg(windows)]
+pub(crate) fn folder_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let handle = winapi_util::Handle::from_path_any(path)?;
+    let i = winapi_util::file::information(&handle)?;
+    Ok((i.volume_serial_number(), i.file_index()))
+}
+
+/// Folders cannot be told apart here, so no further names are searched for.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn folder_identity(_: &Path) -> io::Result<(u64, u64)> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// The stamp of a file, and how many hard links it has.
+#[cfg(unix)]
+pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    let stamp = Stamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        identity: match fault::links_unknown() {
+            // As where a drive can give neither (see the Windows form).
+            true => (0, 0),
+            false => (m.dev(), m.ino()),
+        },
+    };
+    // 0 (some network and virtual drives) means the drive cannot say.
+    let links = if fault::links_unknown() { 0 } else { m.nlink() };
+    Ok((stamp, links))
+}
+
+/// The stamp of a file, and how many hard links it has.
+#[cfg(windows)]
+pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
+    let file = std::fs::File::open(path)?;
+    let m = file.metadata()?;
+    // Some network drives cannot say; the length and time still count.
+    // (This crate's tests can ask to be treated as such a drive.)
+    let (mut identity, links) = match winapi_util::file::information(&file) {
+        Ok(i) => (
+            (i.volume_serial_number(), i.file_index()),
+            i.number_of_links(),
+        ),
+        Err(_) => ((0, 0), 0),
+    };
+    let links = if fault::links_unknown() {
+        identity = (0, 0);
+        0
+    } else {
+        u64::from(links)
+    };
+    let stamp = Stamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        identity,
+    };
+    Ok((stamp, links))
+}
+
+/// The stamp of a file, and how many hard links it has.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn stamp(path: &Path) -> io::Result<(Stamp, u64)> {
+    let m = std::fs::metadata(path)?;
+    let stamp = Stamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        identity: (0, 0),
+    };
+    Ok((stamp, 0))
+}
+
+/// The file `path` stands for: links followed. Some file systems cannot
+/// "canonicalise" a path, so links are then followed one at a time.
+fn resolve(
+    path: &Path,
+    canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    if let Ok(real) = canonicalize(path) {
+        return Ok(real);
+    }
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        if !std::fs::symlink_metadata(&current)?
+            .file_type()
+            .is_symlink()
+        {
+            return Ok(current);
+        }
+        let next = std::fs::read_link(&current)?;
+        current = match current.parent() {
+            Some(folder) if next.is_relative() => folder.join(next),
+            _ => next,
+        };
+    }
+    Err(io::Error::other("too many symbolic links"))
+}
+
+/// Whether the system lets the file be opened for writing. Nothing is
+/// written. `given` is the caller's path, for messages.
+fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
+    match OpenOptions::new().write(true).open(real) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                SaveError::ReadOnly { path: given.into() }
+            }
+            // For example, in use by another program, or just swapped.
+            _ => io_error(given, "open the file", e),
+        }),
+    }
+}
+
+/// A file about to be saved, as it was when work on it began, locked against
+/// every other save until dropped.
+#[derive(Debug)]
+pub(crate) struct Target {
+    /// The path the caller gave, for messages.
+    given: PathBuf,
+    real: PathBuf,
+    stamp: Stamp,
+    /// 0: the drive cannot say.
+    links: u64,
+    /// Set for a replacement: the change time must stay as it is too.
+    changed: Option<Option<SystemTime>>,
+    _lock: FileLock,
+}
+
+impl Target {
+    /// Take this **before** reading the file's content: it locks the file, so
+    /// no other save runs meanwhile, and notes it, so that a change made by
+    /// anything else at any later point is noticed.
+    pub(crate) fn open(path: &Path, settings: &SaveSettings<'_>) -> Result<Self, SaveError> {
+        // The path may be given a new file while we wait for the lock.
+        for _ in 0..100 {
+            let real = resolve(path, |p| std::fs::canonicalize(p))
+                .map_err(|e| io_error(path, "find the file", e))?;
+            let metadata =
+                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            // A rename would silently replace a file we may not write to, so
+            // ask the system the same question a write would.
+            if metadata.permissions().readonly() {
+                return Err(SaveError::ReadOnly { path: path.into() });
+            }
+            // On Windows this waits until the file is ours (below).
+            #[cfg(not(windows))]
+            may_write(&real, path)?;
+            // Under the name as its folder stores it: a rename must not change
+            // its capitals or Unicode form.
+            let name = stored_name(&real).map_err(|e| io_error(path, "find the file", e))?;
+            let real = folder_of(&real).join(name);
+            let (seen, _) = stamp(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            let Some(lock) = lock::acquire(&real, seen.identity, settings, path)? else {
+                continue;
+            };
+            let (stamp, links) =
+                stamp(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            if stamp.identity != seen.identity {
+                continue;
+            }
+            // Windows refuses this while another save is copying the file
+            // (the system's copy does not share it for writing), so it is
+            // asked under the lock, where no save of ours can be doing that.
+            #[cfg(windows)]
+            may_write(&real, path)?;
+            // Read the records only now that the file is ours.
+            if let Some(journal) = settings.journal {
+                let records = journal
+                    .records()
+                    .map_err(|e| io_error(path, "read the records of earlier saves", e))?;
+                if records.iter().any(|r| r.involves(stamp.identity)) {
+                    return Err(SaveError::UnfinishedSave { path: path.into() });
+                }
+            }
+            // And whatever any other store holds: the names say it.
+            let beside = unfinished_beside(
+                folder_of(&real),
+                real.file_name().unwrap_or_default(),
+                false,
+                None,
+            )
+            .map_err(|e| io_error(path, "look for unfinished saves", e))?;
+            if let Some(temporary) = beside {
+                return Err(SaveError::OtherUnfinishedSave {
+                    path: path.into(),
+                    name: real,
+                    temporary,
+                });
+            }
+            if let Some(reason) = lock.unsupported() {
+                if links > 1 {
+                    return Err(SaveError::CannotLock {
+                        path: path.into(),
+                        names: links,
+                        reason: reason.into(),
+                    });
+                }
+                settings.warn(
+                    stamp.identity.0,
+                    SaveWarning::NotLocked {
+                        path: path.into(),
+                        reason: reason.into(),
+                    },
+                );
+            }
+            return Ok(Self {
+                given: path.into(),
+                real,
+                stamp,
+                links,
+                changed: None,
+                _lock: lock,
+            });
+        }
+        Err(SaveError::Changed { path: path.into() })
+    }
+
+    /// Where to read the file from.
+    pub(crate) fn path(&self) -> &Path {
+        &self.real
+    }
+
+    /// The path the caller gave.
+    pub(crate) fn given(&self) -> &Path {
+        &self.given
+    }
+
+    /// The file as it was when work began.
+    pub(crate) fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    /// How many names the file had when work began.
+    pub(crate) fn links(&self) -> u64 {
+        self.links
+    }
+
+    pub(crate) fn error(&self, error: StepError) -> SaveError {
+        SaveError::unreadable(&self.given, error)
+    }
+
+    pub(crate) fn refusal(&self, reason: &str) -> SaveError {
+        SaveError::NotConfirmed {
+            path: self.given.clone(),
+            reason: reason.into(),
+        }
+    }
+
+    /// From now on, also count a change of the file's change time, which an
+    /// edit that puts the length and modification time back cannot hide.
+    pub(crate) fn watch_change_time(&mut self, seen: Option<SystemTime>) {
+        self.changed = Some(seen);
+    }
+
+    pub(crate) fn check_not_changed(&self) -> Result<(), SaveError> {
+        let same_change_time = || {
+            self.changed
+                .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
+        };
+        match stamp(&self.real) {
+            Ok(now) if now == (self.stamp, self.links) && same_change_time() => Ok(()),
+            Ok(_) => Err(SaveError::Changed {
+                path: self.given.clone(),
+            }),
+            Err(e) => Err(io_error(&self.given, "look at the file again", e)),
+        }
+    }
+}
+
+/// Save a change to a file.
+///
+/// `change` edits the temporary copy it is given; `confirm` checks that same
+/// copy afterwards. The original is never written to: the copy takes its
+/// place, under every name it has, or the copy is removed.
+///
+/// A symbolic link is followed, so the file it points to is saved and the
+/// link stays. Permissions are kept, and owner, group and (on Linux and
+/// macOS) extended attributes as far as the system allows. The modification
+/// time becomes now, because the file did change.
+pub(crate) fn save(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    change: impl FnOnce(&Path) -> Result<(), StepError>,
+    confirm: impl FnOnce(&Path) -> Result<(), StepError>,
+) -> Result<(), SaveError> {
+    save_with_copy(target, settings, copy_file, change, confirm)
+}
+
+fn save_with_copy(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    copy: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    change: impl FnOnce(&Path) -> Result<(), StepError>,
+    confirm: impl FnOnce(&Path) -> Result<(), StepError>,
+) -> Result<(), SaveError> {
+    let path = target.given.as_path();
+    let folder = folder_of(&target.real);
+    let metadata =
+        std::fs::metadata(&target.real).map_err(|e| io_error(path, "read the file details", e))?;
+    let name = target.real.file_name().unwrap_or_default();
+    let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
+
+    // The lock on the new file. Declared first, so that it is released only
+    // after the temporary names are gone.
+    let mut _new = None;
+    // Removed when dropped, so on every early return and on a panic.
+    let mut temp = Scratch::new(folder, Kind::Copy, name)
+        .map_err(|e| io_error(path, "create a temporary copy", e))?;
+    step(Step::Reserved, "create a temporary copy")?;
+
+    // Who else may read the file besides its permission bits (access control
+    // lists, `access_rules`): a save that could not keep the copy as private
+    // as the original is refused before anything is copied.
+    let original = File::open(&target.real).map_err(|e| io_error(path, "open the file", e))?;
+    let original_identity = target.stamp.identity;
+    let still_the_original =
+        || stamp(&target.real).is_ok_and(|(now, _)| now.identity == original_identity);
+    access_rules::check_before_copying(&original, &target.real, &still_the_original, folder)
+        .map_err(|reason| target.refusal(&reason))?;
+
+    copy(&target.real, temp.path()).map_err(|e| io_error(path, "copy the file", e))?;
+    step(Step::Copied, "copy the file")?;
+
+    // Just after the copy exists, before a byte is changed in it: whatever
+    // access rules it got from its folder come off, so that its permission
+    // bits alone decide who may read it until the original's own are put on.
+    let copy_handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp.path())
+        .map_err(|e| io_error(path, "open the temporary copy", e))?;
+    let copy_identity = stamp(temp.path())
+        .map_err(|e| io_error(path, "read the temporary copy", e))?
+        .0
+        .identity;
+    let still_the_copy = || stamp(temp.path()).is_ok_and(|(now, _)| now.identity == copy_identity);
+    access_rules::make_private(&copy_handle, temp.path(), &still_the_copy)
+        .map_err(|reason| target.refusal(&reason))?;
+    drop(copy_handle);
+
+    change(temp.path()).map_err(|e| match e {
+        StepError::Io(e) => io_error(path, "write the temporary copy", e),
+        StepError::Other(reason) => SaveError::Write {
+            path: path.into(),
+            reason,
+        },
+        StepError::Refused(reason) => SaveError::NotConfirmed {
+            path: path.into(),
+            reason,
+        },
+    })?;
+    step(Step::Changed, "write the temporary copy")?;
+
+    confirm(temp.path()).map_err(|e| match e {
+        StepError::Io(e) => io_error(path, "check the temporary copy", e),
+        StepError::Other(reason) | StepError::Refused(reason) => SaveError::NotConfirmed {
+            path: path.into(),
+            reason,
+        },
+    })?;
+
+    // Opened first: the details given next may not allow opening it later.
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp.path())
+        .map_err(|e| io_error(path, "open the temporary copy", e))?;
+    // A detail that cannot be carried over does not stop the save: it is
+    // reported once the file is saved.
+    let mut lost = keep_details(&target.real, &metadata, temp.path());
+    // The original's own access list goes on the copy (or the save is refused
+    // if it could not be carried over): the saved file is as private as the
+    // original was.
+    access_rules::carry_over(&original, &target.real, &still_the_original, &handle)
+        .map_err(|reason| target.refusal(&reason))?;
+    if settings.keep_modification_time {
+        let kept = fault::at(Step::Details)
+            .and_then(|()| metadata.modified())
+            .and_then(|at| handle.set_modified(at));
+        if let Err(e) = kept {
+            lost.push(format!("the modification date ({e})"));
+        }
+    }
+    // Last, so that the owner, attributes and permissions are on disk too.
+    handle
+        .sync_all()
+        .map_err(|e| io_error(path, "flush the temporary copy to disk", e))?;
+    drop(handle);
+    step(Step::Verified, "flush the temporary copy to disk")?;
+
+    publish_copy(target, settings, &mut temp, lost, &mut _new)
+}
+
+/// Put the finished, flushed and confirmed copy in the file's place, under
+/// every name it has: the last steps of every save.
+///
+/// `new_lock` receives the lock on the new file. The caller declares it before
+/// the temporary, so that it is released only after the temporary names are
+/// gone.
+pub(crate) fn publish_copy(
+    target: &Target,
+    settings: &SaveSettings<'_>,
+    temp: &mut Scratch,
+    lost: Vec<String>,
+    new_lock: &mut Option<FileLock>,
+) -> Result<(), SaveError> {
+    let path = target.given.as_path();
+    let folder = folder_of(&target.real);
+    let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
+
+    // The new file is locked too, before any name can lead to it.
+    let (new, _) = stamp(temp.path()).map_err(|e| io_error(path, "read the temporary copy", e))?;
+    let Some(locked) = lock::acquire(temp.path(), new.identity, settings, path)? else {
+        return Err(SaveError::Changed { path: path.into() });
+    };
+    *new_lock = Some(locked);
+
+    let report = |lost: Vec<String>| {
+        for detail in lost {
+            settings.report(SaveWarning::DetailNotKept {
+                path: path.into(),
+                detail,
+            });
+        }
+    };
+    if target.links > 1 {
+        replace_all(target, temp, settings)?;
+        report(lost);
+        return Ok(());
+    }
+    if settings.is_cancelled() {
+        return Err(SaveError::Cancelled { path: path.into() });
+    }
+    step(Step::Rename(0), "swap the new file in")?;
+    // As late as possible: only the rename follows.
+    target.check_not_changed()?;
+    let swapped =
+        fault::at(Step::Swap(0)).and_then(|()| std::fs::rename(temp.path(), &target.real));
+    match swapped {
+        Ok(()) => flush_folder(folder),
+        // The drive cannot replace a file in one step.
+        Err(e) if cannot_replace(&e) && temp.path().exists() && target.real.exists() => {
+            replace_in_two_steps(target, temp, settings)?;
+        }
+        Err(e) => return Err(io_error(path, "swap the new file in", e)),
+    }
+    let _ = fault::at(Step::Renamed(0));
+    report(lost);
+    if target.links == 0 {
+        settings.warn(
+            target.stamp.identity.0,
+            SaveWarning::LinkCountUnknown { path: path.into() },
+        );
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    // The name does not exist yet, so on macOS this is a clone, which keeps
+    // the creation time, extended attributes and access lists and takes no
+    // extra space until written.
+    std::fs::copy(from, to).map(|_| ())
+}
+
+/// Give the copy the original's extended attributes (Linux), owner, group and
+/// permissions. Returns what could not be carried over.
+pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
+    let mut lost = Vec::new();
+    #[cfg(target_os = "linux")]
+    match xattr::list(original) {
+        Ok(names) => {
+            for name in names {
+                let kept = xattr::get(original, &name)
+                    .and_then(|v| v.map_or(Ok(()), |v| xattr::set(copy, &name, &v)));
+                if let Err(e) = kept {
+                    lost.push(format!("the extended attribute {name:?} ({e})"));
+                }
+            }
+        }
+        // A file system without them has none to lose.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        Err(e) => lost.push(format!("the extended attributes ({e})")),
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = original;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{chown, MetadataExt};
+        // Changing the owner needs privilege; the group often does not.
+        if chown(copy, Some(metadata.uid()), Some(metadata.gid())).is_err() {
+            let _ = chown(copy, None, Some(metadata.gid()));
+        }
+        if let Ok(now) = std::fs::metadata(copy) {
+            if now.uid() != metadata.uid() {
+                lost.push("the owner".into());
+            }
+            if now.gid() != metadata.gid() {
+                lost.push("the group".into());
+            }
+        }
+    }
+
+    // Last: changing the owner can clear permission bits.
+    let permissions = fault::at(Step::Details)
+        .and_then(|()| std::fs::set_permissions(copy, metadata.permissions()));
+    if let Err(e) = permissions {
+        lost.push(format!("the permissions ({e})"));
+    }
+    lost
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORIGINAL: &[u8] = b"the original content";
+
+    struct Folder {
+        dir: tempfile::TempDir,
+        file: PathBuf,
+        _no_starts: crate::fault::NoProgramStarts,
+    }
+
+    impl Folder {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("track.m4a");
+            std::fs::write(&file, ORIGINAL).unwrap();
+            Self {
+                dir,
+                file,
+                _no_starts: crate::fault::no_program_starts(),
+            }
+        }
+
+        fn target(&self) -> Target {
+            Target::open(&self.file, &SaveSettings::default()).unwrap()
+        }
+
+        fn entries(&self) -> usize {
+            std::fs::read_dir(self.dir.path()).unwrap().count()
+        }
+
+        /// The original is intact and nothing else is in the folder.
+        fn assert_untouched(&self) {
+            assert_eq!(std::fs::read(&self.file).unwrap(), ORIGINAL);
+            assert_eq!(self.entries(), 1);
+        }
+    }
+
+    fn scribble(temp: &Path) -> Result<(), StepError> {
+        std::fs::write(temp, b"half writ")?;
+        Ok(())
+    }
+
+    fn save(
+        target: &Target,
+        change: impl FnOnce(&Path) -> Result<(), StepError>,
+        confirm: impl FnOnce(&Path) -> Result<(), StepError>,
+    ) -> Result<(), SaveError> {
+        super::save(target, &SaveSettings::default(), change, confirm)
+    }
+
+    fn approve(_: &Path) -> Result<(), StepError> {
+        Ok(())
+    }
+
+    /// A private file (0600, no list of its own) in a folder whose access
+    /// list passes "everyone may read" on to every new file. On macOS the
+    /// save is refused before any copy is made and the file is as it was; on
+    /// Linux it is saved and the saved file has no list of its own. Either way
+    /// it stays 0600, and nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_passes_access_rules_on_never_exposes_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Folder::new();
+        std::fs::set_permissions(&f.file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if let Err(why) = crate::access_rules::add_entry(
+            f.dir.path(),
+            "everyone allow read,file_inherit",
+            "d:o::r",
+        ) {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let result = save(&f.target(), scribble, approve);
+        let mode = std::fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        if cfg!(target_os = "macos") {
+            let error = result.expect_err("refused");
+            assert!(
+                error
+                    .to_string()
+                    .contains("passes access rules on to every new file"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+        } else {
+            result.expect("saved");
+        }
+        assert_eq!(
+            crate::access_rules::entries_on(&f.file),
+            0,
+            "{}",
+            crate::access_rules::rules_of(&f.file)
+        );
+        assert_eq!(f.entries(), 1);
+    }
+
+    #[test]
+    fn success_swaps_the_new_content_in() {
+        let f = Folder::new();
+        save(&f.target(), scribble, approve).unwrap();
+        assert_eq!(std::fs::read(&f.file).unwrap(), b"half writ");
+        assert_eq!(f.entries(), 1);
+    }
+
+    #[test]
+    fn the_original_is_whole_at_every_moment_before_the_swap() {
+        let f = Folder::new();
+        save(
+            &f.target(),
+            |temp| {
+                assert_eq!(std::fs::read(temp)?, ORIGINAL);
+                scribble(temp)?;
+                assert_eq!(std::fs::read(&f.file)?, ORIGINAL);
+                Ok(())
+            },
+            |_| {
+                assert_eq!(std::fs::read(&f.file)?, ORIGINAL);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_original() {
+        let f = Folder::new();
+        let error = save(
+            &f.target(),
+            |temp| {
+                scribble(temp)?;
+                Err(StepError::Other("interrupted".into()))
+            },
+            approve,
+        )
+        .unwrap_err();
+        assert!(matches!(error, SaveError::Write { .. }));
+        f.assert_untouched();
+    }
+
+    #[test]
+    fn a_panic_during_the_write_leaves_the_original() {
+        let f = Folder::new();
+        let target = f.target();
+        let result = std::panic::catch_unwind(|| {
+            save(
+                &target,
+                |temp| {
+                    scribble(temp)?;
+                    panic!("crash");
+                },
+                approve,
+            )
+        });
+        assert!(result.is_err());
+        f.assert_untouched();
+    }
+
+    #[test]
+    fn a_failed_read_back_leaves_the_original() {
+        let f = Folder::new();
+        let error = save(&f.target(), scribble, |_| {
+            Err(StepError::Refused("wrong tags".into()))
+        })
+        .unwrap_err();
+        assert!(matches!(error, SaveError::NotConfirmed { .. }));
+        assert!(error.to_string().contains("left unchanged"));
+        f.assert_untouched();
+    }
+
+    #[test]
+    fn a_full_disk_is_named_and_leaves_the_original() {
+        let full = || io::Error::from(io::ErrorKind::StorageFull);
+        let f = Folder::new();
+        let copying = save_with_copy(
+            &f.target(),
+            &SaveSettings::default(),
+            |_, to| {
+                std::fs::write(to, b"the ori")?;
+                Err(full())
+            },
+            scribble,
+            approve,
+        )
+        .unwrap_err();
+        let writing = save(&f.target(), |_| Err(StepError::Io(full())), approve).unwrap_err();
+        for error in [copying, writing] {
+            assert!(matches!(error, SaveError::NotEnoughSpace { .. }), "{error}");
+            assert!(error.to_string().contains("not enough disk space"));
+        }
+        f.assert_untouched();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_operating_systems_full_disk_code_is_recognised() {
+        // 28 is ENOSPC on Linux and macOS.
+        assert!(is_out_of_space(&io::Error::from_raw_os_error(28)));
+    }
+
+    /// Run a save during which `interfere` plays another program.
+    fn interrupted_by(interfere: impl FnOnce(&Folder)) -> (Folder, SaveError) {
+        let f = Folder::new();
+        let target = f.target();
+        let error = save(
+            &target,
+            |temp| {
+                interfere(&f);
+                scribble(temp)
+            },
+            approve,
+        )
+        .unwrap_err();
+        (f, error)
+    }
+
+    #[test]
+    fn another_programs_change_is_never_overwritten() {
+        // A new length.
+        let (f, error) = interrupted_by(|f| {
+            std::fs::write(&f.file, b"another program's change").unwrap();
+        });
+        assert!(matches!(error, SaveError::Changed { .. }), "{error}");
+        assert_eq!(std::fs::read(&f.file).unwrap(), b"another program's change");
+        assert_eq!(f.entries(), 1);
+
+        // The same length, a new modification time.
+        let (f, _) = interrupted_by(|f| {
+            let file = OpenOptions::new().write(true).open(&f.file).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        });
+        assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+        assert_eq!(f.entries(), 1);
+
+        // Another file under the same name, with the same length and time.
+        let (f, _) = interrupted_by(|f| {
+            let modified = std::fs::metadata(&f.file).unwrap().modified().unwrap();
+            let other = f.dir.path().join("other");
+            std::fs::write(&other, b"THE ORIGINAL CONTENT").unwrap();
+            let file = OpenOptions::new().write(true).open(&other).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            std::fs::rename(&other, &f.file).unwrap();
+        });
+        if cfg!(any(unix, windows)) {
+            assert_eq!(std::fs::read(&f.file).unwrap(), b"THE ORIGINAL CONTENT");
+        }
+    }
+
+    #[test]
+    fn a_change_between_reading_and_saving_is_noticed() {
+        let f = Folder::new();
+        let target = f.target();
+        std::fs::write(&f.file, b"changed after we read it").unwrap();
+        assert!(save(&target, scribble, approve).is_err());
+        assert_eq!(std::fs::read(&f.file).unwrap(), b"changed after we read it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_when_a_path_cannot_be_canonicalised() {
+        let f = Folder::new();
+        let first = f.dir.path().join("first");
+        let second = f.dir.path().join("second");
+        std::os::unix::fs::symlink("track.m4a", &second).unwrap();
+        std::os::unix::fs::symlink(&second, &first).unwrap();
+        let broken = |_: &Path| Err(io::Error::other("not supported here"));
+        assert_eq!(resolve(&first, broken).unwrap(), f.file);
+        assert_eq!(resolve(&f.file, broken).unwrap(), f.file);
+        assert!(resolve(&f.dir.path().join("missing"), broken).is_err());
+        std::os::unix::fs::symlink("loop", f.dir.path().join("loop")).unwrap();
+        assert!(resolve(&f.dir.path().join("loop"), broken).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn extended_attributes_are_kept() {
+        let f = Folder::new();
+        // Some file systems have no user attributes.
+        if xattr::set(&f.file, "user.meedya.test", b"kept").is_err() {
+            return;
+        }
+        save(&f.target(), scribble, approve).unwrap();
+        assert_eq!(
+            xattr::get(&f.file, "user.meedya.test").unwrap().as_deref(),
+            Some(&b"kept"[..])
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_name_added_during_a_save_stops_it() {
+        let (f, error) = interrupted_by(|f| {
+            std::fs::hard_link(&f.file, f.dir.path().join("other")).unwrap();
+        });
+        assert!(matches!(error, SaveError::Changed { .. }), "{error}");
+        assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+        assert_eq!(f.entries(), 2);
+    }
+
+    /// A file with another name is not touched without the app's folders, and
+    /// a rejected change says so.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_hard_linked_file_is_never_written_to() {
+        let f = Folder::new();
+        let other = f.dir.path().join("other");
+        std::fs::hard_link(&f.file, &other).unwrap();
+        let rejected = save(
+            &f.target(),
+            |_| Err(StepError::Other("damaged".into())),
+            approve,
+        )
+        .unwrap_err();
+        assert!(
+            rejected.to_string().contains("left unchanged"),
+            "{rejected}"
+        );
+        // The default settings name no folders to find the other name in.
+        let refused = save(&f.target(), scribble, approve).unwrap_err();
+        assert!(
+            matches!(refused, SaveError::NamesNotAllFound { expected: 2, .. }),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&other).unwrap(), ORIGINAL);
+        assert_eq!(f.entries(), 2);
+    }
+}

@@ -15,7 +15,7 @@ MeedyaSuite-core is the **shared core library** for all MeedyaSuite applications
 
 ## Architecture (high-level)
 
-Rust workspace, 12 crates, 959 tests passing (1106 with `--all-features`). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
+Rust workspace, 12 crates, 1162 tests (1352 with `--all-features`). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
 
 ### Consumption paths
 
@@ -231,15 +231,15 @@ Append a dated entry to [HISTORY.md](HISTORY.md) at the end of any substantial s
 
 ```bash
 cargo build --workspace
-cargo test  --workspace                       # 959 tests
-cargo test  --workspace --all-features        # 1106 tests (the CI configuration)
+cargo test  --workspace                       # 1162 tests
+cargo test  --workspace --all-features        # 1352 tests (the CI configuration)
 cargo test  -p meedya-tags-extended           # single crate
 cargo doc   --workspace --no-deps --open      # exhaustive auto-generated docs
 ```
 
 ### Adding a metadata tag
 
-Edit `crates/meedya-metadata/tags.toml` (see the procedure in [PROMPTS.md → Adding a new metadata tag](PROMPTS.md#adding-a-new-metadata-tag-apple-music--atoms)). Zero Rust changes. Bump test count in `registry.rs`.
+Edit `crates/meedya-metadata/tags.toml` (see the procedure in [PROMPTS.md → Adding a new metadata tag](PROMPTS.md#adding-a-new-metadata-tag)). It is the master tag list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)). Never delete or rename a name without listing the old one in `read_aliases`; the old-name rule there is binding for all apps. Decisions: [docs/decisions/](../docs/decisions/README.md).
 
 ### Adding a workspace crate
 

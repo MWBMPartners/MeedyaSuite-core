@@ -19,51 +19,48 @@
 
 use mp4ameta::{Data, FreeformIdent, Tag};
 
-use crate::registry::MEEDYA_NAMESPACE;
-
-const START_MS_NAME: &str = "PlaybackStartMs";
-const STOP_MS_NAME: &str = "PlaybackStopMs";
-const START_DISPLAY_NAME: &str = "PlaybackStart";
-const STOP_DISPLAY_NAME: &str = "PlaybackStop";
+use crate::names::{
+    MEEDYA_NAMESPACE, PLAYBACK_START, PLAYBACK_START_MS, PLAYBACK_STOP, PLAYBACK_STOP_MS,
+};
 
 /// Set the soft playback start point. Writes both ms and display atoms.
 pub fn set_playback_start(tag: &mut Tag, start_ms: u64) {
-    write_pair(tag, START_MS_NAME, START_DISPLAY_NAME, start_ms);
+    write_pair(tag, PLAYBACK_START_MS, PLAYBACK_START, start_ms);
 }
 
 /// Set the soft playback stop point. Writes both ms and display atoms.
 pub fn set_playback_stop(tag: &mut Tag, stop_ms: u64) {
-    write_pair(tag, STOP_MS_NAME, STOP_DISPLAY_NAME, stop_ms);
+    write_pair(tag, PLAYBACK_STOP_MS, PLAYBACK_STOP, stop_ms);
 }
 
 /// Remove the soft playback start atoms (both ms and display).
 pub fn clear_playback_start(tag: &mut Tag) {
-    tag.remove_data_of(&FreeformIdent::new_static(MEEDYA_NAMESPACE, START_MS_NAME));
     tag.remove_data_of(&FreeformIdent::new_static(
         MEEDYA_NAMESPACE,
-        START_DISPLAY_NAME,
+        PLAYBACK_START_MS,
     ));
+    tag.remove_data_of(&FreeformIdent::new_static(MEEDYA_NAMESPACE, PLAYBACK_START));
 }
 
 /// Remove the soft playback stop atoms (both ms and display).
 pub fn clear_playback_stop(tag: &mut Tag) {
-    tag.remove_data_of(&FreeformIdent::new_static(MEEDYA_NAMESPACE, STOP_MS_NAME));
     tag.remove_data_of(&FreeformIdent::new_static(
         MEEDYA_NAMESPACE,
-        STOP_DISPLAY_NAME,
+        PLAYBACK_STOP_MS,
     ));
+    tag.remove_data_of(&FreeformIdent::new_static(MEEDYA_NAMESPACE, PLAYBACK_STOP));
 }
 
 /// Read the soft playback start in milliseconds. Returns `None` if absent
 /// or unparseable. The `*Ms` atom is canonical; the display atom is ignored.
 pub fn get_playback_start_ms(tag: &Tag) -> Option<u64> {
-    read_ms(tag, START_MS_NAME)
+    read_ms(tag, PLAYBACK_START_MS)
 }
 
 /// Read the soft playback stop in milliseconds. Returns `None` if absent
 /// or unparseable.
 pub fn get_playback_stop_ms(tag: &Tag) -> Option<u64> {
-    read_ms(tag, STOP_MS_NAME)
+    read_ms(tag, PLAYBACK_STOP_MS)
 }
 
 fn write_pair(tag: &mut Tag, ms_name: &'static str, display_name: &'static str, ms: u64) {

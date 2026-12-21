@@ -5,10 +5,11 @@
 // (issue #102; Codex's review of revision 11, finding 1).
 // =====================================================================
 //
-// Why this exists. An M4A save is made on a temporary copy beside the file
-// (`save_by_copy`), and revision 11 made that copy readable and writable by
-// its owner only (0600) from the moment it exists. But a file's permission
-// bits are not the whole of who may read it:
+// Why this exists. Every save is made on a temporary copy beside the file
+// (`safe_save`), which must never be readable by more people than the file
+// itself (revision 11 of the language work first found this, in the older
+// M4A route this one replaced). But a file's permission bits are not the
+// whole of who may read it:
 //
 // - On macOS a folder can carry an access control list (ACL) whose entries
 //   are passed on to every new file made in it, however private that file's
@@ -48,8 +49,8 @@
 //   Documents, Downloads, whose one entry ("everyone may not delete it") is
 //   not passed on - are not affected, and neither is a disk that keeps no
 //   such lists at all (a FAT-formatted drive, say).
-// - **Windows**: nothing here. See `save_by_copy` for what a copy gets
-//   there - its folder's rules - and what that means.
+// - **Windows**: nothing here. A copy gets its folder's rules there, and
+//   the original's list is not carried over (see `safe_save`).
 // - **Every other system** (iOS, iPadOS, the BSDs…): this program has no
 //   way to read such a list there, so it cannot rule one out, and every M4A
 //   save is refused, in plain words. (No current caller saves tags there:
@@ -78,7 +79,7 @@
 //   folder passes entries on: both are refused instead.
 // - See other access rules kept as extended attributes (a Linux security
 //   module's label, such as SELinux's): a save by copy does not keep
-//   extended attributes at all (see `save_by_copy`).
+//   extended attributes at all, except on Linux, where `safe_save` copies them).
 
 use std::fs::File;
 use std::path::Path;
@@ -375,7 +376,7 @@ mod system {
 }
 
 // ============================================================
-// Windows: nothing here (see `save_by_copy`)
+// Windows: nothing here (see `safe_save`)
 // ============================================================
 
 #[cfg(windows)]
