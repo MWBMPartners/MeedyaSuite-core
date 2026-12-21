@@ -290,3 +290,30 @@ fn g03_a_mac_alias_is_recognised_and_left_alone() {
     );
     assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
 }
+
+/// SFW-K-05: changing tags never puts anything in a hold folder, even where
+/// holding is available (a hold folder exists beside the file).
+#[test]
+fn k05_a_tag_edit_puts_nothing_in_the_hold_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("track.m4a");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silence.m4a"),
+        &file,
+    )
+    .unwrap();
+    let hold = dir.path().join("hold");
+    std::fs::create_dir(&hold).unwrap();
+    let _no_starts = fault::no_program_starts();
+    crate::edit_tags_with(&file, &SaveSettings::default(), None, |t| {
+        t.set_title("A new title")
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_dir(&hold).unwrap().count(), 0);
+    // Only the file and the hold folder are there: no temporary, no backup.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    assert_eq!(
+        mp4ameta::Tag::read_from_path(&file).unwrap().title(),
+        Some("A new title")
+    );
+}
