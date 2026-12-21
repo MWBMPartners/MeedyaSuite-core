@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-11-30 (issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -50,15 +50,15 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 157 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 269 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 59 | Stable foundation; specific provider implementations may evolve |
-| `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 180 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
+| `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1235 tests** with default features, **1424** with `--all-features` (the CI configuration), passing on macOS. With `--all-features` one more test fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1 on this Mac) and one is ignored. Linux and Windows: not measured.
+**Total: 1328 tests** with default features, **1517** with `--all-features` (the CI configuration), passing on macOS. With `--all-features` one more test fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1 on this Mac) and one is ignored. Linux and Windows: not measured.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured): `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 583 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1424). The table above gives default-features figures, which sum to 1235.
+Per-crate, `--all-features` (measured): `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 673 · `meedya-providers` 201 · `meedya-tags-extended` 183 (sum 1517). The table above gives default-features figures, which sum to 1328.
 
 ---
 
@@ -1713,7 +1713,7 @@ pub const SIDECAR_SCHEMA_VERSION; pub const SIDECAR_SUFFIX;
 | **Foundation stable + MIK reader** | `meedya-tags-extended` | Core types (`ExtendedTags`, `MusicalKey`, `CuePoint`) and the Mixed In Key reader (`read_mik`, `normalise_to_standards`, `MikAnalysis`) are stable. Other proprietary reader modules (`serato`, `rekordbox`, `traktor`, `virtualdj`) are not yet implemented — when added, they will populate the existing `ExtendedTags` shape, not change it. |
 | **Experimental** | (none currently) | — |
 
-All crates share workspace `version = "0.3.0"` (0.3.0 added `meedya-metadata::check` and the `check-ffmpeg` feature; 0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
+All crates share workspace `version = "0.4.0"` (0.4.0 made every writer save through one safe route and added `publish`, see [release notes](release-notes/0.4.0.md); 0.3.0 added `meedya-metadata::check` and the `check-ffmpeg` feature; 0.2.0 changed `meedya-metadata`'s tag types: new fields and the `UtcDateTime` value type). Pre-1.0, minor-version bumps may include breaking changes; please pin to a git revision or tag in downstream apps until 1.0.
 
 As of **0.2.0** (#65), `CommonTag` is `#[non_exhaustive]` and `identifier_types` is a new additive module. `meedya_metadata::MetadataError` gained `UnrecognisedLanguage` and is `#[non_exhaustive]`.
 

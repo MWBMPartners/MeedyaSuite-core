@@ -5,8 +5,8 @@
 > `feature/work-in-progress` (with the language rules) brought together, plus the new
 > `publish` area (#125). It is not `main` itself.
 > Last updated: 2026-12-21. Test counts measured that day on macOS with
-> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1235 passing with default
-> features, 1424 with `--all-features` (one more fails there on this Mac's FFmpeg 9.1, one is
+> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1328 passing with default
+> features, 1517 with `--all-features` (one more fails there on this Mac's FFmpeg 9.1, one is
 > ignored). Linux and Windows: not measured. Per crate (`--all-features`): see the line under
 > the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
 > [HISTORY.md](HISTORY.md) for the narrative.
@@ -29,8 +29,8 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 |---|---|---|---|
 | [meedya-analysis-block](../crates/meedya-analysis-block/) | `.meedyameta` chapter-analysis block (compressed, keyed-check sealed, not encryption) + helper program; key supplied at build time, never in the repo | **Implemented (new, not yet reviewed)** | 14 |
 | [meedya-codecs](../crates/meedya-codecs/) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, classification, FFprobe + MediaInfo integration | **Implemented** | 47 |
-| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 541 (583 with `--all-features`) |
-| [meedya-tags-extended](../crates/meedya-tags-extended/) | Multi-format DJ metadata (lofty). `ExtendedTags`/`MusicalKey`/`CuePoint`/`LoopPoint`/`BeatGrid`. Standard BPM+key+comment + Mixed In Key reader (`mik`). Other proprietary readers pending. | **Implemented (foundation + MIK)** | 180 |
+| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 631 (673 with `--all-features`) |
+| [meedya-tags-extended](../crates/meedya-tags-extended/) | Multi-format DJ metadata (lofty). `ExtendedTags`/`MusicalKey`/`CuePoint`/`LoopPoint`/`BeatGrid`. Standard BPM+key+comment + Mixed In Key reader (`mik`). Other proprietary readers pending. | **Implemented (foundation + MIK)** | 183 |
 | [meedya-library-import](../crates/meedya-library-import/) | External library ingestion: iTunes XML, CUE sheets. Emits normalized `LibraryEntry` records. | **Implemented** | 30 |
 | [meedya-lyrics](../crates/meedya-lyrics/) | LRCLIB client, LRC parser/writer, sidecar I/O, plain-text and SYLT tag-embed. | **Implemented** | 157 |
 | [meedya-providers](../crates/meedya-providers/) | Provider framework: traits, capabilities, rate limiting, credentials, cover art, fuzzy match scoring, Lucene/Solr query escaping (`lucene`). In-repo `MetadataProvider` impls (feature-gated): MusicBrainz, Spotify, Apple Music, Deezer, TMDB, TheTVDB, OMDb, Apple TV, iTunes Store, Apple Podcasts, ISRC, EIDR, ISWC. | **Implemented** | 59 (201 all-features) |
@@ -40,11 +40,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1235 tests with default features, 1424 with `--all-features`** (the CI configuration), passing on macOS, on `work/safe-new-file-writing`. With `--all-features` one more fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1) and one is ignored. Linux and Windows: not measured.
+**Total: 1328 tests with default features, 1517 with `--all-features`** (the CI configuration), passing on macOS, on `work/safe-new-file-writing`. With `--all-features` one more fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1) and one is ignored. Linux and Windows: not measured.
 
 > **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 583 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1424). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 1235 (`meedya-metadata` 541).
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 673 · `meedya-providers` 201 · `meedya-tags-extended` 183 (sum 1517). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 1328 (`meedya-metadata` 631).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -168,8 +168,8 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 
 ```bash
 cargo build --workspace          # all 12 crates
-cargo test  --workspace          # 1235 tests
-cargo test  --workspace --all-features   # 1424 tests (the CI configuration)
+cargo test  --workspace          # 1328 tests
+cargo test  --workspace --all-features   # 1517 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```
