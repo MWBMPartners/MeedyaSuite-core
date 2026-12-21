@@ -25,3 +25,6 @@ pub use write_journal::{
     FileIdentity, HeldRecord, HoldMethod, HoldRecord, PublishRecord, ReserveRecord, WriteJournal,
     WriteRecord,
 };
+
+mod numbering;
+pub use numbering::{first_free_number, numbered, numbered_side, side_suffix};

@@ -29,6 +29,9 @@ strum = { workspace = true }
 meedya-codecs = { workspace = true }
 meedya-fingerprint = { workspace = true }
 meedya-lang = { workspace = true }
+# Names are compared ignoring Unicode form when a free number is chosen
+# (`publish::numbering`). MIT OR Apache-2.0.
+unicode-normalization = "0.1"
 
 # Lower priority for the FFmpeg runs of the `ffmpeg` feature.
 [target.'cfg(unix)'.dependencies]
