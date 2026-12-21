@@ -43,7 +43,7 @@ xattr = "1"
 # and (windows-sys) the change time and extra data streams.
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 # macOS only: reading a file's or folder's access control list (ACL), so a
 # save's temporary copy is never readable by more people than the original
@@ -52,8 +52,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl = "0.12"
 
-# Linux and Android only: a file's access control list is an extended
-# attribute (`system.posix_acl_access`), read and written through the file's
-# open handle with this safe wrapper (`access_rules`).
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+# Linux and Android: a file's access control list is an extended attribute
+# (`system.posix_acl_access`), read and written through the file's open handle
+# with this safe wrapper (`access_rules`). Linux, Android and macOS: publishing
+# a new file without overwriting (`renameat_with` with the no-replace flag),
+# free space and the kind of drive (`fsx`), again with no `unsafe` code here.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }

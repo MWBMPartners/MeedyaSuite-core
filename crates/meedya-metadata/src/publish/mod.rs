@@ -1,0 +1,21 @@
+// Copyright (c) 2026 MeedyaSuite
+// Licensed under the MIT License. See LICENSE file in the project root.
+//
+// Writing new files (SAFE-FILE-WRITING rule B, holding, and the drive limits
+// L2 to L4). This is the one implementation every MeedyaSuite app uses; an
+// app passes its settings in as plain values and keeps its own record store.
+//
+// What is here, step by step (see docs/API.md, "Writing new files"):
+// 1. drive basics (`fsx`): rename without overwriting, shortcuts, cloud-only
+//    files, free space, Trash;
+// 2. records for multi-step writes (`write_journal`);
+// 3. numbered names (`numbering`);
+// 4. publishing one file (`one`);
+// 5. reserving a name where the drive cannot publish without overwriting
+//    (`reserve`).
+
+pub use crate::fsx::{
+    available_space, create_exclusive, flush_folder, identity_of, is_cloud_only, is_network,
+    link_kind, link_no_replace, lock_placeholder, rename_no_replace, trash_kind, LinkKind,
+    NoReplace, TrashKind,
+};

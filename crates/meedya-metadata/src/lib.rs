@@ -46,6 +46,7 @@ pub mod codec_tags;
 pub mod common_tags;
 mod error;
 mod fault;
+mod fsx;
 mod hard_links;
 // Private: reads a file's ID3v2 language (`TLAN`) frames straight from
 // its bytes, for `tag_io` (see that file's top comment for why).
@@ -59,6 +60,7 @@ pub mod migration;
 pub mod names;
 mod platform;
 pub mod playback_bounds;
+pub mod publish;
 pub mod registry;
 mod replace;
 mod safe_save;

@@ -68,10 +68,27 @@ pub(crate) fn drive_tag() -> String {
     String::new()
 }
 
+#[cfg(not(test))]
+pub(crate) fn no_replace_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn hard_links_unsupported() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn exclusive_create_unsupported() -> bool {
+    false
+}
+
 #[cfg(test)]
 pub(crate) use test::{
-    at, crash, crashed, drive_tag, hide_link_counts, links_unknown, locks_unsupported,
-    no_program_starts, refuse_locks, starting_program, with, NoProgramStarts,
+    at, crash, crashed, drive_tag, exclusive_create_unsupported, hard_links_unsupported,
+    hide_link_counts, links_unknown, locks_unsupported, no_program_starts, no_replace_unsupported,
+    refuse_exclusive_create, refuse_hard_links, refuse_locks, refuse_no_replace, starting_program,
+    with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -88,6 +105,9 @@ mod test {
         static CRASHED: Cell<bool> = const { Cell::new(false) };
         static HIDDEN: Cell<bool> = const { Cell::new(false) };
         static NO_LOCKS: Cell<bool> = const { Cell::new(false) };
+        static NO_REPLACE: Cell<bool> = const { Cell::new(false) };
+        static NO_LINKS: Cell<bool> = const { Cell::new(false) };
+        static NO_EXCLUSIVE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Program starts that are going on, and tests holding them off.
@@ -164,6 +184,33 @@ mod test {
 
     pub(crate) fn refuse_locks(refuse: bool) {
         NO_LOCKS.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot rename without overwriting.
+    pub(crate) fn no_replace_unsupported() -> bool {
+        NO_REPLACE.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_no_replace(refuse: bool) {
+        NO_REPLACE.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot hold hard links.
+    pub(crate) fn hard_links_unsupported() -> bool {
+        NO_LINKS.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_hard_links(refuse: bool) {
+        NO_LINKS.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as a drive that cannot create a file exclusively.
+    pub(crate) fn exclusive_create_unsupported() -> bool {
+        NO_EXCLUSIVE.with(Cell::get)
+    }
+
+    pub(crate) fn refuse_exclusive_create(refuse: bool) {
+        NO_EXCLUSIVE.with(|c| c.set(refuse));
     }
 
     /// Keeps "once per drive" apart between tests.
