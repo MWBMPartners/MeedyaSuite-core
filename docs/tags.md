@@ -233,7 +233,8 @@ let result = edit_tags_with(path, &settings, previous, |tag| {
     }
     meedya_metadata::codec_tags::write_lossless_tags(tag);
     write_last_modified(tag, last_modified);
-    set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
+    // Only a language value can be refused (it is never guessed).
+    let _ = set_common_tag(tag, CommonTag::ReplayGainTrackGain, &gain);
     // ...and any mp4ameta change of the app's own
 });
 match result {

@@ -161,7 +161,7 @@ fn every_kind_of_change_fits_in_one_save() {
         write_local_tags(tag, &PlatformItem::apple_music_album(&found).unwrap());
         codec_tags::write_lossless_tags(tag);
         write_last_modified(tag, Some("2024-03-01"));
-        set_common_tag(tag, CommonTag::ReplayGainTrackGain, "-4.00 dB");
+        set_common_tag(tag, CommonTag::ReplayGainTrackGain, "-4.00 dB").unwrap();
         tag.set_title("Song");
     })
     .unwrap();

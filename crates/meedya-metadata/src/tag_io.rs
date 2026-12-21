@@ -352,7 +352,9 @@ fn write_tags_once(
         let change = |tag: &mut mp4ameta::Tag| {
             for (common_tag, value) in tags {
                 if *common_tag != CommonTag::Language {
-                    set_common_tag(tag, *common_tag, value);
+                    // Only a language can be refused, and those are handled
+                    // above, before anything is changed.
+                    let _ = set_common_tag(tag, *common_tag, value);
                 }
             }
             if let Some(values) = &replacement {
@@ -706,10 +708,17 @@ fn same_value(written: &TagItem, found: &TagItem) -> bool {
 
 /// Set a [`CommonTag`] on an MP4 tag, under the same atoms `lofty` used for
 /// each, for use inside [`edit_tags`]. An empty value, or one the atom cannot
-/// hold, is skipped.
-pub fn set_common_tag(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &str) {
+/// hold, is skipped. A `Language` value that is not a recognised language is
+/// refused with [`MetadataError::UnrecognisedLanguage`] and nothing is changed
+/// (policy MWBM-MEDIA-LANG: a language is never guessed). Nothing else is
+/// refused.
+pub fn set_common_tag(
+    tag: &mut mp4ameta::Tag,
+    common_tag: CommonTag,
+    value: &str,
+) -> Result<(), MetadataError> {
     if value.is_empty() {
-        return;
+        return Ok(());
     }
     let number = || value.parse::<u16>().ok();
     match common_tag {
@@ -757,7 +766,7 @@ pub fn set_common_tag(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &st
             let flag = match value.to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" => 1,
                 "0" | "false" | "no" => 0,
-                _ => return,
+                _ => return Ok(()),
             };
             tag.set_data(Fourcc(*b"cpil"), Data::BeSigned(vec![flag]));
         }
@@ -765,9 +774,8 @@ pub fn set_common_tag(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &st
         // have read it (every value in one atom); given alone here, it is
         // one value.
         CommonTag::Language => {
-            if let Ok(values) = language_values_to_write(&[value], TagType::Mp4Ilst) {
-                set_mp4_languages(tag, &values);
-            }
+            let values = language_values_to_write(&[value], TagType::Mp4Ilst)?;
+            set_mp4_languages(tag, &values);
         }
         // The rest are freeform atoms. A UPC goes in BARCODE.
         CommonTag::Upc
@@ -806,6 +814,7 @@ pub fn set_common_tag(tag: &mut mp4ameta::Tag, common_tag: CommonTag, value: &st
             );
         }
     }
+    Ok(())
 }
 
 /// Write a single CommonTag value to a lofty Tag, using the appropriate
@@ -1452,6 +1461,21 @@ fn describe_unrecognised_language(value: &str, index: usize, count: usize) -> St
 
 #[cfg(test)]
 mod tests {
+    /// A language that is not recognised refuses the call and changes
+    /// nothing; a recognised one is written.
+    #[test]
+    fn set_common_tag_refuses_an_unrecognised_language() {
+        let mut tag = mp4ameta::Tag::default();
+        let out = set_common_tag(&mut tag, CommonTag::Language, "English");
+        assert!(matches!(
+            out,
+            Err(MetadataError::UnrecognisedLanguage { .. })
+        ));
+        assert_eq!(tag.data().count(), 0, "something was written");
+        set_common_tag(&mut tag, CommonTag::Language, "eng").unwrap();
+        assert_eq!(tag.data().count(), 1);
+    }
+
     use super::*;
     // `TagType` used to be imported here only, kept out of the
     // module-level import so a non-test build didn't warn about it being
