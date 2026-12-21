@@ -52,13 +52,13 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1556 tests** with `--all-features` (the CI configuration) and **1366** with default features, passing on macOS; the Linux CI machine runs 8 fewer (1548 and 1358), because 8 tests exist only on macOS. Nothing fails on the machine it was measured on, and one test is ignored. Windows: not measured here.
+**Total: 1358 tests** with default features, **1548** with `--all-features` (the CI configuration), on the Linux CI machine; macOS runs 8 more (1366 and 1556), because 8 tests exist only there. Nothing fails where it was measured, and one test is ignored. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-The table above gives the per-crate figures with `--all-features`; they add up to 1556 (macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and add up to 1366 across the workspace.
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1556 on macOS, 1548 on the Linux CI machine). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1358 on the Linux CI machine.
 
 ---
 
