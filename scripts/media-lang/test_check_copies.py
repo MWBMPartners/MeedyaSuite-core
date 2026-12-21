@@ -538,5 +538,31 @@ class CheckCopiesTest(unittest.TestCase):
             os.umask(umask)
 
 
+class DownloadAuthTests(unittest.TestCase):
+    """A private master repository answers an unauthenticated download with
+    404, so download() must send the token (and must not invent one)."""
+
+    def _seen_headers(self, env):
+        seen = {}
+
+        def fake_urlopen(request, timeout=None):
+            seen.update({k.lower(): v for k, v in request.header_items()})
+            return io.BytesIO(b"data")
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(cc.urllib.request, "urlopen", fake_urlopen):
+            cc.download(COMMIT, cc.POLICY_MASTER_PATH)
+        return seen
+
+    def test_download_sends_the_token(self):
+        seen = self._seen_headers({"GITHUB_TOKEN": "tok123"})
+        self.assertEqual(seen.get("authorization"), "Bearer tok123")
+
+    def test_download_without_token_sends_no_authorization(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_TOKEN", None)
+            seen = self._seen_headers({})
+        self.assertNotIn("authorization", seen)
+
+
 if __name__ == "__main__":
     unittest.main()

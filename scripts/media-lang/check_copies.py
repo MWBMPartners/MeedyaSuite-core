@@ -88,8 +88,10 @@
 #   python3 scripts/media-lang/check_copies.py --update <commit>
 #   python3 scripts/media-lang/check_copies.py --init <commit> \
 #       --file <local path>=<master path> [--file ...]
-# Set GITHUB_TOKEN to have the commit lookup authenticated (GitHub allows
-# only 60 unauthenticated lookups an hour per address).
+# Set GITHUB_TOKEN to have the commit lookup AND the master-file download
+# authenticated. GitHub allows only 60 unauthenticated lookups an hour per
+# address, and a PRIVATE master repository can only be read with a token
+# that has read access to it (Contents: read-only is enough).
 
 import argparse
 import hashlib
@@ -186,8 +188,16 @@ def download(commit, master_path):
     if master_path not in MASTER_FILES:
         raise CheckFailed(f"refusing to download {master_path!r}: not a master file")
     url = RAW_URL.format(repo=MASTER_REPO, commit=commit, path=master_path)
+    # A private master repository answers an unauthenticated download with
+    # 404, so send the same GITHUB_TOKEN the commit lookup uses. A public
+    # master needs no token and the header is then harmless.
+    headers = {"User-Agent": "mwbm-media-lang-check"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                    timeout=30) as response:
             return response.read()
     except (urllib.error.URLError, OSError) as exc:
         raise CheckFailed(f"could not download {url} ({exc}). The check cannot run without "
