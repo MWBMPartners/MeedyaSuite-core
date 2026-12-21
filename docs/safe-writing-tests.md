@@ -19,7 +19,7 @@ Windows code is compile-checked only.
 |---|---|---|
 | G-01 | Covered | `fsx::tests` (exclusive create), `leftovers` tests (a temporary name is never reused) |
 | G-02 | Covered | `publish::one_tests::a_shortcut_at_the_name_counts_as_taken_and_is_never_written_through`, `publish::hold_tests::a_shortcut_is_held_as_itself_and_its_target_is_untouched`, `publish::set_tests::a_shortcut_at_the_name_is_kept_and_the_set_is_numbered` |
-| G-03 | Partly | `replace_tests::a_symbolic_link_stays_and_the_file_it_points_to_is_replaced`, `tests/damaged_m4a::a_save_through_a_symbolic_link_changes_the_target_and_keeps_the_link`. A macOS alias is recognised and refused (`gap_tests::g03_…`), not followed (D-044) |
+| G-03 | Yes | `replace_tests::a_symbolic_link_stays_and_the_file_it_points_to_is_replaced`, `tests/damaged_m4a::a_save_through_a_symbolic_link_changes_the_target_and_keeps_the_link`; macOS aliases are followed (D-047): `tests/mac_alias.rs` (target changed, alias kept, hard-linked names changed, missing target refused), `publish::hold_tests::an_alias_is_held_by_renaming_…`. Not run on Linux or Windows |
 | G-04 | Covered | `gap_tests::g04_a_cloud_only_file_is_neither_opened_nor_replaced`; real cloud files NOT RUN |
 | G-05 | Covered | `publish::one_tests::the_file_is_flushed_before_publishing_and_the_folder_after` |
 | G-06 | Covered | `gap_tests::g06_*`, `publish::one_tests::a_full_drive_stops_a_copy_before_it_starts`, `replace_tests::not_enough_space_leaves_the_file_and_is_tried_later` |

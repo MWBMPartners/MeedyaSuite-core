@@ -59,3 +59,4 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-044 | 2026-12-21 | [Saving an existing file: cloud-only, space, no-lock drives, stricter settings, creation date](044-existing-file-gaps.md) | Current |
 | D-045 | 2026-12-21 | [`TagFile::save` and the lyrics embed writer use the one safe route](045-other-writers-use-the-safe-route.md) | Current |
 | D-046 | 2026-12-21 | [The master list keeps the existing `Composer` and `Genre` spellings](046-composer-and-genre-spellings.md) | Current |
+| D-047 | 2026-12-21 | [A macOS alias is followed to its file when saving tags](047-follow-mac-alias.md) | Current |

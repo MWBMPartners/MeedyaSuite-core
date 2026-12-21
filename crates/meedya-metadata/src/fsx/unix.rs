@@ -87,6 +87,44 @@ fn is_mac_alias(_: &Path) -> bool {
     false
 }
 
+/// Follow the alias at `path` to the file it stands for, with the system's own
+/// call (never mounting a drive or asking the person anything). `Ok(None)`: it
+/// is not an alias. An alias whose target is gone is an error.
+#[cfg(target_os = "macos")]
+pub(super) fn resolve_mac_alias(path: &Path) -> io::Result<Option<PathBuf>> {
+    use objc2_foundation::{NSString, NSURLBookmarkResolutionOptions, NSURL};
+    if !matches!(link_kind(path)?, LinkKind::MacAlias) {
+        return Ok(None);
+    }
+    let text = path
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path is not text"))?;
+    let alias = NSURL::fileURLWithPath(&NSString::from_str(text));
+    let target = NSURL::URLByResolvingAliasFileAtURL_options_error(
+        &alias,
+        NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting,
+    )
+    .map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "the alias's target could not be found: {}",
+                e.localizedDescription()
+            ),
+        )
+    })?;
+    let resolved = target
+        .path()
+        .map(|p| PathBuf::from(p.to_string()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the alias has no target"))?;
+    Ok(Some(resolved))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn resolve_mac_alias(_: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(None)
+}
+
 /// macOS marks a file whose content is not on the disk with `SF_DATALESS`.
 #[cfg(target_os = "macos")]
 pub(super) fn is_cloud_only(path: &Path) -> io::Result<bool> {

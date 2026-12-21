@@ -178,11 +178,11 @@ pub enum SaveError {
         setting: &'static str,
         why: String,
     },
-    /// A macOS alias is a small file that points to another; changing it
-    /// would damage the alias, not the music.
+    /// A macOS alias whose file cannot be found (or that points round in a
+    /// circle). An alias whose file is there is followed, not refused.
     #[error(
-        "{path} is a macOS alias, not the music file itself; it was left \
-         unchanged. Use the file it points to"
+        "{path} is a macOS alias and the file it points to could not be found; \
+         it was left unchanged"
     )]
     IsAlias { path: PathBuf },
 }
@@ -475,6 +475,23 @@ fn resolve(
     Err(io::Error::other("too many symbolic links"))
 }
 
+/// The file a path stands for once any macOS aliases on the way are followed
+/// (an alias may point to another alias, up to a limit). An alias whose file
+/// cannot be found is `IsAlias`: nothing is changed.
+pub(crate) fn follow_alias(mut real: PathBuf, given: &Path) -> Result<PathBuf, SaveError> {
+    for _ in 0..16 {
+        match fsx::resolve_mac_alias(&real) {
+            Ok(None) => return Ok(real),
+            Ok(Some(target)) => {
+                real = std::fs::canonicalize(&target)
+                    .map_err(|_| SaveError::IsAlias { path: given.into() })?;
+            }
+            Err(_) => return Err(SaveError::IsAlias { path: given.into() }),
+        }
+    }
+    Err(SaveError::IsAlias { path: given.into() })
+}
+
 /// Whether the system lets the file be opened for writing. Nothing is
 /// written. `given` is the caller's path, for messages.
 fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
@@ -525,10 +542,15 @@ impl Target {
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
             }
-            // Before anything opens it: opening may fetch it from the online
-            // service (rule G3). A macOS alias is not the music itself.
-            if matches!(fsx::link_kind(&real), Ok(fsx::LinkKind::MacAlias)) {
-                return Err(SaveError::IsAlias { path: path.into() });
+            // A macOS alias is followed to the file it stands for (SFW-G-03),
+            // the way a symbolic link is: the target is changed and the alias
+            // stays as it is. Done before anything opens a file, because
+            // opening may fetch it from the online service (rule G3).
+            let real = follow_alias(real, path)?;
+            let metadata =
+                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            if metadata.permissions().readonly() {
+                return Err(SaveError::ReadOnly { path: path.into() });
             }
             if !settings.open_cloud_only && fsx::is_cloud_only(&real).unwrap_or(false) {
                 return Err(SaveError::CloudOnly { path: path.into() });

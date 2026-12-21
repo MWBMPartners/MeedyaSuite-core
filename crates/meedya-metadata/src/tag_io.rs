@@ -31,7 +31,7 @@ use crate::id3v2_language_frames::{read_tlan_frames, TlanFrames};
 use crate::migration::{edit_once, edit_tags};
 use crate::names::ITUNES_NAMESPACE;
 use crate::platform::PlatformItem;
-use crate::safe_save::{io_error, save, SaveError, StepError, Target};
+use crate::safe_save::{follow_alias, io_error, save, SaveError, StepError, Target};
 use crate::save_settings::{with_retries, PendingRetry, SaveFailure, SaveSettings};
 use crate::tag_registry::{TagRegistry, TagScope};
 use crate::writer::{write_entry, Entry, StandardAtoms};
@@ -353,6 +353,9 @@ fn write_tags_once(
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
     }
+    // A macOS alias is followed to its file (SFW-G-03).
+    let followed = follow_alias(path.to_path_buf(), path)?;
+    let path = followed.as_path();
 
     // Every `Language` entry in the call, in order: they are written
     // together, once (see the language rules in `write_tags`).
@@ -619,6 +622,8 @@ pub fn write_registry_tags_with(
     if !path.exists() {
         return Err(MetadataError::FileNotFound(path.display().to_string()));
     }
+    let followed = follow_alias(path.to_path_buf(), path)?;
+    let path = followed.as_path();
 
     let defs = item.definitions(
         scope,

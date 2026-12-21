@@ -175,6 +175,13 @@ pub fn link_kind(path: &Path) -> io::Result<LinkKind> {
     imp::link_kind(path)
 }
 
+/// The file a macOS alias stands for, found with the system's own call.
+/// `Ok(None)`: `path` is not an alias (always so on other systems). An alias
+/// whose target is gone is an error.
+pub fn resolve_mac_alias(path: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    imp::resolve_mac_alias(path)
+}
+
 /// Whether the file is listed here but its content is held only by an online
 /// service (rule G3). The file is not opened. Linux has no such files.
 pub fn is_cloud_only(path: &Path) -> io::Result<bool> {

@@ -40,6 +40,10 @@ pub(super) fn link_kind(path: &Path) -> io::Result<LinkKind> {
     }
 }
 
+pub(super) fn resolve_mac_alias(_: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    Ok(None)
+}
+
 pub(super) fn is_cloud_only(_: &Path) -> io::Result<bool> {
     Ok(false)
 }

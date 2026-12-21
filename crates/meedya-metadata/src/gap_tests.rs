@@ -278,7 +278,7 @@ fn a14_the_creation_date_is_kept() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn g03_a_mac_alias_is_recognised_and_left_alone() {
+fn g03_a_flagged_file_that_is_no_real_alias_is_left_alone() {
     let f = Folder::new();
     let mut info = [0u8; 32];
     info[8] = 0x80;

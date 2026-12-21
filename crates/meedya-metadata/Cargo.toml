@@ -58,6 +58,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 # calls that keeps `unsafe` out of this workspace.
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl = "0.12"
+# macOS only: the system's own call that follows an alias file to the file it
+# stands for (`fsx::resolve_mac_alias`). Already in the build through `trash`.
+# MIT OR Apache-2.0 OR Zlib. Used through its safe methods only.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSError", "NSString"] }
 
 # Linux and Android: a file's access control list is an extended attribute
 # (`system.posix_acl_access`), read and written through the file's open handle
@@ -66,3 +70,7 @@ exacl = "0.12"
 # free space and the kind of drive (`fsx`), again with no `unsafe` code here.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+
+# Tests that make a real macOS alias file with the system's own call.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSError", "NSString", "NSData", "NSArray"] }

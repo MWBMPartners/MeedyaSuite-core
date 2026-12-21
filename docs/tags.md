@@ -312,9 +312,11 @@ the capitals and Unicode form of its name as the folder stores it.
 - **Cloud-only files** (listed on this computer but held only by an online
   service) are neither opened nor replaced (`SaveError::CloudOnly`) unless
   `open_cloud_only` is on.
-- **A macOS alias** is a small file that points to another one. It is not
-  saved through: `SaveError::IsAlias`. Symbolic links are followed, and the link
-  stays.
+- **A macOS alias** is a small file that points to another one. It is followed
+  like a symbolic link (D-047): the file it points to is changed (with its other
+  hard-linked names) and the alias stays as it was. An alias whose file cannot
+  be found is refused (`SaveError::IsAlias`). Symbolic links are followed, and
+  the link stays.
 - **A drive that can neither count a file's names nor lock files** leaves the
   file unchanged (`SaveError::CannotCountOrLock`).
 - **File details.** Permissions, owner, group, extended attributes (Linux and

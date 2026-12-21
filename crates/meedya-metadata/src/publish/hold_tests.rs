@@ -476,6 +476,40 @@ fn a_shortcut_is_held_as_itself_and_its_target_is_untouched() {
     }
 }
 
+/// SFW-G-03: an alias that a new file replaces is held by renaming it (it is
+/// kept whole, still an alias); what it pointed to is untouched.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_alias_is_held_by_renaming_and_its_target_is_untouched() {
+    use crate::fsx;
+    use objc2_foundation::{NSString, NSURLBookmarkCreationOptions, NSURL};
+    let f = fixture();
+    let target = f.dir.path().join("elsewhere.m4a");
+    std::fs::write(&target, "the target").unwrap();
+    std::fs::remove_file(&f.final_name).unwrap();
+    let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(p.to_str().unwrap()));
+    let data = url(&target)
+        .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+            NSURLBookmarkCreationOptions::SuitableForBookmarkFile,
+            None,
+            None,
+        )
+        .unwrap();
+    NSURL::writeBookmarkData_toURL_options_error(&data, &url(&f.final_name), 0).unwrap();
+    assert!(matches!(
+        fsx::link_kind(&f.final_name),
+        Ok(fsx::LinkKind::MacAlias)
+    ));
+    let alias_bytes = std::fs::read(&f.final_name).unwrap();
+    let journal = MemoryJournal::default();
+    let done = replace(&f, &journal).unwrap();
+    let held = done.held.unwrap().hold_name;
+    assert!(matches!(fsx::link_kind(&held), Ok(fsx::LinkKind::MacAlias)));
+    assert_eq!(std::fs::read(&held).unwrap(), alias_bytes);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "the target");
+    assert_eq!(std::fs::read(&f.final_name).unwrap(), NEW);
+}
+
 /// K2: inside a synced library the hold folder is marked not to sync, with a
 /// warning.
 #[test]

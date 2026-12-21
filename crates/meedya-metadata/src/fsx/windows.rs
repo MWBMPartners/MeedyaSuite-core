@@ -127,6 +127,10 @@ pub(super) fn link_kind(path: &Path) -> io::Result<LinkKind> {
     })
 }
 
+pub(super) fn resolve_mac_alias(_: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    Ok(None)
+}
+
 pub(super) fn is_cloud_only(path: &Path) -> io::Result<bool> {
     let attributes = path.symlink_metadata()?.file_attributes();
     let cloud = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
