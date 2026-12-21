@@ -273,3 +273,18 @@ mod windows_only {
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
     }
 }
+
+#[test]
+fn a_running_process_is_alive_and_an_ended_one_is_not() {
+    assert_eq!(process_alive(std::process::id()), Some(true));
+    let mut child = fault::starting_program(|| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--list"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+    })
+    .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert_eq!(process_alive(pid), Some(false));
+}

@@ -18,13 +18,15 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::audio_check;
+use crate::fsx;
 use crate::hard_links::LinkJournal;
+use crate::publish::{HoldMethod, WriteJournal, WriteRecord};
 use crate::safe_save::{folder_identity, stamp};
 
 const PREFIX: &str = ".meedya-";
@@ -42,6 +44,12 @@ pub(crate) enum Kind {
     Link,
     /// Content kept when a save was closed. It blocks nothing.
     Kept,
+    /// A copy of a new file made on the destination drive (rule B8), before it
+    /// is given its final name. It blocks nothing.
+    New,
+    /// A copy of a replaced original in the hold folder of another drive
+    /// (rule K6), before it is given its hold name. It blocks nothing.
+    Hold,
 }
 
 impl Kind {
@@ -50,6 +58,8 @@ impl Kind {
             Self::Copy => "save",
             Self::Link => "link",
             Self::Kept => "kept",
+            Self::New => "new",
+            Self::Hold => "hold",
         }
     }
 }
@@ -77,6 +87,8 @@ fn parse(name: &OsStr) -> Option<(Kind, u64, &str, bool)> {
         "save" => Kind::Copy,
         "link" => Kind::Link,
         "kept" => Kind::Kept,
+        "new" => Kind::New,
+        "hold" => Kind::Hold,
         _ => return None,
     };
     let (hash, random) = (parts.next()?, parts.next()?);
@@ -124,7 +136,7 @@ pub(crate) fn unfinished_beside(
         let counts = match kind {
             Kind::Link => true,
             Kind::Copy => any,
-            Kind::Kept => false,
+            Kind::Kept | Kind::New | Kind::Hold => false,
         };
         if counts
             && hash == wanted
@@ -143,21 +155,130 @@ pub(crate) fn unfinished_beside(
 /// cannot mean that names are split. Anything unclear (no lock file, a drive
 /// that cannot lock) is not abandoned. Nothing is removed here.
 fn abandoned(lock_path: &Path) -> bool {
-    if lock_path.file_name().is_some_and(|n| live().contains(n)) {
+    if is_live(lock_path) {
         return false;
     }
-    let Ok(file) = OpenOptions::new().write(true).open(lock_path) else {
+    let Ok(mut file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
         return false;
     };
-    lock(&file).unwrap_or(false) && file.metadata().is_ok_and(|m| m.len() == 0)
+    lock(&file).unwrap_or(false) && !is_marked(&mut file).unwrap_or(true)
 }
 
-/// Lock names held by this process. A file lock alone does not stop the same
-/// process on every file system.
-static LIVE: LazyLock<Mutex<HashSet<OsString>>> = LazyLock::new(Mutex::default);
+/// A lock file's place: its folder's identity (`None` where the drive gives
+/// none) and its name.
+type LiveKey = (Option<(u64, u64)>, OsString);
 
-fn live() -> std::sync::MutexGuard<'static, HashSet<OsString>> {
+/// Lock files held by this process. A file lock alone does not stop the same
+/// process on every file system. Told apart by folder as well as name (core
+/// #133): a temporary of the same name in another folder is not in use.
+static LIVE: LazyLock<Mutex<HashSet<LiveKey>>> = LazyLock::new(Mutex::default);
+
+fn live() -> std::sync::MutexGuard<'static, HashSet<LiveKey>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn live_key(lock_path: &Path) -> Option<LiveKey> {
+    let name = lock_path.file_name()?.to_owned();
+    Some((folder_identity(folder_of(lock_path)).ok(), name))
+}
+
+/// Whether this process holds the lock file at `lock_path`. Where a drive
+/// cannot identify folders, the name alone decides.
+fn is_live(lock_path: &Path) -> bool {
+    let Some((identity, name)) = live_key(lock_path) else {
+        return false;
+    };
+    live().iter().any(|(other, n)| {
+        *n == name && (identity.is_none() || other.is_none() || *other == identity)
+    })
+}
+
+fn set_live(key: LiveKey) {
+    live().insert(key);
+}
+
+fn unset_live(key: &LiveKey) {
+    live().remove(key);
+}
+
+// ------------------------------------------------------------
+// What a lock file holds: who made it, then (once a recorded save of several
+// names is unfinished) a note.
+// ------------------------------------------------------------
+
+const OWNER_WORD: &str = "owner ";
+
+/// Who owns a temporary: the process, the machine (the app's own name for it)
+/// and when the temporary was made.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Owner {
+    pub(crate) pid: Option<u32>,
+    pub(crate) machine: Option<String>,
+    pub(crate) created: Option<u64>,
+}
+
+static MACHINE_ID: LazyLock<Mutex<Option<String>>> = LazyLock::new(Mutex::default);
+
+/// Tell the library what this machine is called, so that a temporary's owner
+/// record can show whether its process ran on this machine (rule X-06). Any
+/// stable text will do; it is written into the lock file of every temporary.
+/// Without it, a temporary on a network drive waits the full time.
+pub fn set_machine_id(id: &str) {
+    let clean: String = id.chars().filter(|c| !c.is_whitespace()).collect();
+    *MACHINE_ID.lock().unwrap_or_else(|e| e.into_inner()) = (!clean.is_empty()).then_some(clean);
+}
+
+fn machine_id() -> Option<String> {
+    MACHINE_ID.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The first line of a lock file for the running process.
+fn owner_line() -> String {
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    format!(
+        "{OWNER_WORD}pid={} machine={} created={created}\n",
+        std::process::id(),
+        machine_id().unwrap_or_default()
+    )
+}
+
+/// Split a lock file's text into its owner record and its note.
+fn split_owner(text: &str) -> (Owner, &str) {
+    let Some(rest) = text.strip_prefix(OWNER_WORD) else {
+        return (Owner::default(), text);
+    };
+    let (line, note) = rest.split_once('\n').unwrap_or((rest, ""));
+    let mut owner = Owner::default();
+    for part in line.split(' ') {
+        match part.split_once('=') {
+            Some(("pid", v)) => owner.pid = v.parse().ok(),
+            Some(("machine", v)) if !v.is_empty() => owner.machine = Some(v.to_owned()),
+            Some(("created", v)) => owner.created = v.parse().ok(),
+            _ => {}
+        }
+    }
+    (owner, note)
+}
+
+fn read_text(file: &mut File) -> io::Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The owner and note of a lock file whose lock this process holds.
+pub(crate) fn read_lock_file(file: &mut File) -> io::Result<(Owner, String)> {
+    let text = read_text(file)?;
+    let (owner, note) = split_owner(&text);
+    Ok((owner, note.to_owned()))
+}
+
+/// Whether a lock file carries a note: a recorded save is unfinished.
+fn is_marked(file: &mut File) -> io::Result<bool> {
+    Ok(!read_lock_file(file)?.1.is_empty())
 }
 
 /// Take the lock on a lock file. `Ok(false)`: someone holds it. A file system
@@ -180,6 +301,7 @@ pub(crate) struct Scratch {
     /// The lock file says a recorded save is unfinished.
     marked: bool,
     lock: File,
+    key: Option<LiveKey>,
 }
 
 impl Scratch {
@@ -202,13 +324,20 @@ impl Scratch {
             if !held || path.symlink_metadata().is_ok() {
                 continue;
             }
-            live().extend(lock_path.file_name().map(OsStr::to_owned));
+            let mut file = file;
+            // Who owns it, for clean-up. A failure only means no record.
+            let _ = file.write_all(owner_line().as_bytes());
+            let key = live_key(&lock_path);
+            if let Some(key) = key.clone() {
+                set_live(key);
+            }
             return Ok(Self {
                 path,
                 lock_path,
                 keep: false,
                 marked: false,
                 lock: file,
+                key,
             });
         }
         Err(io::Error::other("could not reserve a temporary name"))
@@ -218,13 +347,11 @@ impl Scratch {
     /// `None`: it is in use.
     pub(crate) fn adopt(path: &Path) -> io::Result<Option<Self>> {
         let lock_path = path.with_extension(LOCK);
-        let Some(name) = lock_path.file_name() else {
-            return Ok(None);
-        };
-        if live().contains(name) {
+        if lock_path.file_name().is_none() || is_live(&lock_path) {
             return Ok(None);
         }
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
+            .read(true)
             .write(true)
             .create(true)
             .truncate(false)
@@ -232,14 +359,23 @@ impl Scratch {
         if !lock(&file).unwrap_or(true) {
             return Ok(None);
         }
-        live().insert(name.to_owned());
-        let marked = file.metadata()?.len() != 0;
+        let key = live_key(&lock_path);
+        if let Some(key) = key.clone() {
+            set_live(key);
+        }
+        // This process now owns it; the note stays.
+        let (_, note) = read_lock_file(&mut file)?;
+        let marked = !note.is_empty();
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(format!("{}{note}", owner_line()).as_bytes())?;
         Ok(Some(Self {
             path: path.into(),
             lock_path,
             keep: true,
             marked,
             lock: file,
+            key,
         }))
     }
 
@@ -252,7 +388,8 @@ impl Scratch {
     pub(crate) fn mark(&mut self, note: &str) -> io::Result<()> {
         self.lock.set_len(0)?;
         self.lock.seek(SeekFrom::Start(0))?;
-        self.lock.write_all(note.as_bytes())?;
+        self.lock
+            .write_all(format!("{}{note}", owner_line()).as_bytes())?;
         self.lock.sync_all()?;
         self.marked = true;
         Ok(())
@@ -293,8 +430,8 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if let Some(name) = self.lock_path.file_name() {
-            live().remove(name);
+        if let Some(key) = &self.key {
+            unset_live(key);
         }
         // A simulated crash leaves everything behind, as a real one would.
         if crate::fault::crashed() {
@@ -370,6 +507,13 @@ pub enum LeftoverKept {
     /// A further name for content its file does not hold: a hard-link save
     /// that did not finish and has no record.
     UnfinishedWithoutRecord,
+    /// A new file's temporary whose final name is missing: it may be the only
+    /// copy of that file's content, and is never removed (rule X-08).
+    HoldsMissingName,
+    /// On a network drive, where it is treated as in use until its owner
+    /// record shows that its process ended on this machine, or until the
+    /// longer time (7 days by default) has passed (rule X-06).
+    WaitingOnNetworkDrive,
     /// It could not be examined or removed.
     Failed(String),
 }
@@ -387,13 +531,74 @@ pub struct LeftoverReport {
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES: usize = 500_000;
 
+/// How long a temporary must be left before clean-up may remove it.
+pub const DEFAULT_CLEANUP_AGE: Duration = Duration::from_secs(24 * 3600);
+/// The longer time for a temporary on a network drive (rule X-06).
+pub const DEFAULT_NETWORK_CLEANUP_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// What an app supplies to clean-up. Build it from the default:
+/// `CleanupSettings { write_journal: Some(&store), ..Default::default() }`.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct CleanupSettings<'a> {
+    /// How old a temporary must be (default 24 hours).
+    pub older_than: Duration,
+    /// How old one on a network drive must be, unless its owner record shows a
+    /// process of this machine that has ended (default 7 days).
+    pub older_than_on_network: Duration,
+    /// What this machine is called, to compare with a temporary's owner
+    /// record. Default: what [`set_machine_id`] was given.
+    pub machine_id: Option<String>,
+    /// The app's record store for saves of files with several names.
+    pub link_journal: Option<&'a dyn LinkJournal>,
+    /// The app's record store for new files. Without it, the temporaries of
+    /// new files and of held copies are all left alone, because there is no
+    /// way to tell a finished one from an unfinished one.
+    pub write_journal: Option<&'a dyn WriteJournal>,
+}
+
+impl Default for CleanupSettings<'_> {
+    fn default() -> Self {
+        Self {
+            older_than: DEFAULT_CLEANUP_AGE,
+            older_than_on_network: DEFAULT_NETWORK_CLEANUP_AGE,
+            machine_id: None,
+            link_journal: None,
+            write_journal: None,
+        }
+    }
+}
+
 /// Remove temporary names this library left behind in `folders` and their
-/// subfolders (links to folders are not followed).
+/// subfolders (links to folders are not followed). The older form: see
+/// [`remove_leftovers`], which also covers the temporaries of new files.
+///
+/// `older_than` applies on local drives; a network drive waits at least 7 days
+/// (see [`remove_leftovers`]).
+pub fn remove_leftover_save_files(
+    folders: &[PathBuf],
+    older_than: Duration,
+    journal: Option<&dyn LinkJournal>,
+) -> LeftoverReport {
+    remove_leftovers(
+        folders,
+        &CleanupSettings {
+            older_than,
+            older_than_on_network: older_than.max(DEFAULT_NETWORK_CLEANUP_AGE),
+            link_journal: journal,
+            ..CleanupSettings::default()
+        },
+    )
+}
+
+/// Remove temporary names this library left behind in `folders` and their
+/// subfolders (links to folders are not followed). Run the start-up recovery
+/// (`publish::recover_all`) first (rule A13).
 ///
 /// A name is removed only if it is exactly one of ours, is a regular file, is
-/// older than `older_than`, is not in use, is not needed by an unfinished save
-/// in `journal`, belongs to a file still in its folder, and losing it loses
-/// nothing:
+/// older than the age in `settings`, is not in use, is not needed by an
+/// unfinished save or write recorded in the app's stores, belongs to a file
+/// still in its folder, and losing it loses nothing:
 ///
 /// - a marked lock file, and its temporary, stay: some app's record of an
 ///   unfinished save needs them;
@@ -401,19 +606,25 @@ const MAX_ENTRIES: usize = 500_000;
 ///   holds that content;
 /// - a copy goes if its content has another name too; if it is the only name,
 ///   only when its file is a whole media file and the copy is either
-///   incomplete or holds the same audio.
+///   incomplete or holds the same audio;
+/// - the copy of a new file made on the destination drive goes under the same
+///   rule, and is kept for good when its final name is missing (it may be the
+///   only copy of that file);
+/// - the copy of a replaced original in a hold folder goes once it is old
+///   enough and no record of an unfinished hold needs it. A held file itself
+///   (it has its hold name, not one of ours) is never touched (rule K8), nor
+///   is the empty placeholder of rule L3, which stands under a final name.
 ///
-/// Anything that might be the only good copy is kept and reported. No other
-/// name is ever touched. Pass the app's `journal` whenever it has one; if it
-/// cannot be read, nothing is removed.
-pub fn remove_leftover_save_files(
-    folders: &[PathBuf],
-    older_than: Duration,
-    journal: Option<&dyn LinkJournal>,
-) -> LeftoverReport {
+/// On a network drive (or one that cannot be identified) a temporary waits 7
+/// days, unless its owner record shows a process of this machine that has
+/// ended (rule X-06). Anything that might be the only good copy is kept and
+/// reported. No other name is ever touched. If a record store cannot be read,
+/// nothing is removed.
+pub fn remove_leftovers(folders: &[PathBuf], settings: &CleanupSettings<'_>) -> LeftoverReport {
     let mut report = LeftoverReport::default();
     let mut recorded: HashSet<OsString> = HashSet::new();
-    if let Some(journal) = journal {
+    let mut writes = WriteRecords::default();
+    if let Some(journal) = settings.link_journal {
         match journal.records() {
             Ok(records) => {
                 for record in records {
@@ -430,6 +641,23 @@ pub fn remove_leftover_save_files(
             }
         }
     }
+    match settings.write_journal {
+        Some(journal) => match journal.records() {
+            Ok(records) => writes.known = Some(WriteRecords::from_records(&records)),
+            Err(e) => {
+                report.unreadable.push((PathBuf::new(), e.to_string()));
+                return report;
+            }
+        },
+        None => writes.known = None,
+    }
+    let machine = settings.machine_id.clone().or_else(machine_id);
+    let ctx = Ctx {
+        settings,
+        recorded,
+        writes,
+        machine,
+    };
     let mut seen = HashSet::new();
     let mut queue: Vec<(PathBuf, usize)> = folders.iter().rev().map(|f| (f.clone(), 0)).collect();
     let mut entries = 0;
@@ -438,7 +666,7 @@ pub fn remove_leftover_save_files(
         if folder_identity(&folder).is_ok_and(|id| !seen.insert(id)) {
             continue;
         }
-        match clean(&folder, older_than, &recorded, &mut report) {
+        match clean(&folder, &ctx, &mut report) {
             Ok((count, subfolders)) => {
                 entries += count;
                 if depth < MAX_DEPTH && entries <= MAX_ENTRIES {
@@ -455,13 +683,77 @@ pub fn remove_leftover_save_files(
     report
 }
 
+/// What the app's stores say about writes of new files.
+#[derive(Default)]
+struct WriteRecords {
+    /// `None`: no store was given.
+    known: Option<WriteStore>,
+}
+
+#[derive(Default)]
+struct WriteStore {
+    /// Names of temporaries that records need.
+    temporaries: HashSet<OsString>,
+    /// Folders in which a held copy is unfinished.
+    hold_folders: Vec<(u64, u64)>,
+    /// A record of a kind this library cannot read: nothing about new files
+    /// can be judged.
+    unknown: bool,
+}
+
+impl WriteRecords {
+    fn from_records(records: &[WriteRecord]) -> WriteStore {
+        let mut store = WriteStore::default();
+        for record in records {
+            match record {
+                WriteRecord::Publish(r) => store
+                    .temporaries
+                    .extend(r.temp.file_name().map(OsStr::to_owned)),
+                WriteRecord::Reserve(r) => store
+                    .temporaries
+                    .extend(r.temp.file_name().map(OsStr::to_owned)),
+                WriteRecord::Hold(r) => {
+                    store
+                        .temporaries
+                        .extend(r.new_temp.file_name().map(OsStr::to_owned));
+                    if r.method == HoldMethod::Copy {
+                        if let Some(id) = r
+                            .hold_name
+                            .parent()
+                            .and_then(|folder| folder_identity(folder).ok())
+                        {
+                            store.hold_folders.push(id);
+                        } else {
+                            store.unknown = true;
+                        }
+                    }
+                }
+                WriteRecord::Held(_) => {}
+                _ => store.unknown = true,
+            }
+        }
+        store
+    }
+}
+
+/// Everything one clean-up run needs besides the folder.
+struct Ctx<'a, 'b> {
+    settings: &'a CleanupSettings<'b>,
+    recorded: HashSet<OsString>,
+    writes: WriteRecords,
+    machine: Option<String>,
+}
+
 /// Clean one folder. Returns how many entries it has and its subfolders.
 fn clean(
     folder: &Path,
-    older_than: Duration,
-    recorded: &HashSet<OsString>,
+    ctx: &Ctx<'_, '_>,
     report: &mut LeftoverReport,
 ) -> io::Result<(usize, Vec<PathBuf>)> {
+    // Where a drive cannot be identified as local, it is treated as a network
+    // drive.
+    let network =
+        crate::fault::network_drive().unwrap_or_else(|| fsx::is_network(folder) != Some(false));
     // (kind, hash, random) -> (temporary, lock file)
     type Pair = (Option<PathBuf>, Option<PathBuf>);
     let mut ours: BTreeMap<(Kind, u64, String), Pair> = BTreeMap::new();
@@ -500,8 +792,9 @@ fn clean(
             data.as_deref(),
             lock_file.as_deref(),
             originals.get(&hash).map(PathBuf::as_path),
-            older_than,
-            recorded,
+            folder,
+            network,
+            ctx,
         ) {
             Ok(held) => {
                 // `held` keeps others out while the names are removed.
@@ -528,41 +821,67 @@ fn judge(
     data: Option<&Path>,
     lock_file: Option<&Path>,
     original: Option<&Path>,
-    older_than: Duration,
-    recorded: &HashSet<OsString>,
+    folder: &Path,
+    network: bool,
+    ctx: &Ctx<'_, '_>,
 ) -> Result<Option<File>, LeftoverKept> {
     let failed = |e: io::Error| LeftoverKept::Failed(e.to_string());
     let now = SystemTime::now();
-    for path in data.iter().chain(&lock_file) {
+    let age_of = |path: &Path| -> Result<Option<Duration>, LeftoverKept> {
         let metadata = path.symlink_metadata().map_err(failed)?;
         if !metadata.is_file() {
             return Err(LeftoverKept::NotARegularFile);
         }
-        let age = metadata
+        Ok(metadata
             .modified()
             .ok()
-            .and_then(|at| now.duration_since(at).ok());
-        if age.is_none_or(|age| age < older_than) {
-            return Err(LeftoverKept::TooNew);
+            .and_then(|at| now.duration_since(at).ok()))
+    };
+    // The youngest of the names, against the ordinary age first.
+    let mut youngest: Option<Duration> = None;
+    for path in data.iter().chain(&lock_file) {
+        match age_of(path)? {
+            Some(age) if age >= ctx.settings.older_than => {
+                youngest = Some(youngest.map_or(age, |y| y.min(age)));
+            }
+            _ => return Err(LeftoverKept::TooNew),
         }
     }
     let held = match lock_file {
         None => None,
         Some(path) => {
-            if path.file_name().is_some_and(|n| live().contains(n)) {
+            if is_live(path) {
                 return Err(LeftoverKept::InUse);
             }
-            let file = OpenOptions::new().write(true).open(path).map_err(failed)?;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(failed)?;
             if !lock(&file).unwrap_or(false) {
                 return Err(LeftoverKept::InUse);
             }
+            let (owner, note) = read_lock_file(&mut file).map_err(failed)?;
             // A mark: a recorded save, perhaps in another app's store, is
             // unfinished. Only finishing or closing it removes this.
-            if file.metadata().map_err(failed)?.len() != 0 {
+            if !note.is_empty() {
                 return Err(match kind {
                     Kind::Link => LeftoverKept::PartOfUnfinishedSave,
                     _ => LeftoverKept::NotARegularFile,
                 });
+            }
+            if network {
+                // The longer time, unless the process is known to have ended
+                // on this machine (X-06).
+                let ended_here = matches!(
+                    (&owner.machine, &ctx.machine, owner.pid),
+                    (Some(theirs), Some(ours), Some(pid))
+                        if theirs == ours && fsx::process_alive(pid) == Some(false)
+                );
+                let long = ctx.settings.older_than_on_network;
+                if !ended_here && youngest.is_none_or(|age| age < long) {
+                    return Err(LeftoverKept::WaitingOnNetworkDrive);
+                }
             }
             Some(file)
         }
@@ -570,11 +889,51 @@ fn judge(
     let Some(data) = data else {
         return Ok(held);
     };
-    if data.file_name().is_some_and(|n| recorded.contains(n)) {
+    if network && lock_file.is_none() {
+        // Nothing shows who owns it.
+        if youngest.is_none_or(|age| age < ctx.settings.older_than_on_network) {
+            return Err(LeftoverKept::WaitingOnNetworkDrive);
+        }
+    }
+    if data.file_name().is_some_and(|n| ctx.recorded.contains(n)) {
         return Err(LeftoverKept::PartOfUnfinishedSave);
     }
+    // The temporaries of new files and of held copies: only with the app's
+    // record of new writes can a finished one be told from an unfinished one.
+    if matches!(kind, Kind::New | Kind::Hold) {
+        let Some(store) = &ctx.writes.known else {
+            return Err(LeftoverKept::PartOfUnfinishedSave);
+        };
+        if store.unknown
+            || data
+                .file_name()
+                .is_some_and(|n| store.temporaries.contains(n))
+        {
+            return Err(LeftoverKept::PartOfUnfinishedSave);
+        }
+        if kind == Kind::Hold {
+            // The original is still at its place: a hold copy is made before
+            // anything is replaced. A recorded unfinished hold in this folder
+            // is left to the recovery step.
+            if let Ok(id) = folder_identity(folder) {
+                if store.hold_folders.contains(&id) {
+                    return Err(LeftoverKept::PartOfUnfinishedSave);
+                }
+            } else {
+                return Err(LeftoverKept::PartOfUnfinishedSave);
+            }
+            return Ok(held);
+        }
+    }
     let Some(original) = original else {
-        return Err(LeftoverKept::OriginalMissing);
+        // The content of a missing final name stays (X-08), unless there is
+        // none.
+        let empty = std::fs::metadata(data).is_ok_and(|m| m.len() == 0);
+        return match kind {
+            Kind::New if !empty => Err(LeftoverKept::HoldsMissingName),
+            Kind::New => Ok(held),
+            _ => Err(LeftoverKept::OriginalMissing),
+        };
     };
     // 0 names: the drive cannot say, so count on this one alone.
     let (own, names) = stamp(data).map_err(failed)?;
@@ -588,17 +947,20 @@ fn judge(
                 return Err(LeftoverKept::UnfinishedWithoutRecord);
             }
         }
-        Kind::Copy | Kind::Kept if names < 2 => {
+        Kind::Copy | Kind::Kept | Kind::New if names < 2 => {
             let whole = audio_check::read(original).map_err(|_| LeftoverKept::OriginalNotWhole)?;
             // An incomplete copy cannot be read; a redundant one matches.
             if audio_check::read(data).is_ok_and(|copy| !whole.same(&copy)) {
                 return Err(LeftoverKept::MayBeOnlyGoodCopy);
             }
         }
-        Kind::Copy | Kind::Kept => {}
+        Kind::Copy | Kind::Kept | Kind::New | Kind::Hold => {}
     }
     Ok(held)
 }
+
+#[cfg(test)]
+mod cleanup_tests;
 
 #[cfg(test)]
 mod tests {
@@ -682,8 +1044,7 @@ mod tests {
         std::fs::write(scratch.path(), b"half").unwrap();
         assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::InUse]);
         // Held by file lock alone, as another process would hold it.
-        let name = scratch.lock_path.file_name().unwrap().to_owned();
-        live().remove(&name);
+        unset_live(&live_key(&scratch.lock_path).unwrap());
         assert_eq!(kept(&f.clean(NOW)), [LeftoverKept::InUse]);
         assert!(Scratch::adopt(scratch.path()).unwrap().is_none());
         drop(scratch);

@@ -197,3 +197,14 @@ pub(super) fn is_network(path: &Path) -> Option<bool> {
     let stats = statfs(path).ok()?;
     Some(NETWORK.contains(&(stats.f_type as u32)))
 }
+
+pub(super) fn process_alive(pid: u32) -> Option<bool> {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) => Some(true),
+        Err(Errno::SRCH) => Some(false),
+        // The process exists but belongs to someone else.
+        Err(Errno::PERM) => Some(true),
+        Err(_) => None,
+    }
+}

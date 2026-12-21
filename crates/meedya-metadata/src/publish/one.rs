@@ -282,7 +282,7 @@ fn copy_across(
             });
         }
     }
-    let scratch = Scratch::new(folder, Kind::Copy, name)
+    let scratch = Scratch::new(folder, Kind::New, name)
         .map_err(|e| io_error(folder, "reserve a temporary name", e))?;
     // The name is reserved, not created: `copy` makes it, and a name that
     // appeared meanwhile is refused rather than overwritten.

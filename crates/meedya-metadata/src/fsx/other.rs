@@ -55,3 +55,7 @@ pub(super) fn trash_kind(_: &Path) -> TrashKind {
 pub(super) fn is_network(_: &Path) -> Option<bool> {
     None
 }
+
+pub(super) fn process_alive(_: u32) -> Option<bool> {
+    None
+}

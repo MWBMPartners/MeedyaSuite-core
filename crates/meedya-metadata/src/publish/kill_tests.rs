@@ -178,7 +178,7 @@ pub(super) fn kill_test(test: &str, root: &Path, step: usize, mode: usize) -> Op
 
 /// Every file anywhere under `root` that holds the finished song's bytes, and
 /// the names that stand at the final name.
-fn survivors(root: &Path) -> Vec<PathBuf> {
+pub(super) fn survivors(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();

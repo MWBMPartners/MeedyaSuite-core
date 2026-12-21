@@ -196,6 +196,14 @@ pub fn is_network(path: &Path) -> Option<bool> {
     imp::is_network(path)
 }
 
+/// Whether the process with this number is running on this machine. `None`:
+/// the system cannot say. A number can be reused by a later process, so a
+/// `true` answer never shows that the same process is still running; only
+/// `false` is certain.
+pub fn process_alive(pid: u32) -> Option<bool> {
+    imp::process_alive(pid)
+}
+
 /// Flush a folder so that a rename in it is durable (rule G4), where the
 /// system allows it. The rename has happened, so a failure is only logged.
 pub fn flush_folder(folder: &Path) {

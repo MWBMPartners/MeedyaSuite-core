@@ -247,6 +247,16 @@ mod memory {
     #[derive(Default)]
     pub(crate) struct MemoryJournal(Mutex<Vec<(String, String)>>);
 
+    impl MemoryJournal {
+        /// Store text as it is, as a newer version of the library might have.
+        pub(crate) fn save_raw(&self, id: &str, text: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), text.to_owned()));
+        }
+    }
+
     impl WriteJournal for MemoryJournal {
         fn save(&self, record: &WriteRecord) -> io::Result<()> {
             let text = serde_json::to_string(record)?;
@@ -273,6 +283,7 @@ mod memory {
     pub(crate) struct FailingJournal {
         pub(crate) inner: MemoryJournal,
         allowed: Mutex<usize>,
+        reads_fail: bool,
     }
 
     impl FailingJournal {
@@ -280,6 +291,15 @@ mod memory {
             Self {
                 inner: MemoryJournal::default(),
                 allowed: Mutex::new(allowed),
+                reads_fail: false,
+            }
+        }
+
+        /// A store that cannot be read.
+        pub(crate) fn reads_fail() -> Self {
+            Self {
+                reads_fail: true,
+                ..Self::after(usize::MAX)
             }
         }
     }
@@ -297,6 +317,9 @@ mod memory {
             self.inner.remove(id)
         }
         fn records(&self) -> io::Result<Vec<WriteRecord>> {
+            if self.reads_fail {
+                return Err(io::Error::other("the record store cannot be read"));
+            }
             self.inner.records()
         }
     }

@@ -21,6 +21,8 @@ pub use crate::fsx::{
 };
 
 mod write_journal;
+#[cfg(test)]
+pub(crate) use write_journal::{FailingJournal, MemoryJournal};
 pub use write_journal::{
     FileIdentity, HeldRecord, HoldMethod, HoldRecord, PublishRecord, ReserveRecord, WriteJournal,
     WriteRecord,
@@ -37,6 +39,8 @@ pub use settings::{DriveLimits, HoldPlace, HoldPlaceFn, PublishSettings, Publish
 #[cfg(test)]
 mod one_tests;
 
+#[cfg(test)]
+mod cleanup_kill_tests;
 #[cfg(test)]
 mod kill_tests;
 

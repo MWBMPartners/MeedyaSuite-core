@@ -18,6 +18,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
 use super::{LinkKind, NoReplace, TrashKind};
 
 const DRIVE_REMOVABLE: u32 = 2;
@@ -195,5 +200,27 @@ pub(super) fn is_network(path: &Path) -> Option<bool> {
     match kind {
         0 | 1 => None,
         k => Some(k == DRIVE_REMOTE),
+    }
+}
+
+pub(super) fn process_alive(pid: u32) -> Option<bool> {
+    const STILL_ACTIVE: u32 = 259;
+    // ERROR_INVALID_PARAMETER: no process has that number.
+    const NO_SUCH_PROCESS: i32 = 87;
+    // SAFETY: the handle is used only for this call and closed after it.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return match io::Error::last_os_error().raw_os_error() {
+                Some(NO_SUCH_PROCESS) => Some(false),
+                // Access denied: it exists.
+                Some(5) => Some(true),
+                _ => None,
+            };
+        }
+        let mut code = 0u32;
+        let known = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        known.then_some(code == STILL_ACTIVE)
     }
 }

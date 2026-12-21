@@ -509,7 +509,7 @@ fn copy_to_hold(
     }
     let mut scratch = Scratch::new(
         &place.folder,
-        Kind::Copy,
+        Kind::Hold,
         original.file_name().unwrap_or_default(),
     )
     .map_err(|e| io_error(&place.folder, "reserve a temporary name", e))?;

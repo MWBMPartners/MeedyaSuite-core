@@ -117,12 +117,18 @@ pub(crate) fn other_drive() -> bool {
     false
 }
 
+#[cfg(not(test))]
+pub(crate) fn network_drive() -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
 pub(crate) use test::{
     at, crash, crashed, drive_tag, exclusive_create_unsupported, hard_links_unsupported,
-    hide_link_counts, links_unknown, locks_unsupported, no_program_starts, no_replace_unsupported,
-    other_drive, play_other_drive, refuse_exclusive_create, refuse_hard_links, refuse_locks,
-    refuse_no_replace, starting_program, with, NoProgramStarts,
+    hide_link_counts, links_unknown, locks_unsupported, network_drive, no_program_starts,
+    no_replace_unsupported, other_drive, play_network_drive, play_other_drive,
+    refuse_exclusive_create, refuse_hard_links, refuse_locks, refuse_no_replace, starting_program,
+    with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -143,6 +149,7 @@ mod test {
         static NO_LINKS: Cell<bool> = const { Cell::new(false) };
         static NO_EXCLUSIVE: Cell<bool> = const { Cell::new(false) };
         static OTHER_DRIVE: Cell<bool> = const { Cell::new(false) };
+        static NETWORK: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
     /// Program starts that are going on, and tests holding them off.
@@ -255,6 +262,16 @@ mod test {
 
     pub(crate) fn play_other_drive(on: bool) {
         OTHER_DRIVE.with(|c| c.set(on));
+    }
+
+    /// Whether to behave as if every drive were a network drive (`Some(true)`)
+    /// or a local one (`Some(false)`) in clean-up.
+    pub(crate) fn network_drive() -> Option<bool> {
+        NETWORK.with(Cell::get)
+    }
+
+    pub(crate) fn play_network_drive(on: Option<bool>) {
+        NETWORK.with(|c| c.set(on));
     }
 
     /// Keeps "once per drive" apart between tests.

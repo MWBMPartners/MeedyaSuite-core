@@ -81,7 +81,10 @@ pub use identifier_types::{
     IdentifierType, IdentifierValidation, IDENTIFIER_TYPES_TOML,
 };
 pub use json_path::{extract_json_value, normalise_utc_datetime, value_to_string};
-pub use leftovers::{remove_leftover_save_files, LeftoverKept, LeftoverReport};
+pub use leftovers::{
+    remove_leftover_save_files, remove_leftovers, set_machine_id, CleanupSettings, LeftoverKept,
+    LeftoverReport, DEFAULT_CLEANUP_AGE, DEFAULT_NETWORK_CLEANUP_AGE,
+};
 pub use migration::{
     edit_tags, edit_tags_with, migrate_old_names_in_file, plan_migration, plan_removals,
     plan_writes, write_migrating, KeptReason, MigrationReport, MigrationRules, PlannedWrite,
