@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -284,11 +284,9 @@ fn is_marked(file: &mut File) -> io::Result<bool> {
 /// Take the lock on a lock file. `Ok(false)`: someone holds it. A file system
 /// that cannot lock gives an error.
 fn lock(file: &File) -> io::Result<bool> {
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    // Where a lock is mandatory (Windows) it must not cover the owner note
+    // that another handle reads: `fsx` takes it beside the content.
+    crate::fsx::try_lock_file(file)
 }
 
 /// One temporary name that is in use. Dropping it removes the temporary,

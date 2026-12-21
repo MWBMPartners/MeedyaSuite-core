@@ -424,3 +424,20 @@ fn a_record_store_that_fails_stops_the_publish() {
     ));
     assert!(f.temp.exists() && !f.final_name.exists());
 }
+
+/// A publish that fails with nothing changed (the destination folder is
+/// missing) leaves no record that would fail recovery at every start.
+#[test]
+fn a_failed_publish_that_changed_nothing_leaves_no_record() {
+    let f = fixture();
+    let journal = MemoryJournal::default();
+    let settings = PublishSettings {
+        journal: Some(&journal),
+        ..Default::default()
+    };
+    let missing = f.dir.path().join("no such folder").join("01 Song.m4a");
+    let out = publish_one(&f.temp, &missing, &settings);
+    assert!(matches!(out, Err(PublishError::Io { .. })), "{out:?}");
+    assert!(journal.records().unwrap().is_empty());
+    assert_eq!(std::fs::read(&f.temp).unwrap(), CONTENT);
+}

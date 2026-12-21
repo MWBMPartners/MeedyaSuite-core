@@ -36,6 +36,10 @@ pub(super) fn links_not_supported(e: &io::Error) -> bool {
 
 pub(super) fn exclusive_options(_: &mut OpenOptions) {}
 
+pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
+    lock(file)
+}
+
 pub(super) fn lock(file: &File) -> io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),
@@ -92,10 +96,17 @@ fn is_mac_alias(_: &Path) -> bool {
 /// is not an alias. An alias whose target is gone is an error.
 #[cfg(target_os = "macos")]
 pub(super) fn resolve_mac_alias(path: &Path) -> io::Result<Option<PathBuf>> {
-    use objc2_foundation::{NSString, NSURLBookmarkResolutionOptions, NSURL};
     if !matches!(link_kind(path)?, LinkKind::MacAlias) {
         return Ok(None);
     }
+    // Everything the system call makes is released when the pool ends, even on
+    // a thread (a worker, a test) that has no run loop to do it.
+    objc2::rc::autoreleasepool(|_| resolve_in_pool(path)).map(Some)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_in_pool(path: &Path) -> io::Result<PathBuf> {
+    use objc2_foundation::{NSString, NSURLBookmarkResolutionOptions, NSURL};
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path is not text"))?;
@@ -117,7 +128,7 @@ pub(super) fn resolve_mac_alias(path: &Path) -> io::Result<Option<PathBuf>> {
         .path()
         .map(|p| PathBuf::from(p.to_string()))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the alias has no target"))?;
-    Ok(Some(resolved))
+    Ok(resolved)
 }
 
 #[cfg(not(target_os = "macos"))]

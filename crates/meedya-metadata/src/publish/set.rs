@@ -139,6 +139,13 @@ pub enum SkipReason {
     MediaFailed,
     /// Publishing it was refused or failed; nothing was changed.
     NotPublished { why: String },
+    /// It was to replace a file, whose original is kept at `held_at` (the name
+    /// was taken meanwhile, or the original could not be put back).
+    OriginalHeld {
+        name: PathBuf,
+        held_at: PathBuf,
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +383,24 @@ fn replace_set(
             .map(|r| (r.held, PublishMethod::Replaced, false))
             .map_err(|e| match e {
                 super::hold::HoldError::Publish(p) => p,
+                // The place the original is kept must not be lost in text.
+                super::hold::HoldError::NameTakenMeanwhile {
+                    final_name,
+                    held_at,
+                } => PublishError::OriginalHeld {
+                    why: "the name was taken meanwhile".into(),
+                    path: final_name,
+                    held_at,
+                },
+                super::hold::HoldError::LeftHeld {
+                    final_name,
+                    held_at,
+                    why,
+                } => PublishError::OriginalHeld {
+                    path: final_name,
+                    held_at,
+                    why,
+                },
                 other => refused(&file.final_name, &other.to_string()),
             })
         } else {
@@ -394,6 +419,16 @@ fn replace_set(
                 });
             }
             Err(e) if index == 0 && has_media => return Err(e),
+            Err(PublishError::OriginalHeld {
+                held_at, why, path, ..
+            }) => result.skipped.push(Skipped {
+                temp: file.temp.clone(),
+                why: SkipReason::OriginalHeld {
+                    name: path,
+                    held_at,
+                    why,
+                },
+            }),
             Err(e) => result.skipped.push(Skipped {
                 temp: file.temp.clone(),
                 why: SkipReason::NotPublished { why: e.to_string() },

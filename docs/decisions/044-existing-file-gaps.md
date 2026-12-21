@@ -14,3 +14,4 @@
 - **Rules out:** opening a cloud-only file to see what it is; relaxing a rule by a setting.
 - **Implemented in:** `src/safe_save.rs`, `src/save_settings.rs`, `src/fault.rs`, `src/fsx.rs`, `src/gap_tests.rs`.
 - **Supersedes:** nothing. **Issue:** #125
+- **Superseded in part by:** D-047 (a macOS alias is now followed, not refused; the rest of this decision stands).

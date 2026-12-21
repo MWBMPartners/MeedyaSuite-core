@@ -1,8 +1,18 @@
 // Copyright (c) 2026 MeedyaSuite
 // Licensed under the MIT License. See LICENSE file in the project root.
 //
-// Windows. Not run by this crate's tests on a Windows machine yet: it is
-// compile-checked only (see docs/decisions).
+// Windows. Run by the project's CI on a real Windows machine; the tests that
+// exercise it here were first written on macOS, where only a compile check
+// (`cargo check --target x86_64-pc-windows-gnu`) was possible.
+//
+// The only `unsafe` code is the calls into the system (`windows-sys`), each in
+// a small function with a `SAFETY:` note saying what it relies on: NUL-ended
+// UTF-16 names that outlive the call, handles open for the call, and plain
+// number structures. Nothing keeps a pointer after its call returns.
+//
+// Windows locks and sharing modes are mandatory: a lock or a sharing mode held
+// on a file stops other handles reading or writing it. See `try_lock_file`,
+// `exclusive_options` and the notes beside them.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -13,10 +23,12 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandleEx,
-    MoveFileExW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    LockFileEx, MoveFileExW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY,
 };
+use windows_sys::Win32::System::IO::OVERLAPPED;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
@@ -66,6 +78,41 @@ pub(super) fn exclusive_options(options: &mut OpenOptions) {
 pub(super) fn lock(_: &File) -> io::Result<bool> {
     // The sharing mode given when it was created is the lock.
     Ok(true)
+}
+
+/// ERROR_LOCK_VIOLATION: part of the file is locked by another handle.
+const ERROR_LOCK_VIOLATION: i32 = 33;
+/// Where the lock is taken: far beyond any content (LockFileEx may lock past
+/// the end of a file), so the content stays readable.
+const LOCK_OFFSET_HIGH: u32 = 0x4000;
+
+/// A one-byte exclusive lock at a far offset (see `fsx::try_lock_file`).
+pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
+    // SAFETY: all zeros is a valid OVERLAPPED (plain numbers and a null event).
+    let mut at: OVERLAPPED = unsafe { std::mem::zeroed() };
+    at.Anonymous.Anonymous.Offset = 0;
+    at.Anonymous.Anonymous.OffsetHigh = LOCK_OFFSET_HIGH;
+    // SAFETY: the handle is open for the call and `at` lives for it. With
+    // LOCKFILE_FAIL_IMMEDIATELY the call does not wait, so the OVERLAPPED is
+    // not used after it returns.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as _,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut at,
+        )
+    };
+    if locked != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        return Ok(false);
+    }
+    Err(error)
 }
 
 pub(super) fn identity(file: &File) -> io::Result<(u64, u64)> {

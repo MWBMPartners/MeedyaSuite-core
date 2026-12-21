@@ -110,6 +110,7 @@ fn a_taken_name_is_not_overwritten_by_a_reservation() {
     assert!(journal.records().unwrap().is_empty());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_placeholder_written_to_before_the_rename_is_not_overwritten() {
     let (_dir, temp, name) = fixture();
@@ -136,6 +137,7 @@ fn a_placeholder_written_to_before_the_rename_is_not_overwritten() {
     assert_eq!(std::fs::read(&temp).unwrap(), CONTENT);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_placeholder_replaced_before_the_rename_is_not_overwritten() {
     let (_dir, temp, name) = fixture();
@@ -163,6 +165,39 @@ fn a_placeholder_replaced_before_the_rename_is_not_overwritten() {
     assert!(matches!(out, Err(PublishError::NameTaken { .. })));
     assert!(name.exists());
     assert_eq!(std::fs::read(&temp).unwrap(), CONTENT);
+}
+
+/// Windows holds the placeholder open so that nothing else can open it, write
+/// to it or rename another file over it: the two interferences above are
+/// refused by the system, and the publish goes through.
+#[cfg(windows)]
+#[test]
+fn nobody_can_write_to_or_replace_a_placeholder_on_windows() {
+    let (_dir, temp, name) = fixture();
+    let journal = MemoryJournal::default();
+    let settings = PublishSettings {
+        journal: Some(&journal),
+        ..Default::default()
+    };
+    let target = name.clone();
+    let out = on_such_a_drive(|| {
+        fault::with(
+            move |step| {
+                if step == Step::PlaceholderRecorded {
+                    assert!(std::fs::write(&target, b"written by another program").is_err());
+                    let other = target.with_extension("other");
+                    std::fs::write(&other, b"").unwrap();
+                    assert!(std::fs::rename(&other, &target).is_err());
+                    std::fs::remove_file(&other).unwrap();
+                }
+                Ok(())
+            },
+            || publish_one(&temp, &name, &settings),
+        )
+        .unwrap()
+    });
+    out.unwrap();
+    assert_eq!(std::fs::read(&name).unwrap(), CONTENT);
 }
 
 fn stopped_at(step: Step) -> (tempfile::TempDir, PathBuf, PathBuf, MemoryJournal) {
@@ -239,12 +274,26 @@ fn a_file_with_content_is_never_removed_on_request() {
 
 #[test]
 fn a_crash_before_anything_stands_there_needs_no_cleaning() {
-    let (_dir, _temp, name, journal) = stopped_at(Step::Intended);
+    // A real crash leaves the intention recorded and nothing at the name (a
+    // publish that merely failed there removes its own record).
+    let (_dir, temp, name) = fixture();
+    let journal = MemoryJournal::default();
+    journal
+        .save(&WriteRecord::Reserve(super::write_journal::ReserveRecord {
+            id: "r1".into(),
+            temp: temp.clone(),
+            final_name: name.clone(),
+            finished: super::write_journal::FileIdentity { volume: 1, file: 2 },
+            placeholder: None,
+        }))
+        .unwrap();
     assert!(!name.exists());
     let found = recover_reservations(&journal).unwrap();
-    assert!(matches!(found[..], [Recovery::NothingToClean { .. }]));
+    assert!(
+        matches!(found[..], [Recovery::NothingToClean { .. }]),
+        "{found:?}"
+    );
     assert!(journal.records().unwrap().is_empty());
-    let _: Option<WriteRecord> = None;
 }
 
 #[test]

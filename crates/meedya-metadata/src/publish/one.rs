@@ -59,6 +59,15 @@ pub enum PublishError {
     /// The app asked to stop.
     #[error("stopped before publishing {}", path.display())]
     Cancelled { path: PathBuf },
+    /// An existing file was being replaced and its original is kept in the
+    /// hold folder (the name was taken meanwhile, or it could not be put
+    /// back). Nothing was lost; the original is at `held_at`.
+    #[error("{}: {why} (the original is kept at {})", path.display(), held_at.display())]
+    OriginalHeld {
+        path: PathBuf,
+        held_at: PathBuf,
+        why: String,
+    },
     #[error("could not {step} for {}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -199,6 +208,15 @@ pub fn publish_one(
                 let _ = journal.remove(record.id());
             }
         }
+        // An error that left nothing changed (the destination folder is
+        // missing, say): the finished file is still under its temporary name
+        // and nothing stands at the final name. A record kept for that would
+        // fail the recovery at every start, so it goes.
+        Err(PublishError::Io { .. }) if nothing_changed(finished, identity, final_name) => {
+            if let Some(journal) = settings.journal {
+                let _ = journal.remove(record.id());
+            }
+        }
         // Anything unclear keeps the record for the recovery step.
         Err(_) => {}
     }
@@ -212,6 +230,16 @@ pub fn publish_one(
         method,
         copied_across_drives: !same_drive,
     })
+}
+
+/// Whether the finished file is still where and what it was, and nothing at
+/// all stands at the final name: so a failed publish changed nothing.
+fn nothing_changed(finished: &Path, identity: FileIdentity, final_name: &Path) -> bool {
+    let nothing_at_name = matches!(
+        final_name.symlink_metadata(),
+        Err(ref e) if e.kind() == io::ErrorKind::NotFound
+    );
+    nothing_at_name && fsx::identity_at(finished).is_ok_and(|id| FileIdentity::from(id) == identity)
 }
 
 /// The steps from a flushed file to a published one.

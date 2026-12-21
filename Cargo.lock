@@ -1242,6 +1242,7 @@ dependencies = [
  "meedya-fingerprint",
  "meedya-lang",
  "mp4ameta",
+ "objc2",
  "objc2-foundation",
  "regex",
  "rustix 1.1.6",

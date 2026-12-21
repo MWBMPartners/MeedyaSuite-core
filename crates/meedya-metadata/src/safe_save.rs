@@ -492,8 +492,13 @@ pub(crate) fn follow_alias(mut real: PathBuf, given: &Path) -> Result<PathBuf, S
         match fsx::resolve_mac_alias(&real) {
             Ok(None) => return Ok(real),
             Ok(Some(target)) => {
-                real = std::fs::canonicalize(&target)
+                let next = std::fs::canonicalize(&target)
                     .map_err(|_| SaveError::IsAlias { path: given.into() })?;
+                // An alias that stands for itself goes round at once.
+                if next == real {
+                    return Err(SaveError::IsAlias { path: given.into() });
+                }
+                real = next;
             }
             Err(_) => return Err(SaveError::IsAlias { path: given.into() }),
         }
@@ -976,59 +981,6 @@ fn keep_creation_date(metadata: &Metadata, copy: &Path) -> io::Result<()> {
     file.set_times(std::fs::FileTimes::new().set_created(created))
 }
 
-/// Copy a file's extra data streams (Windows) to its copy. Returns what could
-/// not be carried over.
-#[cfg(windows)]
-fn copy_extra_streams(original: &Path, copy: &Path) -> Vec<String> {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
-        WIN32_FIND_STREAM_DATA,
-    };
-    let mut lost = Vec::new();
-    let wide: Vec<u16> = original.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: `wide` is NUL-terminated and outlives the calls; `data` is a
-    // plain output structure of the size the system expects.
-    unsafe {
-        let mut data: WIN32_FIND_STREAM_DATA = std::mem::zeroed();
-        let handle = FindFirstStreamW(
-            wide.as_ptr(),
-            FindStreamInfoStandard,
-            std::ptr::addr_of_mut!(data).cast(),
-            0,
-        );
-        if handle == INVALID_HANDLE_VALUE {
-            return lost;
-        }
-        loop {
-            let len = data
-                .cStreamName
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(data.cStreamName.len());
-            let name = std::ffi::OsString::from_wide(&data.cStreamName[..len])
-                .to_string_lossy()
-                .into_owned();
-            // ":name:$DATA"; the main content is "::$DATA".
-            if name != "::$DATA" {
-                let (from, to) = (
-                    format!("{}{name}", original.display()),
-                    format!("{}{name}", copy.display()),
-                );
-                if let Err(e) = std::fs::copy(&from, &to) {
-                    lost.push(format!("the extra data stream {name} ({e})"));
-                }
-            }
-            if FindNextStreamW(handle, std::ptr::addr_of_mut!(data).cast()) == 0 {
-                break;
-            }
-        }
-        FindClose(handle);
-    }
-    lost
-}
-
 /// Give the copy the original's extended attributes (Linux), owner, group and
 /// permissions. Returns what could not be carried over.
 pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
@@ -1075,9 +1027,9 @@ pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) ->
         lost.push(format!("the creation date ({e})"));
     }
 
-    // Windows extra data streams ("file:stream"): a plain copy leaves them.
-    #[cfg(windows)]
-    lost.extend(copy_extra_streams(original, copy));
+    // Windows extra data streams ("file:stream") come with the copy itself:
+    // `std::fs::copy` is `CopyFileExW`, which copies every stream. Nothing here
+    // needs to (and no `unsafe` code does) copy them again.
 
     // Last: changing the owner can clear permission bits.
     let permissions = fault::at(Step::Details)

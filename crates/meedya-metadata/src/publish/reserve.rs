@@ -108,7 +108,18 @@ pub(crate) fn publish_by_reservation(
     // on a file we have just created means it is not what we made.
     match fsx::lock_placeholder(&placeholder) {
         Ok(true) => {}
-        Ok(false) => return Err(taken()),
+        Ok(false) => {
+            // Someone else holds a lock on what we just made: it is not what
+            // we made, or they share it. Our own empty placeholder, if it is
+            // still ours, does not stay behind blocking the name.
+            let ours = fsx::identity_of(&placeholder).map(FileIdentity::from);
+            drop(placeholder);
+            if let Ok(ours) = ours {
+                remove_if_ours(final_name, ours);
+            }
+            let _ = journal.remove(id);
+            return Err(taken());
+        }
         // A drive that cannot lock: the placeholder still works, unlocked.
         Err(e) => log::debug!("could not lock {}: {e}", final_name.display()),
     }
@@ -203,6 +214,9 @@ pub enum Recovery {
     },
     /// The crash came before anything stood at the name: nothing to clean up.
     NothingToClean { final_name: PathBuf },
+    /// What stands at the name could not be looked at (a permission or a drive
+    /// fault, not "not found"). The record stays, and nothing is removed.
+    Unreadable { final_name: PathBuf, why: String },
 }
 
 /// Finish or undo every reservation a crash interrupted, never overwriting and
@@ -218,13 +232,43 @@ pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recove
         let finished = record.temp.clone();
         let found = final_name.symlink_metadata();
         let at_name = fsx::identity_at(&final_name).ok().map(FileIdentity::from);
+        // A drive that gives no file numbers (FAT, exFAT, some network drives)
+        // answers (0, 0) or the same number for everything: identity alone then
+        // proves nothing.
+        let trusted = |id: FileIdentity| id.file != 0;
         let outcome = match (&found, record.placeholder) {
-            (Err(_), _) => Recovery::NothingToClean { final_name },
+            (Err(e), _) if e.kind() == io::ErrorKind::NotFound => {
+                Recovery::NothingToClean { final_name }
+            }
+            (Err(e), _) => {
+                // Only a definite "not found" means nothing is there.
+                report.push(Recovery::Unreadable {
+                    final_name,
+                    why: e.to_string(),
+                });
+                continue;
+            }
             // The rename happened.
-            (Ok(_), _) if at_name == Some(record.finished) => Recovery::Published { final_name },
-            (Ok(m), Some(ours)) if m.is_file() && at_name == Some(ours) => {
+            (Ok(_), _) if trusted(record.finished) && at_name == Some(record.finished) => {
+                Recovery::Published { final_name }
+            }
+            // Ours by identity; or, where the drive gives no usable identity,
+            // an empty file at the name with our placeholder recorded (the
+            // record is written only after we made and locked it).
+            (Ok(m), Some(ours))
+                if m.is_file()
+                    && ((trusted(ours) && at_name == Some(ours))
+                        || (!trusted(ours) && m.len() == 0)) =>
+            {
                 if m.len() == 0 {
-                    std::fs::remove_file(&final_name)?;
+                    if let Err(e) = std::fs::remove_file(&final_name) {
+                        // Left as it is; the record stays for the next start.
+                        report.push(Recovery::Unreadable {
+                            final_name,
+                            why: format!("could not remove the placeholder: {e}"),
+                        });
+                        continue;
+                    }
                     Recovery::PlaceholderRemoved {
                         final_name,
                         finished,
@@ -250,8 +294,13 @@ pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recove
                 finished,
             },
         };
-        journal.remove(&record.id)?;
-        report.push(outcome);
+        match journal.remove(&record.id) {
+            Ok(()) => report.push(outcome),
+            Err(e) => report.push(Recovery::Unreadable {
+                final_name: record.final_name.clone(),
+                why: format!("could not remove its record: {e}"),
+            }),
+        }
     }
     Ok(report)
 }

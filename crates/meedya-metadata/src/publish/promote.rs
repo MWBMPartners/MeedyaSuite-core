@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+use crate::fsx::{self, NoReplace};
+
 use super::hold::{replace_and_hold, HeldFile, HoldError};
 use super::one::{publish_one, PublishError};
 use super::set::{NewFile, Verdict};
@@ -40,6 +42,14 @@ pub enum LeftWhy {
     /// The media file was not promoted, so its side files stay with it.
     MediaNotPromoted,
     Refused(String),
+    /// Another file of the set could not be promoted, so this one was put
+    /// back under its numbered name (or never promoted): a set is never left
+    /// split across two names. The text says which file failed and why.
+    SetRolledBack(String),
+    /// Another file of the set could not be promoted AND this one could not be
+    /// put back. It stays promoted; the set is split and a person must look.
+    /// The text says why it could not be put back.
+    SetSplit(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +92,15 @@ pub fn promote_numbered(
     }
     let default_save = crate::save_settings::SaveSettings::default();
     let save = settings.save.unwrap_or(&default_save);
+    let mut failed: Option<String> = None;
     for (index, file) in files.iter().enumerate() {
+        if failed.is_some() {
+            report.left.push((
+                file.numbered.clone(),
+                LeftWhy::SetRolledBack(failed.clone().unwrap_or_default()),
+            ));
+            continue;
+        }
         if has_media && index > 0 && report.promoted.is_empty() {
             report
                 .left
@@ -95,12 +113,72 @@ pub fn promote_numbered(
                 to: file.original.clone(),
                 held,
             }),
-            Err(e) => report
-                .left
-                .push((file.numbered.clone(), LeftWhy::Refused(e))),
+            Err(e) => {
+                report
+                    .left
+                    .push((file.numbered.clone(), LeftWhy::Refused(e.clone())));
+                if has_media && !report.promoted.is_empty() {
+                    failed = Some(format!("{}: {e}", file.numbered.display()));
+                }
+            }
         }
     }
+    if let Some(why) = failed {
+        roll_back(&mut report, &why, settings);
+    }
     report
+}
+
+/// Undo every promotion of a set that could not be completed, last first, so
+/// that no set is left split across two names. What cannot be undone stays
+/// promoted and is reported as such.
+fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'_>) {
+    let mut stuck = Vec::new();
+    while let Some(done) = report.promoted.pop() {
+        match undo(&done, settings) {
+            Ok(()) => report
+                .left
+                .push((done.from.clone(), LeftWhy::SetRolledBack(why.into()))),
+            Err(e) => {
+                report.left.push((
+                    done.from.clone(),
+                    LeftWhy::SetSplit(format!("it could not be put back: {e}")),
+                ));
+                stuck.push(done);
+            }
+        }
+    }
+    stuck.reverse();
+    report.promoted = stuck;
+}
+
+/// Put one promoted file back under its numbered name and its held original
+/// back at its name, never overwriting.
+fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<(), String> {
+    let step = |from: &std::path::Path, to: &std::path::Path| match fsx::rename_no_replace(from, to)
+    {
+        Ok(NoReplace::Done) => Ok(()),
+        Ok(_) => Err(format!(
+            "this drive cannot rename {} without overwriting",
+            from.display()
+        )),
+        Err(e) => Err(format!("{}: {e}", from.display())),
+    };
+    match &done.held {
+        None => step(&done.to, &done.from),
+        Some(held) => {
+            step(&done.to, &done.from)?;
+            if let Err(e) = step(&held.hold_name, &done.to) {
+                // The new file goes back to its place so that nothing is lost.
+                let _ = step(&done.from, &done.to);
+                return Err(e);
+            }
+            if let Some(journal) = settings.journal {
+                journal.remove(&held.record_id).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn promote_one(

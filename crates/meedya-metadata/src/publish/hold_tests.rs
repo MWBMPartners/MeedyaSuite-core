@@ -48,7 +48,11 @@ impl LinkJournal for FileLinkStore {
     fn save(&self, record: &LinkRecord) -> std::io::Result<()> {
         let part = self.0.join(format!("{}.part", record.id()));
         std::fs::write(&part, serde_json::to_vec(record)?)?;
-        std::fs::File::open(&part)?.sync_all()?;
+        // Opened for writing: on Windows flushing a read-only handle is refused.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)?
+            .sync_all()?;
         std::fs::rename(part, self.0.join(format!("{}.json", record.id())))
     }
     fn remove(&self, id: &str) -> std::io::Result<()> {
@@ -735,5 +739,84 @@ fn a_killed_replacement_of_a_file_with_several_names_is_finished_or_undone_whole
             assert!(somewhere(root, OLD), "{label}: the old file is gone");
             assert!(somewhere(root, NEW), "{label}: the new file is gone");
         }
+    }
+}
+
+/// A swap under several names that stops part-way keeps its own record, and
+/// finishing it later completes the swap. The held original must then still be
+/// there, with its record: it is the only whole copy of the old file.
+#[cfg(unix)]
+#[test]
+fn a_swap_left_part_way_keeps_the_held_original_and_its_record() {
+    use super::recover::recover_all;
+    for other_drive in [false, true] {
+        let f = fixture();
+        let other = f.library.join("Other name.m4a");
+        std::fs::hard_link(&f.final_name, &other).unwrap();
+        let journal = MemoryJournal::default();
+        let links = LinkStore::default();
+        let place = hold_at(&f.hold);
+        let settings = PublishSettings {
+            journal: Some(&journal),
+            overwrite: true,
+            hold_place: Some(&place),
+            ..Default::default()
+        };
+        let save = SaveSettings {
+            link_folders: vec![f.library.clone(), f.hold.clone()],
+            journal: Some(&links),
+            ..Default::default()
+        };
+        fault::play_other_drive(other_drive);
+        let failed = fault::with(
+            |step| match step {
+                Step::Rename(1) | Step::Restore(0) => Err(std::io::ErrorKind::TimedOut.into()),
+                _ => Ok(()),
+            },
+            || {
+                replace_and_hold(
+                    &f.new_file,
+                    &f.final_name,
+                    &Verdict::Passed,
+                    &save,
+                    &settings,
+                )
+            },
+        )
+        .unwrap();
+        fault::play_other_drive(false);
+        assert!(
+            matches!(
+                failed,
+                Err(HoldError::Save(
+                    crate::safe_save::SaveError::Incomplete { .. }
+                ))
+            ),
+            "other_drive={other_drive}: {failed:?}"
+        );
+        // The held original and the record of the hold are both kept.
+        assert_eq!(held_files(&f).len(), 1, "other_drive={other_drive}");
+        assert_eq!(
+            records(&journal).0,
+            1,
+            "other_drive={other_drive}: the hold's record was forgotten"
+        );
+        // Start-up recovery finishes the save, and does not undo the hold.
+        let report = recover_all(&save, &journal, &settings).unwrap();
+        assert!(
+            report.saves.iter().all(|(_, r)| r.is_ok()),
+            "{:?}",
+            report.saves
+        );
+        assert_eq!(std::fs::read(&f.final_name).unwrap(), NEW);
+        let kept: Vec<_> = held_files(&f)
+            .into_iter()
+            .filter(|p| !p.to_string_lossy().ends_with(".lock"))
+            .collect();
+        assert!(
+            kept.iter()
+                .any(|p| std::fs::read(p).ok().as_deref() == Some(OLD)),
+            "other_drive={other_drive}: the old file is gone: {kept:?}"
+        );
     }
 }

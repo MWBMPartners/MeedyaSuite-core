@@ -31,7 +31,11 @@ impl WriteJournal for Store {
     fn save(&self, record: &WriteRecord) -> io::Result<()> {
         let part = self.0.join(format!("{}.part", record.id()));
         std::fs::write(&part, serde_json::to_vec(record)?)?;
-        std::fs::File::open(&part)?.sync_all()?;
+        // Opened for writing: on Windows flushing a read-only handle is refused.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)?
+            .sync_all()?;
         std::fs::rename(part, self.0.join(format!("{}.json", record.id())))
     }
     fn remove(&self, id: &str) -> io::Result<()> {

@@ -186,7 +186,11 @@ pub fn replace_and_hold(
         fsx::link_kind(final_name).map_err(|e| io_error(final_name, "look at the name", e))?;
     match kind {
         LinkKind::Missing => {
-            publish_one(new_file, final_name, settings)?;
+            let done = publish_one(new_file, final_name, settings)?;
+            if done.copied_across_drives {
+                // Consumed on success, as documented above.
+                let _ = std::fs::remove_file(new_file);
+            }
             Ok(Replaced {
                 final_name: final_name.into(),
                 held: None,
@@ -364,7 +368,12 @@ fn replace_file(
             let swapped = swap_in(new_file, &target, save);
             if let Err(e) = swapped {
                 // The original is still at its names: the extra name goes.
-                let still = stamp(&original).is_ok_and(|(s, _)| s.identity == original_identity);
+                // But a swap that stopped part-way keeps its own record, and
+                // finishing it later may complete the swap: then the hold is
+                // the only whole copy of the original, so it stays, and so
+                // does its record.
+                let still = !swap_left_state(&e)
+                    && stamp(&original).is_ok_and(|(s, _)| s.identity == original_identity);
                 if still {
                     let _ = std::fs::remove_file(&hold);
                     forget(settings, &id);
@@ -373,12 +382,21 @@ fn replace_file(
             }
         }
         HoldMethod::Copy => {
-            copy_to_hold(&original, &hold, place, settings)?;
+            // The intention first: a crash during the copy leaves a recorded
+            // hold, which start-up recovery undoes (the original is untouched).
             store(settings, &record(HoldMethod::Copy), final_name)?;
+            if let Err(e) = copy_to_hold(&original, &hold, place, settings) {
+                forget(settings, &id);
+                return Err(e);
+            }
             let _ = fault::at(Step::HoldMade);
             if let Err(e) = swap_in(new_file, &target, save) {
-                let _ = std::fs::remove_file(&hold);
-                forget(settings, &id);
+                // Not when a part-way swap is recorded: finishing it later
+                // would leave this copy as the only one of the original.
+                if !swap_left_state(&e) {
+                    let _ = std::fs::remove_file(&hold);
+                    forget(settings, &id);
+                }
                 return Err(e);
             }
         }
@@ -428,7 +446,14 @@ fn publish_after_rename(
     settings: &PublishSettings<'_>,
 ) -> Result<(), HoldError> {
     match publish_one(new_file, final_name, settings) {
-        Ok(_) => Ok(()),
+        Ok(done) => {
+            // Consumed, as `replace_and_hold` promises: a copy made from
+            // another drive leaves its source for the caller to remove.
+            if done.copied_across_drives {
+                let _ = std::fs::remove_file(new_file);
+            }
+            Ok(())
+        }
         Err(PublishError::NameTaken { .. }) => Err(HoldError::NameTakenMeanwhile {
             final_name: final_name.into(),
             held_at: hold.into(),
@@ -448,6 +473,24 @@ fn publish_after_rename(
             }
         }
     }
+}
+
+/// Whether a failed swap left a record of its own (a save under several names
+/// that stopped part-way, or one that must be finished first). Such a swap may
+/// still be completed at the next start, so the held original must stay.
+pub(crate) fn swap_left_state(error: &HoldError) -> bool {
+    fn save_left_state(error: &SaveError) -> bool {
+        match error {
+            SaveError::Incomplete { .. }
+            | SaveError::CanStillBeFinished { .. }
+            | SaveError::UnfinishedSave { .. }
+            | SaveError::OtherUnfinishedSave { .. }
+            | SaveError::RecordMismatch { .. } => true,
+            SaveError::CopyNotDeleted { source, .. } => save_left_state(source),
+            _ => false,
+        }
+    }
+    matches!(error, HoldError::Save(e) if save_left_state(e))
 }
 
 /// Copy the new file beside the final name and swap it in over every name of

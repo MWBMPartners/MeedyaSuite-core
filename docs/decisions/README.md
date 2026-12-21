@@ -52,11 +52,13 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-037 | 2026-12-21 | [A replaced original is held first, and the replacement never overwrites](037-replace-and-hold.md) | Current |
 | D-038 | 2026-12-21 | [A hold ends after its period; only a confirmed new file lets a held file be deleted](038-hold-expiry.md) | Current |
 | D-039 | 2026-12-21 | [A numbered set that later passes replaces the originals, with its side files](039-promote-numbered.md) | Current |
-| D-040 | 2026-12-21 | [Twelve MP4 labels are listed in the master tag list, with industry spellings](040-itunes-labels-listed.md) | Current |
-| D-041 | 2026-12-21 | [Twelve plain MP4 field names are listed in the master tag list (applied from principles; owner may overrule)](041-plain-itunes-field-names-listed.md) | Current |
+| D-040 | 2026-12-21 | [Twelve MP4 labels are listed in the master tag list, with industry spellings](040-itunes-labels-listed.md) | Superseded in part by D-041 |
+| D-041 | 2026-12-21 | [Twelve plain MP4 field names are listed in the master tag list (applied from principles; owner may overrule)](041-plain-itunes-field-names-listed.md) | Superseded in part by D-046 |
 | D-042 | 2026-12-21 | [Clean-up of new-file leftovers: own names only, nothing holding the only copy](042-cleanup-of-new-file-leftovers.md) | Current |
 | D-043 | 2026-12-21 | [One start-up recovery, `recover_all`, in a fixed order](043-one-startup-recovery.md) | Current |
-| D-044 | 2026-12-21 | [Saving an existing file: cloud-only, space, no-lock drives, stricter settings, creation date](044-existing-file-gaps.md) | Current |
+| D-044 | 2026-12-21 | [Saving an existing file: cloud-only, space, no-lock drives, stricter settings, creation date](044-existing-file-gaps.md) | Superseded in part by D-047 |
 | D-045 | 2026-12-21 | [`TagFile::save` and the lyrics embed writer use the one safe route](045-other-writers-use-the-safe-route.md) | Current |
 | D-046 | 2026-12-21 | [The master list keeps the existing `Composer` and `Genre` spellings](046-composer-and-genre-spellings.md) | Current |
 | D-047 | 2026-12-21 | [A macOS alias is followed to its file when saving tags](047-follow-mac-alias.md) | Current |
+| D-048 | 2026-12-21 | [A held original is kept, and reported as needing a person, when the new file changed and there is no Trash](048-hold-kept-when-the-new-file-changed.md) | Current |
+| D-049 | 2026-12-21 | [Windows locks leave content readable; a set is never split; recovery goes on past a failed record](049-windows-locks-and-recovery-that-goes-on.md) | Current |

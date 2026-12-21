@@ -159,6 +159,18 @@ pub fn lock_placeholder(file: &File) -> io::Result<bool> {
     imp::lock(file)
 }
 
+/// Take an exclusive lock on a file that other handles may still READ. `Ok(false)`:
+/// someone else holds it. An error: the drive cannot lock.
+///
+/// On Linux and macOS this is the whole-file advisory lock. On Windows a lock
+/// is mandatory: a lock over the file's content would stop every other handle,
+/// including this process's own, from reading the owner note in a lock file. So
+/// there the lock covers one byte far beyond the end of the content, which
+/// still keeps two lockers apart and leaves the content readable.
+pub fn try_lock_file(file: &File) -> io::Result<bool> {
+    imp::try_lock_file(file)
+}
+
 /// The volume and file number of an open file.
 pub fn identity_of(file: &File) -> io::Result<(u64, u64)> {
     imp::identity(file)

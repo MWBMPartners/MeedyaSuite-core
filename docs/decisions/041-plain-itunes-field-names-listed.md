@@ -9,3 +9,4 @@
 - **Supersedes:** the "left for now" note of D-040 for these twelve.
 - **Issue:** #125
 - **Update, 21 December 2026:** the open question above is settled by D-046 (owner: keep `Composer` and `Genre`). `LEFT_FOR_NOW` no longer exists.
+- **Superseded in part by:** D-046 (the two names left out, `COMPOSER` and `GENRE`: the list keeps `Composer` and `Genre`).

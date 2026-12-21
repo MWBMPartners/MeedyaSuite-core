@@ -79,7 +79,9 @@ pub use reserve::{recover_reservations, remove_placeholder_on_request, Recovery}
 mod reserve_tests;
 
 mod recover;
-pub use recover::{has_recovered, recover_all, HoldRecovery, PublishRecovery, RecoveryReport};
+pub use recover::{
+    has_recovered, recover_all, HoldRecovery, PublishRecovery, RecoveryProblem, RecoveryReport,
+};
 
 #[cfg(test)]
 mod recover_tests;

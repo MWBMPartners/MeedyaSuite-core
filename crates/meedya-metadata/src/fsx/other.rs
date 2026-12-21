@@ -19,6 +19,15 @@ pub(super) fn links_not_supported(e: &io::Error) -> bool {
 
 pub(super) fn exclusive_options(_: &mut OpenOptions) {}
 
+pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
+    use std::fs::TryLockError;
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 pub(super) fn lock(_: &File) -> io::Result<bool> {
     Ok(true)
 }

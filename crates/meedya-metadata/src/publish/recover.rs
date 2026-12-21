@@ -98,12 +98,26 @@ pub struct RecoveryReport {
     /// Records of a kind or version this library does not know. Left as they
     /// are; clean-up keeps the temporaries of new files while any exists.
     pub unknown_records: usize,
+    /// Records whose recovery failed with an I/O error (the id and what went
+    /// wrong). Each stays recorded and is tried again at the next start;
+    /// recovery went on with the others. While any is left,
+    /// [`has_recovered`] stays false.
+    pub errors: Vec<RecoveryProblem>,
+}
+
+/// One record whose recovery could not be carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecoveryProblem {
+    pub record_id: String,
+    pub why: String,
 }
 
 impl RecoveryReport {
     /// Whether anything was found that a person should be told about.
     pub fn needs_attention(&self) -> bool {
         self.unknown_records > 0
+            || !self.errors.is_empty()
             || self.saves.iter().any(|(_, r)| r.is_err())
             || self.reservations.iter().any(|r| {
                 !matches!(
@@ -142,23 +156,64 @@ pub fn recover_all(
         ..RecoveryReport::default()
     };
     report.reservations = recover_reservations(journal)?;
+    // A save that could not be finished still decides what the original is:
+    // a hold that rests on it must not be undone or removed meanwhile.
+    let pending: Vec<&LinkRecord> = report
+        .saves
+        .iter()
+        .filter(|(_, r)| r.is_err())
+        .map(|(rec, _)| rec)
+        .collect();
+    let blocked = |r: &HoldRecord| {
+        pending.iter().any(|rec| {
+            rec.hold() == Some(r.hold_name.as_path())
+                || rec.target() == r.final_name
+                || rec.names().any(|n| n == r.final_name || n == r.original)
+        })
+    };
+    let blocked_holds: Vec<String> = journal
+        .records()?
+        .iter()
+        .filter_map(|r| match r {
+            WriteRecord::Hold(h) if blocked(h) => Some(h.id.clone()),
+            _ => None,
+        })
+        .collect();
     let mut records = journal.records()?;
     // Publishes before holds: finishing a hold by renaming publishes.
     records.sort_by_key(|r| matches!(r, WriteRecord::Hold(_)));
     for record in records {
         match record {
-            WriteRecord::Publish(r) => {
-                report
-                    .publishes
-                    .push(recover_publish(&r, journal, settings)?);
+            WriteRecord::Publish(r) => match recover_publish(&r, journal, settings) {
+                Ok(found) => report.publishes.push(found),
+                Err(e) => report.errors.push(problem(&r.id, &e)),
+            },
+            WriteRecord::Hold(r) if blocked_holds.contains(&r.id) => {
+                report.holds.push(kept(
+                    &r,
+                    "an unfinished save of the file is still recorded, so the held original stays",
+                ));
             }
-            WriteRecord::Hold(r) => report.holds.push(recover_hold(&r, journal, settings)?),
+            WriteRecord::Hold(r) => match recover_hold(&r, journal, settings) {
+                Ok(found) => report.holds.push(found),
+                Err(e) => report.errors.push(problem(&r.id, &e)),
+            },
             WriteRecord::Reserve(_) | WriteRecord::Held(_) => {}
             _ => report.unknown_records += 1,
         }
     }
-    RECOVERED.store(true, Ordering::Relaxed);
+    // Recovery has run only if it finished every record it could read.
+    if report.errors.is_empty() {
+        RECOVERED.store(true, Ordering::Relaxed);
+    }
     Ok(report)
+}
+
+fn problem(id: &str, error: &io::Error) -> RecoveryProblem {
+    RecoveryProblem {
+        record_id: id.into(),
+        why: error.to_string(),
+    }
 }
 
 fn identity(path: &Path) -> Option<FileIdentity> {
@@ -318,6 +373,13 @@ fn recover_link_hold(record: &HoldRecord) -> io::Result<Step> {
 fn recover_copy_hold(record: &HoldRecord) -> io::Result<Step> {
     let (hold, final_name) = (&record.hold_name, &record.final_name);
     if hold.symlink_metadata().is_err() {
+        // The hold is recorded before its copy is made: a crash during the
+        // copy leaves a record and no hold. The swap comes only after the
+        // copy is complete, so with the original and the new file both still
+        // there, nothing was changed.
+        if final_name.symlink_metadata().is_ok() && record.new_temp.exists() {
+            return Ok(Step::Undone);
+        }
         return Ok(Step::Keep("the held copy is missing".into()));
     }
     if final_name.symlink_metadata().is_err() {
@@ -357,7 +419,12 @@ fn recover_rename_hold(record: &HoldRecord, settings: &PublishSettings<'_>) -> i
                 });
             }
             match super::publish_one(new_temp, final_name, &quiet(settings)) {
-                Ok(_) => Step::Completed,
+                Ok(done) => {
+                    if done.copied_across_drives {
+                        let _ = std::fs::remove_file(new_temp);
+                    }
+                    Step::Completed
+                }
                 Err(PublishError::NameTaken { .. }) => {
                     Step::Keep("the name was taken meanwhile".into())
                 }
@@ -373,6 +440,11 @@ fn recover_rename_hold(record: &HoldRecord, settings: &PublishSettings<'_>) -> i
             } else if identity(new_temp) == identity(final_name) {
                 // Published by a link; the staging name was not yet removed.
                 let _ = std::fs::remove_file(new_temp);
+                Step::Completed
+            } else if same_bytes(new_temp, final_name).unwrap_or(false) {
+                // Published by a copy from another drive: the staging file is
+                // the same content under another identity. It is not "taken".
+                remove_new_temp_if_published(new_temp, final_name);
                 Step::Completed
             } else {
                 Step::Keep("the name was taken meanwhile".into())

@@ -66,9 +66,23 @@ impl ExpirySettings<'_> {
     fn trash(&self, path: &Path) -> io::Result<()> {
         match self.move_to_trash {
             Some(f) => f(path),
-            None => trash::delete(path).map_err(io::Error::other),
+            None => system_trash(path),
         }
     }
+}
+
+/// Move a file to the system's Trash. On macOS the system's own file manager
+/// call is used, not Finder through a script: it asks nothing of the person
+/// and needs no permission to control another program.
+fn system_trash(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut context = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context.delete(path).map_err(io::Error::other)
 }
 
 /// Why a due file was kept.
@@ -82,6 +96,22 @@ pub enum KeepWhy {
     /// No Trash, and the new file could not be confirmed (K7): the person is
     /// warned.
     NewFileNotConfirmed(String),
+    /// No Trash, and the new file is no longer the one that was recorded (it
+    /// was edited, replaced or removed since): the held original may be the
+    /// only good copy. It is NOT deleted and NOT tried again silently on every
+    /// call as if nothing were wrong: it is reported here each time until the
+    /// person decides, with [`delete_held_now`] or [`put_back`] (decision 048).
+    NewFileChanged,
+    /// What stands at the held name could not be looked at (a permission or a
+    /// drive fault, not "not found"). Nothing is removed and the record stays.
+    Unreadable(String),
+}
+
+impl KeepWhy {
+    /// Whether only the person can settle this hold: waiting does not help.
+    pub fn needs_person(&self) -> bool {
+        matches!(self, Self::NewFileNotConfirmed(_) | Self::NewFileChanged)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,16 +184,24 @@ fn expire_one(
     report: &mut ExpiryReport,
 ) {
     let name = held.hold_name.as_path();
-    if name.symlink_metadata().is_err() {
-        let _ = journal.remove(&held.id);
-        report.gone.push(name.into());
-        return;
-    }
     let keep = |why: KeepWhy| Kept {
         record_id: held.id.clone(),
         hold_name: name.into(),
         why,
     };
+    match name.symlink_metadata() {
+        Ok(_) => {}
+        // Only a definite "not found" means it is gone.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _ = journal.remove(&held.id);
+            report.gone.push(name.into());
+            return;
+        }
+        Err(e) => {
+            report.kept.push(keep(KeepWhy::Unreadable(e.to_string())));
+            return;
+        }
+    }
     match settings.kind(name) {
         TrashKind::Available => match settings.trash(name) {
             Ok(()) => {
@@ -180,9 +218,7 @@ fn expire_one(
                 }
                 Err(e) => report.kept.push(keep(KeepWhy::TrashFailed(e.to_string()))),
             },
-            Confirmed::Yes => report.kept.push(keep(KeepWhy::NewFileNotConfirmed(
-                "the new file is not the one recorded".into(),
-            ))),
+            Confirmed::Yes => report.kept.push(keep(KeepWhy::NewFileChanged)),
             Confirmed::No { why } => report.kept.push(keep(KeepWhy::NewFileNotConfirmed(why))),
         },
         _ => report.kept.push(keep(KeepWhy::TrashUnknown)),

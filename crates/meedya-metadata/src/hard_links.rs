@@ -88,6 +88,11 @@ impl LinkRecord {
         &self.target
     }
 
+    /// The hold name of the old file, if a replacement (`publish::hold`) made one.
+    pub(crate) fn hold(&self) -> Option<&Path> {
+        self.hold.as_deref()
+    }
+
     /// Every name of the file.
     pub fn names(&self) -> impl Iterator<Item = &Path> {
         self.names.iter().map(|n| n.path.as_path())

@@ -536,3 +536,49 @@ fn records_survive_a_restart() {
         assert_eq!(store.records().unwrap().len(), 1);
     }
 }
+
+/// A store whose removal of one record fails.
+struct FailsOnRemove<'a>(&'a MemoryJournal, String);
+
+impl WriteJournal for FailsOnRemove<'_> {
+    fn save(&self, record: &WriteRecord) -> std::io::Result<()> {
+        self.0.save(record)
+    }
+    fn remove(&self, id: &str) -> std::io::Result<()> {
+        if id == self.1 {
+            return Err(std::io::Error::other("the store refused"));
+        }
+        self.0.remove(id)
+    }
+    fn records(&self) -> std::io::Result<Vec<WriteRecord>> {
+        self.0.records()
+    }
+}
+
+/// Recovery does not stop at the first record it cannot deal with: it goes
+/// on, lists the failure, and does not say recovery is done.
+#[test]
+fn a_record_that_fails_does_not_stop_the_others_or_mark_recovery_done() {
+    let d = dirs();
+    let memory = MemoryJournal::default();
+    let mut ids = Vec::new();
+    for n in ["a", "b"] {
+        let temp = d.staging.join(format!("{n}.m4a"));
+        std::fs::write(&temp, n).unwrap();
+        let record = publish_record(&temp, &d.lib.join(format!("{n}.m4a")));
+        ids.push(record.id().to_owned());
+        memory.save(&record).unwrap();
+    }
+    let store = FailsOnRemove(&memory, ids[0].clone());
+    let report = recover_all(
+        &SaveSettings::default(),
+        &store,
+        &PublishSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(report.errors[0].record_id, ids[0]);
+    // The other record was dealt with: its file has its name.
+    assert!(d.lib.join("b.m4a").exists());
+    assert!(report.needs_attention());
+}

@@ -55,8 +55,8 @@
 //   save is refused, in plain words. (No current caller saves tags there:
 //   the Swift bindings expose no saving.)
 //
-// The way chosen, and what was rejected (revision 12). The workspace keeps
-// `unsafe` code out, and reaches system calls only through small, safe,
+// The way chosen, and what was rejected (revision 12). This file contains no
+// `unsafe` code, and reaches system calls only through small, safe,
 // permissively licensed wrappers (`winapi-util` was the first). `rustix`
 // was already in the lockfile and reaches Linux's lists through the open
 // handle. macOS hides its lists from the extended-attribute calls (reading
@@ -67,7 +67,7 @@
 // to reach the open file (tried: writing a list that way reaches the open
 // file, but reading one shows nothing, so a read-back would always say
 // "none" - and none of it is documented); and calling the system's `acl_*`
-// functions directly, which would bring `unsafe` code into this workspace.
+// functions directly, which would bring `unsafe` code into this file.
 //
 // What it CANNOT do:
 //
@@ -90,10 +90,11 @@ pub(crate) type StillTheFile<'a> = &'a dyn Fn() -> bool;
 
 /// Before the copy is made: refuses - as one plain sentence, without the
 /// closing "Nothing was written" - what this program could not keep private
-/// or carry over: on macOS a folder that passes entries on to new files, or
-/// an original with a list of its own; on Linux an original with an NFSv4
-/// list; on any system with no way to read lists, everything (see the top
-/// of this file).
+/// or carry over. Only Linux's NFSv4 lists, and a system with no way to read
+/// lists at all (everything, see the top of this file), are refused here.
+/// macOS refuses nothing before the copy: it decides in [`make_private`],
+/// after reading the copy's list, so a folder that passes entries on is judged
+/// by what the copy really got.
 pub(crate) fn check_before_copying(
     original: &File,
     original_path: &Path,
@@ -104,8 +105,8 @@ pub(crate) fn check_before_copying(
 }
 
 /// Just after the copy is made, before a byte is written into it: takes off
-/// every rule it got from its folder (Linux), or refuses if it has any
-/// (macOS) - so that from here on its permission bits alone decide who may
+/// every rule it got from its folder (Linux), or refuses if it has an entry
+/// the original's own list lacks, or lacks one the original has (macOS) - so that from here on its permission bits alone decide who may
 /// read it.
 pub(crate) fn make_private(
     copy: &File,

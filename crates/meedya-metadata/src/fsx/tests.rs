@@ -136,8 +136,19 @@ fn the_identity_of_an_open_file_matches_its_name() {
     let dir = folder();
     let path = dir.path().join("x");
     let file = create_exclusive(&path).unwrap();
-    let again = File::open(&path).unwrap();
-    assert_eq!(identity_of(&file).unwrap(), identity_of(&again).unwrap());
+    // Windows: the placeholder is opened so that nothing else can open it for
+    // its content, which is that system's lock (a lookup of its attributes
+    // still works). Elsewhere a second handle opens it freely.
+    #[cfg(windows)]
+    {
+        assert!(File::open(&path).is_err(), "the placeholder was not locked");
+        assert_eq!(identity_of(&file).unwrap(), identity_at(&path).unwrap());
+    }
+    #[cfg(not(windows))]
+    {
+        let again = File::open(&path).unwrap();
+        assert_eq!(identity_of(&file).unwrap(), identity_of(&again).unwrap());
+    }
 }
 
 #[test]
@@ -287,4 +298,32 @@ fn a_running_process_is_alive_and_an_ended_one_is_not() {
     let pid = child.id();
     child.wait().unwrap();
     assert_eq!(process_alive(pid), Some(false));
+}
+
+/// The lock on a file keeps a second locker out but leaves the content
+/// readable through another handle (on Windows a plain whole-file lock would
+/// not: the owner note in a lock file could not be read).
+#[test]
+fn a_lock_keeps_lockers_apart_but_leaves_the_content_readable() {
+    use std::io::{Read, Write};
+    let dir = folder();
+    let path = dir.path().join("x.lock");
+    let mut first = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    assert!(try_lock_file(&first).unwrap());
+    first.write_all(b"owner note").unwrap();
+    let mut second = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    assert!(!try_lock_file(&second).unwrap(), "locked twice");
+    let mut text = String::new();
+    second.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "owner note");
 }

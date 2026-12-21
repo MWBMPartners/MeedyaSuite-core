@@ -132,3 +132,40 @@ fn a_media_file_that_cannot_be_promoted_keeps_its_side_files_numbered() {
     assert_eq!(r.left[1].1, LeftWhy::MediaNotPromoted);
     assert_eq!(read(&lib.join("01 Song.ttml")), "old words");
 }
+
+/// A set is never left split: when a side file cannot be promoted after the
+/// media file was, the media file goes back under its numbered name and the
+/// original at its own.
+#[cfg(unix)]
+#[test]
+fn a_side_file_that_fails_after_the_media_file_rolls_the_set_back() {
+    let s = set_up();
+    let lib = s.dir.path().join("lib");
+    let hold = s.dir.path().join("hold");
+    // The side file's numbered copy has vanished: it cannot be promoted.
+    std::fs::remove_file(lib.join("01 Song (2).ttml")).unwrap();
+    let place = move |_: &Path| Some(HoldPlace::new(&hold));
+    let journal = super::write_journal::MemoryJournal::default();
+    let settings = PublishSettings {
+        overwrite: true,
+        hold_place: Some(&place),
+        journal: Some(&journal),
+        ..Default::default()
+    };
+    let r = promote_numbered(&pairs(&lib), true, &Verdict::Passed, &settings);
+    assert!(r.promoted.is_empty(), "{r:?}");
+    assert!(r
+        .left
+        .iter()
+        .any(|(_, why)| matches!(why, LeftWhy::SetRolledBack(_))));
+    assert_eq!(read(&lib.join("01 Song.m4a")), "old audio");
+    assert_eq!(read(&lib.join("01 Song (2).m4a")), "new audio");
+    assert_eq!(read(&lib.join("01 Song.ttml")), "old words");
+    // The hold of the media file is gone with its record.
+    assert_eq!(
+        std::fs::read_dir(s.dir.path().join("hold"))
+            .unwrap()
+            .count(),
+        0
+    );
+}

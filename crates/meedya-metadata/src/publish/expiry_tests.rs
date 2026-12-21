@@ -239,3 +239,68 @@ fn k15_put_back_at_the_old_name_when_it_is_free() {
         Err(PutBackError::NoSuchHold)
     ));
 }
+
+/// No Trash and the new file was edited since: the held original is kept, the
+/// report says why and that only the person can settle it, and "delete now"
+/// still works.
+#[test]
+fn k11_an_edited_new_file_keeps_the_hold_and_says_so_until_the_person_decides() {
+    let c = case(0);
+    std::fs::write(&c.new, b"edited since").unwrap();
+    let kind = |_: &std::path::Path| TrashKind::None;
+    let s = ExpirySettings {
+        trash_kind: Some(&kind),
+        move_to_trash: None,
+    };
+    for _ in 0..2 {
+        let r = expire_holds(
+            &c.journal,
+            10 * DAY as i64,
+            Duration::from_secs(DAY),
+            &yes,
+            &s,
+        )
+        .unwrap();
+        assert_eq!(r.kept.len(), 1);
+        assert_eq!(r.kept[0].why, KeepWhy::NewFileChanged);
+        assert!(r.kept[0].why.needs_person());
+        assert!(c.hold.exists());
+    }
+    assert!(delete_held_now(&c.id, &c.journal).unwrap());
+    assert!(!c.hold.exists());
+}
+
+/// Only a definite "not found" means a held file is gone.
+#[test]
+fn a_hold_name_that_cannot_be_looked_at_is_kept_not_called_gone() {
+    let c = case(0);
+    // A file used as a folder: looking beneath it is "not a directory", not
+    // "not found" on Unix; elsewhere the case cannot be made.
+    #[cfg(unix)]
+    {
+        let blocker = c.hold.with_file_name("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let journal = MemoryJournal::default();
+        journal
+            .save(&WriteRecord::Held(HeldRecord {
+                id: "x".into(),
+                hold_name: blocker.join("under"),
+                original_name: c.new.clone(),
+                completed_at: 0,
+                new_identity: FileIdentity { volume: 0, file: 0 },
+                new_fingerprint: String::new(),
+                drive: 0,
+            }))
+            .unwrap();
+        let kind = |_: &std::path::Path| TrashKind::None;
+        let s = ExpirySettings {
+            trash_kind: Some(&kind),
+            move_to_trash: None,
+        };
+        let r = expire_holds(&journal, 10, Duration::ZERO, &yes, &s).unwrap();
+        assert!(r.gone.is_empty(), "{r:?}");
+        assert!(matches!(r.kept[0].why, KeepWhy::Unreadable(_)));
+        assert_eq!(journal.records().unwrap().len(), 1);
+    }
+    let _ = c;
+}
