@@ -820,6 +820,18 @@ runs and tests.
 | itunes_former_album_ids | `MeedyaMeta:iTunesFormerAlbumIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_former_song_ids | `MeedyaMeta:iTunesFormerSongIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music (songs only) | app | - | - |
+| itunes_plain_album | `com.apple.iTunes:ALBUM` | text | app | - | - |
+| itunes_plain_albumartist | `com.apple.iTunes:ALBUMARTIST` | text | app | - | - |
+| itunes_plain_artist | `com.apple.iTunes:ARTIST` | text | app | - | - |
+| itunes_plain_comment | `com.apple.iTunes:COMMENT` | text | app | - | - |
+| itunes_plain_date | `com.apple.iTunes:DATE` | text | app | - | - |
+| itunes_plain_description | `com.apple.iTunes:DESCRIPTION` | text | app | - | - |
+| itunes_plain_discnumber | `com.apple.iTunes:DISCNUMBER` | text | app | - | - |
+| itunes_plain_encoder | `com.apple.iTunes:ENCODER` | text | app | - | - |
+| itunes_plain_lyrics | `com.apple.iTunes:LYRICS` | text | app | - | - |
+| itunes_plain_title | `com.apple.iTunes:TITLE` | text | app | - | - |
+| itunes_plain_totaldiscs | `com.apple.iTunes:TOTALDISCS` | text | app | - | - |
+| itunes_plain_tracknumber | `com.apple.iTunes:TRACKNUMBER` | text | app | - | - |
 | itunes_vendor | `com.apple.iTunes:Vendor` | Label:isrc:CODE | download source | - | Written by the download engine; MeedyaSuite apps only read it. |
 | language | `com.apple.iTunes:LANGUAGE` | text | app | - | - |
 | last_played | `MeedyaMeta:LastPlayed` | number or date | play history | - | - |

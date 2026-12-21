@@ -753,26 +753,12 @@ fn no_hand_typed_name_in_itunes_atom_name_is_unlisted() {
         .filter(|a| a.namespace == "com.apple.iTunes" && !a.is_alias)
         .map(|a| a.name.to_string())
         .collect();
-    // Plain field names that were typed here before the list covered this
-    // function. Not part of the owner's decision of 21 December 2026 (D-040),
-    // which listed twelve labels; whether to list these too is an open
-    // question. The set may only shrink: a new name is never added to it.
-    const LEFT_FOR_NOW: [&str; 14] = [
-        "TITLE",
-        "ARTIST",
-        "ALBUMARTIST",
-        "ALBUM",
-        "GENRE",
-        "DATE",
-        "TRACKNUMBER",
-        "DISCNUMBER",
-        "TOTALDISCS",
-        "COMPOSER",
-        "COMMENT",
-        "LYRICS",
-        "DESCRIPTION",
-        "ENCODER",
-    ];
+    // Two plain names are left out on purpose: `COMPOSER` and `GENRE` differ
+    // from the live `Composer` and `Genre` (written by the registry route)
+    // only in capitals, which another guard forbids. Which spelling wins is a
+    // change to files written today, so it is left to the owner (see D-041).
+    // The set may only shrink: a new name is never added to it.
+    const LEFT_FOR_NOW: [&str; 2] = ["COMPOSER", "GENRE"];
     let mut unlisted = Vec::new();
     for line in body.lines() {
         let code = line.split("//").next().unwrap();

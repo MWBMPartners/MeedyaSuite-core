@@ -1654,3 +1654,101 @@ atoms = [
 ]
 value = "text"
 source = "app"
+
+[local.itunes_plain_title]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "TITLE" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_artist]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ARTIST" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_albumartist]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ALBUMARTIST" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_album]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ALBUM" },
+]
+value = "text"
+source = "app"
+
+
+[local.itunes_plain_date]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "DATE" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_tracknumber]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "TRACKNUMBER" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_discnumber]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "DISCNUMBER" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_totaldiscs]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "TOTALDISCS" },
+]
+value = "text"
+source = "app"
+
+
+[local.itunes_plain_comment]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "COMMENT" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_lyrics]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "LYRICS" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_description]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "DESCRIPTION" },
+]
+value = "text"
+source = "app"
+
+[local.itunes_plain_encoder]
+scope = "track"
+atoms = [
+    { namespace = "itunes", name = "ENCODER" },
+]
+value = "text"
+source = "app"
