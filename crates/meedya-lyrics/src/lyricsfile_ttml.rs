@@ -143,7 +143,7 @@ impl Lyricsfile {
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(ref e)) => {
-                    match local_name(e.name().as_ref()) {
+                    match local_name(e.name().as_ref().as_bytes()) {
                         b"tt" => {
                             if document_language.is_none() {
                                 document_language = read_attr(e, b"xml:lang")?.or_else(|| {
@@ -206,11 +206,16 @@ impl Lyricsfile {
                         _ => {}
                     }
                 }
-                Ok(Event::Text(t)) => {
-                    let text = t
-                        .unescape()
-                        .map_err(|e| Error::Ttml(format!("text unescape failed: {e}")))?
-                        .into_owned();
+                Ok(ev @ (Event::Text(_) | Event::GeneralRef(_))) => {
+                    // quick-xml 0.42 reports `&amp;`, `&#38;` etc. as separate
+                    // GeneralRef events, so text and references are folded
+                    // into the same text handling here.
+                    let text = match &ev {
+                        Event::Text(t) => t.xml10_content().into_owned(),
+                        Event::GeneralRef(r) => resolve_general_ref(r)
+                            .map_err(|e| Error::Ttml(format!("text unescape failed: {e}")))?,
+                        _ => unreachable!(),
+                    };
                     if let Some(word) = current_word.as_mut() {
                         word.text.push_str(&text);
                     } else if current_line.is_some() {
@@ -227,7 +232,7 @@ impl Lyricsfile {
                     }
                 }
                 Ok(Event::End(ref e)) => {
-                    match local_name(e.name().as_ref()) {
+                    match local_name(e.name().as_ref().as_bytes()) {
                         b"iTunesMetadata" => {
                             in_itunes_metadata = false;
                         }
@@ -327,7 +332,7 @@ impl Lyricsfile {
                 }
                 Ok(Event::Empty(ref e)) => {
                     let qualified_name = e.name();
-                    let name = local_name(qualified_name.as_ref());
+                    let name = local_name(qualified_name.as_ref().as_bytes());
                     // Self-closing <p/> or <span/> — rare in Apple TTML
                     // but handle for spec compliance. A self-closing
                     // timed span has no inner text so it can't be a
@@ -423,6 +428,18 @@ struct PendingWord {
 
 /// Strip an XML namespace prefix (`tt:p` → `p`, `itunes:timing` →
 /// `timing`) so we match on the local name regardless of producer.
+/// Resolve an entity or character reference (`&amp;`, `&#38;`) to its text.
+/// Unknown named entities are an error, as unescaping them was before.
+fn resolve_general_ref(r: &quick_xml::events::BytesRef) -> std::result::Result<String, String> {
+    if let Some(c) = r.resolve_char_ref().map_err(|e| e.to_string())? {
+        return Ok(c.to_string());
+    }
+    let name: &str = r.as_ref();
+    quick_xml::escape::resolve_predefined_entity(name)
+        .map(str::to_string)
+        .ok_or_else(|| format!("unrecognized entity `{name}`"))
+}
+
 fn local_name(qualified: &[u8]) -> &[u8] {
     match qualified.iter().rposition(|&b| b == b':') {
         Some(idx) => &qualified[idx + 1..],
@@ -435,9 +452,9 @@ fn local_name(qualified: &[u8]) -> &[u8] {
 fn read_attr(elem: &BytesStart, name: &[u8]) -> Result<Option<String>> {
     for attr in elem.attributes() {
         let attr = attr.map_err(|e| Error::Ttml(format!("attribute parse failed: {e}")))?;
-        if attr.key.as_ref() == name {
+        if attr.key.as_ref().as_bytes() == name {
             let value = attr
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map_err(|e| Error::Ttml(format!("attribute unescape failed: {e}")))?
                 .into_owned();
             return Ok(Some(value));

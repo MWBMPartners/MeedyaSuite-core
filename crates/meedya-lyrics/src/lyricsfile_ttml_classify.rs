@@ -213,7 +213,7 @@ pub fn classify_ttml_granularity(ttml: &str) -> TtmlGranularity {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
                 let qualified_name = e.name();
-                let name = local_name(qualified_name.as_ref());
+                let name = local_name(qualified_name.as_ref().as_bytes());
                 if name == b"tt" {
                     // The `itunes:timing` attribute is READ but never used
                     // as a signal, in either direction — structure alone
@@ -292,7 +292,7 @@ pub fn classify_ttml_granularity(ttml: &str) -> TtmlGranularity {
             }
             Ok(Event::End(ref e)) => {
                 let qualified_name = e.name();
-                let name = local_name(qualified_name.as_ref());
+                let name = local_name(qualified_name.as_ref().as_bytes());
                 if name == b"p" {
                     if in_pair_container_depth > 0 {
                         stack.pop();
@@ -365,7 +365,7 @@ pub fn classify_ttml_granularity(ttml: &str) -> TtmlGranularity {
             Ok(Event::Empty(ref e)) => {
                 // Self-closing <span begin=".../>" — same semantics as
                 // Start+End with no inner text.
-                if local_name(e.name().as_ref()) == b"span" && has_begin_attr(e) {
+                if local_name(e.name().as_ref().as_bytes()) == b"span" && has_begin_attr(e) {
                     has_timed_span = true;
                     if in_pair_container_depth > 0 {
                         let state = stack.last_mut().expect("depth > 0 implies stack non-empty");
@@ -385,7 +385,7 @@ pub fn classify_ttml_granularity(ttml: &str) -> TtmlGranularity {
                 // preceding span's "next sibling" relationship is now
                 // mediated by content, not by spacing.
                 if in_pair_container_depth > 0 {
-                    let bytes: &[u8] = t.as_ref();
+                    let bytes: &[u8] = t.as_bytes();
                     let is_whitespace_only = bytes
                         .iter()
                         .all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
@@ -402,6 +402,16 @@ pub fn classify_ttml_granularity(ttml: &str) -> TtmlGranularity {
                             state.prev_span_was_timed = false;
                             state.whitespace_seen_since_prev_timed_span = false;
                         }
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(_)) => {
+                // An entity reference is non-whitespace content between
+                // spans, so it breaks pair-joining like any other text.
+                if in_pair_container_depth > 0 {
+                    if let Some(state) = stack.last_mut() {
+                        state.prev_span_was_timed = false;
+                        state.whitespace_seen_since_prev_timed_span = false;
                     }
                 }
             }
@@ -447,10 +457,10 @@ fn find_itunes_timing_value(elem: &quick_xml::events::BytesStart) -> Option<Stri
     // alias to Apple's namespaces.
     let mut apple_prefixes: Vec<Vec<u8>> = Vec::new();
     for attr in elem.attributes().flatten() {
-        let key = attr.key.as_ref();
+        let key = attr.key.as_ref().as_bytes();
         // `xmlns:foo` → prefix is `foo`.
         if let Some(rest) = key.strip_prefix(b"xmlns:") {
-            let ns_value = match attr.unescape_value() {
+            let ns_value = match attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 Ok(v) => v.into_owned(),
                 Err(_) => continue,
             };
@@ -464,13 +474,13 @@ fn find_itunes_timing_value(elem: &quick_xml::events::BytesStart) -> Option<Stri
 
     // Second pass: find an attribute whose key is `<apple_prefix>:timing`.
     for attr in elem.attributes().flatten() {
-        let key = attr.key.as_ref();
+        let key = attr.key.as_ref().as_bytes();
         for prefix in &apple_prefixes {
             let mut wanted = Vec::with_capacity(prefix.len() + 8);
             wanted.extend_from_slice(prefix);
             wanted.extend_from_slice(b":timing");
             if key == wanted {
-                if let Ok(v) = attr.unescape_value() {
+                if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                     return Some(v.into_owned());
                 }
             }
@@ -479,7 +489,7 @@ fn find_itunes_timing_value(elem: &quick_xml::events::BytesStart) -> Option<Stri
         // (some files don't declare the namespace at all but use the
         // prefix anyway).
         if key == b"itunes:timing" {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 return Some(v.into_owned());
             }
         }
@@ -490,7 +500,7 @@ fn find_itunes_timing_value(elem: &quick_xml::events::BytesStart) -> Option<Stri
 /// `true` if the element carries a `begin` attribute (any prefix).
 fn has_begin_attr(elem: &quick_xml::events::BytesStart) -> bool {
     elem.attributes().flatten().any(|a| {
-        let k = a.key.as_ref();
+        let k = a.key.as_ref().as_bytes();
         k == b"begin" || k.ends_with(b":begin")
     })
 }
@@ -498,9 +508,9 @@ fn has_begin_attr(elem: &quick_xml::events::BytesStart) -> bool {
 /// `true` if the element carries `ttm:role="x-bg"` (background vocal).
 fn has_x_bg_role(elem: &quick_xml::events::BytesStart) -> bool {
     for attr in elem.attributes().flatten() {
-        let key = attr.key.as_ref();
+        let key = attr.key.as_ref().as_bytes();
         if key == b"ttm:role" || key.ends_with(b":role") || key == b"role" {
-            if let Ok(v) = attr.unescape_value() {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                 if v.as_ref() == "x-bg" {
                     return true;
                 }

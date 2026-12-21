@@ -20,7 +20,12 @@ all-features = true
 # Fail on any RUSTSEC advisory affecting a dependency in the graph. There are
 # 100+ transitive crates here and nothing was checking them.
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono is unmaintained and no patched release exists. Used by meedya-db,
+    # meedya-tags-extended and oauth2. Remove once replaced; tracked in
+    # https://github.com/MWBMPartners/MeedyaSuite-core/issues/157
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix available; replacement tracked in issue 157" },
+]
 
 [licenses]
 # The permissive set stated as policy in .claude/MEMORY.md. Anything outside
