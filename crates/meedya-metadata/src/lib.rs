@@ -47,6 +47,8 @@ pub mod common_tags;
 mod error;
 mod fault;
 mod fsx;
+#[cfg(test)]
+mod gap_tests;
 mod hard_links;
 // Private: reads a file's ID3v2 language (`TLAN`) frames straight from
 // its bytes, for `tag_io` (see that file's top comment for why).
@@ -95,7 +97,7 @@ pub use replace::{file_facts, replace_with_checked, FileFacts};
 pub use safe_save::SaveError;
 pub use save_settings::{
     after_failure, FailureClass, PendingRetry, RetrySettings, SaveFailure, SaveSettings,
-    SaveWarning,
+    SaveWarning, WarnedStore,
 };
 pub use tag_io::{
     read_tags, set_common_tag, write_acoustid_tags, write_registry_tags, write_registry_tags_with,

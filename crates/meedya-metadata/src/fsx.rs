@@ -178,11 +178,17 @@ pub fn link_kind(path: &Path) -> io::Result<LinkKind> {
 /// Whether the file is listed here but its content is held only by an online
 /// service (rule G3). The file is not opened. Linux has no such files.
 pub fn is_cloud_only(path: &Path) -> io::Result<bool> {
+    if fault::cloud_only() {
+        return Ok(true);
+    }
     imp::is_cloud_only(path)
 }
 
 /// Bytes a new file may use in `folder`: what is free to this program.
 pub fn available_space(folder: &Path) -> io::Result<u64> {
+    if let Some(bytes) = fault::free_space() {
+        return Ok(bytes);
+    }
     imp::available_space(folder)
 }
 

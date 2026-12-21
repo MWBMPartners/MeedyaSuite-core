@@ -28,6 +28,7 @@ use thiserror::Error;
 
 use crate::access_rules;
 use crate::fault::{self, Step};
+use crate::fsx;
 use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
 use crate::leftovers::{folder_of, stored_name, unfinished_beside, Kind, Scratch};
 use crate::lock::{self, FileLock};
@@ -157,6 +158,33 @@ pub enum SaveError {
     ChangedSinceChecked { path: PathBuf },
     #[error("saving {path} was cancelled; it was left unchanged")]
     Cancelled { path: PathBuf },
+    /// Rule G3: its content is held only by an online service, so it was
+    /// neither opened nor replaced (a setting can allow it).
+    #[error(
+        "{path} is held only by an online service (it is not stored on this \
+         computer), so it was not opened or changed"
+    )]
+    CloudOnly { path: PathBuf },
+    /// Rule L5: the drive can neither count a file's names nor lock files.
+    #[error(
+        "{path} was left unchanged: its drive can neither say how many names the \
+         file has nor lock files ({reason}), so a save could not be made safe"
+    )]
+    CannotCountOrLock { path: PathBuf, reason: String },
+    /// Rule L5 with a stricter setting switched on.
+    #[error("{path} was left unchanged because the setting {setting} is on: {why}")]
+    StricterSetting {
+        path: PathBuf,
+        setting: &'static str,
+        why: String,
+    },
+    /// A macOS alias is a small file that points to another; changing it
+    /// would damage the alias, not the music.
+    #[error(
+        "{path} is a macOS alias, not the music file itself; it was left \
+         unchanged. Use the file it points to"
+    )]
+    IsAlias { path: PathBuf },
 }
 
 impl SaveError {
@@ -193,6 +221,10 @@ impl SaveError {
             | Self::NoRecordStore { .. }
             | Self::NoOneStep { .. }
             | Self::CannotLock { .. }
+            | Self::CloudOnly { .. }
+            | Self::CannotCountOrLock { .. }
+            | Self::StricterSetting { .. }
+            | Self::IsAlias { .. }
             | Self::CanStillBeFinished { .. }
             | Self::ChangedSinceChecked { .. }
             | Self::RecordMismatch { .. } => FailureClass::Permanent,
@@ -493,6 +525,14 @@ impl Target {
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
             }
+            // Before anything opens it: opening may fetch it from the online
+            // service (rule G3). A macOS alias is not the music itself.
+            if matches!(fsx::link_kind(&real), Ok(fsx::LinkKind::MacAlias)) {
+                return Err(SaveError::IsAlias { path: path.into() });
+            }
+            if !settings.open_cloud_only && fsx::is_cloud_only(&real).unwrap_or(false) {
+                return Err(SaveError::CloudOnly { path: path.into() });
+            }
             // On Windows this waits until the file is ours (below).
             #[cfg(not(windows))]
             may_write(&real, path)?;
@@ -538,7 +578,27 @@ impl Target {
                     temporary,
                 });
             }
+            if settings.refuse_unknown_link_count && links == 0 {
+                return Err(SaveError::StricterSetting {
+                    path: path.into(),
+                    setting: "refuse_unknown_link_count",
+                    why: "its drive cannot say how many names the file has".into(),
+                });
+            }
+            if let (true, Some(reason)) = (settings.refuse_without_locks, lock.unsupported()) {
+                return Err(SaveError::StricterSetting {
+                    path: path.into(),
+                    setting: "refuse_without_locks",
+                    why: format!("its drive cannot lock files ({reason})"),
+                });
+            }
             if let Some(reason) = lock.unsupported() {
+                if links == 0 {
+                    return Err(SaveError::CannotCountOrLock {
+                        path: path.into(),
+                        reason: reason.into(),
+                    });
+                }
                 if links > 1 {
                     return Err(SaveError::CannotLock {
                         path: path.into(),
@@ -641,6 +701,10 @@ impl Target {
     }
 }
 
+/// Room left over when estimating a copy (names, a folder entry, a tag that
+/// grows).
+const SPACE_MARGIN: u64 = 1 << 20;
+
 /// Save a change to a file.
 ///
 /// `change` edits the temporary copy it is given; `confirm` checks that same
@@ -673,6 +737,15 @@ fn save_with_copy(
         std::fs::metadata(&target.real).map_err(|e| io_error(path, "read the file details", e))?;
     let name = target.real.file_name().unwrap_or_default();
     let step = |at: Step, doing: &'static str| fault::at(at).map_err(|e| io_error(path, doing, e));
+
+    // Rule G5: the copy needs about the file's size again. Where the drive
+    // cannot say what is free, the save goes ahead and a full drive fails it
+    // cleanly later.
+    if let Ok(free) = fsx::available_space(folder) {
+        if free < metadata.len().saturating_add(SPACE_MARGIN) {
+            return Err(SaveError::NotEnoughSpace { path: path.into() });
+        }
+    }
 
     // The lock on the new file. Declared first, so that it is released only
     // after the temporary names are gone.
@@ -845,6 +918,71 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::copy(from, to).map(|_| ())
 }
 
+/// Put the original's creation date on the copy (macOS and Windows).
+#[cfg(any(target_os = "macos", windows))]
+fn keep_creation_date(metadata: &Metadata, copy: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    use std::os::macos::fs::FileTimesExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTimesExt;
+    let created = metadata.created()?;
+    let file = OpenOptions::new().write(true).open(copy)?;
+    file.set_times(std::fs::FileTimes::new().set_created(created))
+}
+
+/// Copy a file's extra data streams (Windows) to its copy. Returns what could
+/// not be carried over.
+#[cfg(windows)]
+fn copy_extra_streams(original: &Path, copy: &Path) -> Vec<String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+        WIN32_FIND_STREAM_DATA,
+    };
+    let mut lost = Vec::new();
+    let wide: Vec<u16> = original.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the calls; `data` is a
+    // plain output structure of the size the system expects.
+    unsafe {
+        let mut data: WIN32_FIND_STREAM_DATA = std::mem::zeroed();
+        let handle = FindFirstStreamW(
+            wide.as_ptr(),
+            FindStreamInfoStandard,
+            std::ptr::addr_of_mut!(data).cast(),
+            0,
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return lost;
+        }
+        loop {
+            let len = data
+                .cStreamName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(data.cStreamName.len());
+            let name = std::ffi::OsString::from_wide(&data.cStreamName[..len])
+                .to_string_lossy()
+                .into_owned();
+            // ":name:$DATA"; the main content is "::$DATA".
+            if name != "::$DATA" {
+                let (from, to) = (
+                    format!("{}{name}", original.display()),
+                    format!("{}{name}", copy.display()),
+                );
+                if let Err(e) = std::fs::copy(&from, &to) {
+                    lost.push(format!("the extra data stream {name} ({e})"));
+                }
+            }
+            if FindNextStreamW(handle, std::ptr::addr_of_mut!(data).cast()) == 0 {
+                break;
+            }
+        }
+        FindClose(handle);
+    }
+    lost
+}
+
 /// Give the copy the original's extended attributes (Linux), owner, group and
 /// permissions. Returns what could not be carried over.
 pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) -> Vec<String> {
@@ -883,6 +1021,17 @@ pub(crate) fn keep_details(original: &Path, metadata: &Metadata, copy: &Path) ->
             }
         }
     }
+
+    // The creation date (rule A14). macOS and Windows keep one; the copy's is
+    // its own, so the original's is put on it. Linux has none to set.
+    #[cfg(any(target_os = "macos", windows))]
+    if let Err(e) = keep_creation_date(metadata, copy) {
+        lost.push(format!("the creation date ({e})"));
+    }
+
+    // Windows extra data streams ("file:stream"): a plain copy leaves them.
+    #[cfg(windows)]
+    lost.extend(copy_extra_streams(original, copy));
 
     // Last: changing the owner can clear permission bits.
     let permissions = fault::at(Step::Details)
