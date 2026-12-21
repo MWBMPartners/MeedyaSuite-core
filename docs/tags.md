@@ -795,13 +795,16 @@ runs and tests.
 | ai_enhanced | `MeedyaMeta:AIEnhanced`<br>`generic:AI_ENHANCED` | flag or text | AI content | - | - |
 | ai_used | `MeedyaMeta:AIUsed`<br>`generic:AI_USED` | flag or text | AI content | - | - |
 | album_artist | `standard:aART` | full album artist | Apple Music: attributes.artistName | - | - |
+| arranger | `com.apple.iTunes:ARRANGER` | text | app | - | - |
 | bpm | `standard:tmpo` | beats per minute | audio analysis | - | Listed for completeness; MeedyaDL does not write it yet. |
 | catalog_number | `com.apple.iTunes:CATALOGNUMBER` | text | app | - | - |
 | channel_config | `com.apple.iTunes:ChannelConfig` | 2.0, 5.1 or 7.1 | ffprobe | - | - |
+| conductor | `com.apple.iTunes:CONDUCTOR` | text | app | - | - |
 | dj_last_played | `MeedyaMeta:DjLastPlayed` | number or date | play history | - | - |
 | dj_play_count | `MeedyaMeta:DjPlayCount` | number or date | play history | - | - |
 | encode_source | `com.apple.iTunes:EncodeSource` | Web | app | - | - |
 | energy | `MeedyaMeta:Energy` | energy rating | Mixed In Key | - | - |
+| engineer | `com.apple.iTunes:ENGINEER` | text | app | - | - |
 | first_played | `MeedyaMeta:FirstPlayed` | number or date | play history | - | - |
 | genre_full | `MeedyaMeta:GenreFull` | text | genre hierarchy | - | - |
 | genre_root | `MeedyaMeta:GenreRoot` | text | genre hierarchy | - | - |
@@ -813,22 +816,30 @@ runs and tests.
 | is_downmix | `com.apple.iTunes:isDownmix`<br>`MeedyaMeta:isDownmix` | Y; removed for other codecs | codec | - | - |
 | is_lossless | `com.apple.iTunes:isLossless` | Y (ALAC only) | codec | - | - |
 | is_medley | `com.apple.iTunes:isMedley` | Y (title contains Medley) | app | - | - |
+| iswc | `com.apple.iTunes:ISWC` | text | app | - | - |
 | itunes_former_album_ids | `MeedyaMeta:iTunesFormerAlbumIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_former_song_ids | `MeedyaMeta:iTunesFormerSongIds` | several values in one tag: IDs this file held before | iTunes Search API | - | The library only ever adds to it, when it replaces the current ID. |
 | itunes_media_type | `com.apple.iTunes:iTunesMediaType` | Music (songs only) | app | - | - |
 | itunes_vendor | `com.apple.iTunes:Vendor` | Label:isrc:CODE | download source | - | Written by the download engine; MeedyaSuite apps only read it. |
+| language | `com.apple.iTunes:LANGUAGE` | text | app | - | - |
 | last_played | `MeedyaMeta:LastPlayed` | number or date | play history | - | - |
+| lyricist | `com.apple.iTunes:LYRICIST` | text | app | - | - |
 | lyrics | `standard:©lyr` | lyrics, Enhanced LRC when word timed | lyrics file | - | - |
 | mik_source_locations | `MeedyaMeta:MikSourceLocations` | where values were found | Mixed In Key | - | - |
+| mixer | `com.apple.iTunes:MIXER` | text | app | - | - |
 | musicbrainz_recording_id | `com.apple.iTunes:MusicBrainz Track Id` | text | app | - | - |
+| musicbrainz_release_group_id | `com.apple.iTunes:MusicBrainz Release Group Id` | text | app | - | - |
 | musicbrainz_release_id | `com.apple.iTunes:MusicBrainz Album Id` | text | app | - | - |
+| musicbrainz_work_id | `com.apple.iTunes:MusicBrainz Work Id` | text | app | - | - |
 | original_date | `com.apple.iTunes:ORIGINALDATE` | text | app | - | - |
 | play_count | `MeedyaMeta:PlayCount` | number or date | play history | - | - |
 | playback_start | `MeedyaMeta:PlaybackStart` | HH:MM:SS.mmm | user | - | - |
 | playback_start_ms | `MeedyaMeta:PlaybackStartMs` | milliseconds | user | - | - |
 | playback_stop | `MeedyaMeta:PlaybackStop` | HH:MM:SS.mmm | user | - | - |
 | playback_stop_ms | `MeedyaMeta:PlaybackStopMs` | milliseconds | user | - | - |
+| producer | `com.apple.iTunes:PRODUCER` | text | app | - | - |
 | quick_tag | `MeedyaMeta:QuickTag{Category}` | comma-separated values | Quick Tag schema | - | One tag per category of the Quick Tag schema. |
+| remixer | `com.apple.iTunes:REMIXER` | text | app | - | - |
 | replaygain_album_gain | `com.apple.iTunes:replaygain_album_gain` | gain in dB | loudness analysis | `com.apple.iTunes:REPLAYGAIN_ALBUM_GAIN`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_GAIN. |
 | replaygain_album_peak | `com.apple.iTunes:replaygain_album_peak` | peak | loudness analysis | `com.apple.iTunes:REPLAYGAIN_ALBUM_PEAK`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_ALBUM_PEAK. |
 | replaygain_reference_loudness | `com.apple.iTunes:replaygain_reference_loudness` | loudness in LUFS | loudness analysis | `com.apple.iTunes:REPLAYGAIN_REFERENCE_LOUDNESS`: recognised only, never moved or removed | Lower case in MP4. Vorbis comments and ID3 TXXX use REPLAYGAIN_REFERENCE_LOUDNESS. |
@@ -868,6 +879,7 @@ runs and tests.
 | stem_role | `MeedyaMeta:StemRole` | text or number | stems | - | - |
 | stem_source | `MeedyaMeta:StemSource` | text or number | stems | - | - |
 | stem_total_count | `MeedyaMeta:StemTotalCount` | text or number | stems | - | - |
+| subtitle | `com.apple.iTunes:SUBTITLE` | text | app | - | - |
 | subtitles_srt | `com.apple.iTunes:subtitles-srt` | subtitle text | lyrics file | - | - |
 | subtitles_srt_language | `MeedyaMeta:SubtitlesSrtLanguage` | BCP 47 tag (rules in meedya-lang); und when unknown | lyrics file | - | - |
 | subtitles_srt_purpose | `MeedyaMeta:SubtitlesSrtPurpose` | lyrics | app | - | - |

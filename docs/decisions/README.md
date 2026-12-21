@@ -49,3 +49,7 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-034 | 2026-12-01 | [A repair is never locked out, and any change to the file counts](034-repair-facts-and-leftovers.md) | Current |
 | D-035 | 2026-12-21 | [New files are published by core, never over another file](035-publish-new-files.md) | Current |
 | D-036 | 2026-12-21 | [A cross-drive copy counts as checked when byte-identical; a lone placeholder is never removed by itself](036-cross-drive-and-reservation.md) | Current |
+| D-037 | 2026-12-21 | [A replaced original is held first, and the replacement never overwrites](037-replace-and-hold.md) | Current |
+| D-038 | 2026-12-21 | [A hold ends after its period; only a confirmed new file lets a held file be deleted](038-hold-expiry.md) | Current |
+| D-039 | 2026-12-21 | [A numbered set that later passes replaces the originals, with its side files](039-promote-numbered.md) | Current |
+| D-040 | 2026-12-21 | [Twelve MP4 labels are listed in the master tag list, with industry spellings](040-itunes-labels-listed.md) | Current |
