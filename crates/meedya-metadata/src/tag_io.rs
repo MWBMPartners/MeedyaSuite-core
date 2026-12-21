@@ -221,6 +221,27 @@ pub fn read_tags(path: &Path) -> Result<TagMap, MetadataError> {
     // value comes back.
     if tagged_file.file_type() == FileType::Mp4 {
         if let Ok(mp4) = mp4ameta::Tag::read_from_path(path) {
+            // Files written before D-046 may hold the value in a plain
+            // freeform atom spelled COMPOSER or GENRE. Pick it up, whatever
+            // the capitals, but only where the standard atom gave nothing.
+            for common_tag in [CommonTag::Composer, CommonTag::Genre] {
+                if result.contains_key(&common_tag) {
+                    continue;
+                }
+                let listed = common_tag.itunes_atom_name();
+                let values: Vec<String> = mp4
+                    .strings()
+                    .filter(|(ident, _)| {
+                        matches!(ident, mp4ameta::DataIdent::Freeform { mean, name }
+                            if mean.as_ref() == ITUNES_NAMESPACE
+                                && name.eq_ignore_ascii_case(listed))
+                    })
+                    .map(|(_, v)| v.to_owned())
+                    .collect();
+                if !values.is_empty() {
+                    result.insert(common_tag, values);
+                }
+            }
             for common_tag in MP4_FREEFORM_FIELDS {
                 result.remove(common_tag);
                 let ident =
@@ -787,6 +808,31 @@ fn same_value(written: &TagItem, found: &TagItem) -> bool {
     genre_code || matches!((a.parse::<u64>(), b.parse::<u64>()), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Remove a plain freeform atom for `common_tag` that is spelled differently
+/// from the listed name only in capitals (older builds wrote `COMPOSER` and
+/// `GENRE`; the list says `Composer` and `Genre`, D-046). Called only when a
+/// new value is being saved, so the value is moved to the listed spelling and
+/// is never lost; the listed spelling itself is left alone.
+fn drop_old_spelling(tag: &mut mp4ameta::Tag, common_tag: CommonTag) {
+    let listed = common_tag.itunes_atom_name();
+    let old: Vec<mp4ameta::DataIdent> = tag
+        .strings()
+        .filter_map(|(ident, _)| match ident {
+            mp4ameta::DataIdent::Freeform { mean, name }
+                if mean.as_ref() == ITUNES_NAMESPACE
+                    && name.as_ref() != listed
+                    && name.eq_ignore_ascii_case(listed) =>
+            {
+                Some(ident.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for ident in old {
+        let _ = tag.take_data_of(&ident).count();
+    }
+}
+
 /// Set a [`CommonTag`] on an MP4 tag, under the same atoms `lofty` used for
 /// each, for use inside [`edit_tags`]. An empty value, or one the atom cannot
 /// hold, is skipped. A `Language` value that is not a recognised language is
@@ -807,8 +853,14 @@ pub fn set_common_tag(
         CommonTag::Artist => tag.set_artist(value),
         CommonTag::AlbumArtist => tag.set_album_artist(value),
         CommonTag::Album => tag.set_album(value),
-        CommonTag::Genre => tag.set_genre(value),
-        CommonTag::Composer => tag.set_composer(value),
+        CommonTag::Genre => {
+            drop_old_spelling(tag, common_tag);
+            tag.set_genre(value)
+        }
+        CommonTag::Composer => {
+            drop_old_spelling(tag, common_tag);
+            tag.set_composer(value)
+        }
         CommonTag::Comment => tag.set_comment(value),
         CommonTag::Copyright => tag.set_copyright(value),
         CommonTag::Encoder => tag.set_encoder(value),
@@ -1683,6 +1735,36 @@ mod tests {
             read_back.get(&CommonTag::Artist).map(Vec::as_slice),
             Some(["Fixture Artist".to_string()].as_slice())
         );
+    }
+
+    #[test]
+    fn old_composer_and_genre_atoms_read_back_and_save_keeps_the_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.m4a");
+        std::fs::write(&path, minimal_untagged_m4a()).expect("write fixture");
+        // A file as older builds could have left it: plain COMPOSER / GENRE atoms.
+        let mut mp4 = mp4ameta::Tag::read_from_path(&path).expect("read");
+        for (n, v) in [("COMPOSER", "Old Composer"), ("GENRE", "Old Genre")] {
+            mp4.set_data(
+                FreeformIdent::new_static(ITUNES_NAMESPACE, n),
+                Data::Utf8(v.to_owned()),
+            );
+        }
+        mp4.write_to_path(&path).expect("write old atoms");
+
+        let read = read_tags(&path).expect("read_tags");
+        assert_eq!(read[&CommonTag::Composer], vec!["Old Composer".to_string()]);
+        assert_eq!(read[&CommonTag::Genre], vec!["Old Genre".to_string()]);
+
+        // Saving another value moves it to the listed spelling; the old atom goes.
+        write_tags(&path, &[(CommonTag::Composer, "New Composer".into())]).expect("save");
+        let read = read_tags(&path).expect("read again");
+        assert_eq!(read[&CommonTag::Composer], vec!["New Composer".to_string()]);
+        // The untouched Genre value is still there.
+        assert_eq!(read[&CommonTag::Genre], vec!["Old Genre".to_string()]);
+        let mp4 = mp4ameta::Tag::read_from_path(&path).expect("reread");
+        let plain = FreeformIdent::new_static(ITUNES_NAMESPACE, "COMPOSER");
+        assert_eq!(mp4.strings_of(&plain).count(), 0);
     }
 
     #[test]

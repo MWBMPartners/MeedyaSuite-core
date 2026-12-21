@@ -8,3 +8,4 @@
 - **Implemented in:** `tags.toml` (twelve `[local.itunes_plain_*]` entries), `docs/tags.md`, `tests/golden/tag-names.txt`, `tests/registry_guard.rs`.
 - **Supersedes:** the "left for now" note of D-040 for these twelve.
 - **Issue:** #125
+- **Update, 21 December 2026:** the open question above is settled by D-046 (owner: keep `Composer` and `Genre`). `LEFT_FOR_NOW` no longer exists.

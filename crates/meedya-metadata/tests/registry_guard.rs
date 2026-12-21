@@ -753,19 +753,13 @@ fn no_hand_typed_name_in_itunes_atom_name_is_unlisted() {
         .filter(|a| a.namespace == "com.apple.iTunes" && !a.is_alias)
         .map(|a| a.name.to_string())
         .collect();
-    // Two plain names are left out on purpose: `COMPOSER` and `GENRE` differ
-    // from the live `Composer` and `Genre` (written by the registry route)
-    // only in capitals, which another guard forbids. Which spelling wins is a
-    // change to files written today, so it is left to the owner (see D-041).
-    // The set may only shrink: a new name is never added to it.
-    const LEFT_FOR_NOW: [&str; 2] = ["COMPOSER", "GENRE"];
     let mut unlisted = Vec::new();
     for line in body.lines() {
         let code = line.split("//").next().unwrap();
         let mut parts = code.split('"');
         parts.next();
         while let Some(name) = parts.next() {
-            if !listed.contains(name) && !LEFT_FOR_NOW.contains(&name) {
+            if !listed.contains(name) {
                 unlisted.push(name.to_string());
             }
             parts.next();
