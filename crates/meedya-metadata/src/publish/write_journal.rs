@@ -217,6 +217,20 @@ impl<'de> Deserialize<'de> for WriteRecord {
     }
 }
 
+/// A new unique id for a record, as text.
+pub(crate) fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{now:x}-{:x}-{:x}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 #[cfg(test)]
 pub(crate) use memory::{FailingJournal, MemoryJournal};
 
@@ -398,6 +412,12 @@ mod tests {
     #[test]
     fn a_record_without_an_id_is_an_error_and_never_silently_dropped() {
         assert!(serde_json::from_str::<WriteRecord>(r#"{"version":1,"kind":"publish"}"#).is_err());
+    }
+
+    #[test]
+    fn ids_are_not_repeated() {
+        let ids: std::collections::HashSet<String> = (0..100).map(|_| new_id()).collect();
+        assert_eq!(ids.len(), 100);
     }
 
     #[test]

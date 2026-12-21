@@ -41,6 +41,17 @@ pub(crate) enum Step {
     Swapped,
     /// Temporaries are gone; the record is still stored.
     Tidied,
+    /// A new file's data is flushed to the drive.
+    FileFlushed,
+    /// A new file is flushed and about to be given its final name.
+    Publish,
+    /// A new file has its final name; the folder is not yet flushed.
+    Published,
+    /// The folder is flushed after a new file was given its final name.
+    FolderFlushed,
+    /// A new file on another drive is copied beside its final name, not yet
+    /// compared with the source.
+    CrossCopied,
 }
 
 #[cfg(not(test))]
@@ -83,12 +94,17 @@ pub(crate) fn exclusive_create_unsupported() -> bool {
     false
 }
 
+#[cfg(not(test))]
+pub(crate) fn other_drive() -> bool {
+    false
+}
+
 #[cfg(test)]
 pub(crate) use test::{
     at, crash, crashed, drive_tag, exclusive_create_unsupported, hard_links_unsupported,
     hide_link_counts, links_unknown, locks_unsupported, no_program_starts, no_replace_unsupported,
-    refuse_exclusive_create, refuse_hard_links, refuse_locks, refuse_no_replace, starting_program,
-    with, NoProgramStarts,
+    other_drive, play_other_drive, refuse_exclusive_create, refuse_hard_links, refuse_locks,
+    refuse_no_replace, starting_program, with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -108,6 +124,7 @@ mod test {
         static NO_REPLACE: Cell<bool> = const { Cell::new(false) };
         static NO_LINKS: Cell<bool> = const { Cell::new(false) };
         static NO_EXCLUSIVE: Cell<bool> = const { Cell::new(false) };
+        static OTHER_DRIVE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Program starts that are going on, and tests holding them off.
@@ -211,6 +228,15 @@ mod test {
 
     pub(crate) fn refuse_exclusive_create(refuse: bool) {
         NO_EXCLUSIVE.with(|c| c.set(refuse));
+    }
+
+    /// Whether to behave as if a new file's source were on another drive.
+    pub(crate) fn other_drive() -> bool {
+        OTHER_DRIVE.with(Cell::get)
+    }
+
+    pub(crate) fn play_other_drive(on: bool) {
+        OTHER_DRIVE.with(|c| c.set(on));
     }
 
     /// Keeps "once per drive" apart between tests.

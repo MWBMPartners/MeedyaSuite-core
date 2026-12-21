@@ -28,3 +28,14 @@ pub use write_journal::{
 
 mod numbering;
 pub use numbering::{first_free_number, numbered, numbered_side, side_suffix};
+
+mod one;
+mod settings;
+pub use one::{publish_one, PublishError, PublishMethod, PublishedOne};
+pub use settings::{DriveLimits, PublishSettings, PublishWarning};
+
+#[cfg(test)]
+mod one_tests;
+
+#[cfg(test)]
+mod kill_tests;
