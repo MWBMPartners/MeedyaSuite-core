@@ -279,6 +279,10 @@ The app's choices (`SaveSettings`), with their defaults:
 | `two_step_publish` | on | off: a drive without a one-step swap is refused (`SaveError::NoOneStep`) |
 | `lock_wait` | 30 seconds | the longest wait for another save of the same file (`SaveError::Busy`) |
 | `on_warning` | none | told of a drive's limits (`SaveWarning`) |
+| `warned` | none | a durable memory (`WarnedStore`) of the limits the user was already told about, so each is told once, not once per run |
+| `refuse_unknown_link_count` | off | on: a file whose drive cannot say how many names it has is left unchanged (`SaveError::StricterSetting`). Can only make saving stricter |
+| `refuse_without_locks` | off | on: a file whose drive cannot lock files is left unchanged. Can only make saving stricter |
+| `open_cloud_only` | off | on: a file held only by an online service may be opened and replaced; nothing else changes |
 
 The writers also take `StandardAtoms::Keep` (default) or `Replace`.
 
@@ -298,6 +302,25 @@ The writers also take `StandardAtoms::Keep` (default) or `Replace`.
 
 Any failure removes the copy and leaves the original as it was. The file keeps
 the capitals and Unicode form of its name as the folder stores it.
+
+### Room, cloud-only files, aliases and file details
+
+- **Room.** Before the copy is made, the free space of the folder is compared
+  with the file's size plus 1 MiB. Too little: nothing starts
+  (`SaveError::NotEnoughSpace`, tried again in a later run). A drive that cannot
+  say what is free goes ahead and fails cleanly if it is full.
+- **Cloud-only files** (listed on this computer but held only by an online
+  service) are neither opened nor replaced (`SaveError::CloudOnly`) unless
+  `open_cloud_only` is on.
+- **A macOS alias** is a small file that points to another one. It is not
+  saved through: `SaveError::IsAlias`. Symbolic links are followed, and the link
+  stays.
+- **A drive that can neither count a file's names nor lock files** leaves the
+  file unchanged (`SaveError::CannotCountOrLock`).
+- **File details.** Permissions, owner, group, extended attributes (Linux and
+  macOS), the access list, the creation date (macOS and Windows) and Windows
+  extra data streams go onto the copy. A detail that cannot be carried over is
+  reported (`SaveWarning::DetailNotKept`) and the file is still saved.
 
 ### One save per file at a time
 
@@ -703,6 +726,33 @@ positions (issue #124). `ffmpeg`'s fragmented output (without
 
 `plan_writes`, `plan_removals` and `plan_migration` are pure functions, for dry
 runs and tests.
+
+## How files are saved
+
+Two routes, one standard (SAFE-FILE-WRITING), both in this library:
+
+- **An existing file** (changing tags, replacing a damaged file): the save
+  described above. Writers that use a tag library of their own call
+  `save_with_change` or `save_tagged_file`; `TagFile::save` and the lyrics embed
+  writer do. A tag library that panics on a damaged file refuses the save and
+  the file stays as it was.
+- **A new file** (`meedya_metadata::publish`): the finished, checked file is
+  given its final name without ever overwriting another file. Where the name is
+  taken, the next free number is used for the file and all its side files
+  together. A replacement holds the original first and never overwrites it.
+
+**At start-up** the app calls `publish::recover_all` once, before any saving,
+publishing or clean-up. It finishes or undoes what a crash left half done: saves
+of files with several names, reservations of names, unfinished publishes and
+unfinished replacements. A taken name keeps both files and is reported. A
+replacement that cannot be shown to be complete stays recorded and never
+expires.
+
+**Clean-up** (`remove_leftovers`) removes only temporary files with this
+library's own names, no live owner and old enough: 24 hours, or 7 days on a
+network drive unless the owner record shows a process that ended on this
+machine. A temporary that holds the only copy of a missing name is kept and
+reported.
 
 ## Known limits
 

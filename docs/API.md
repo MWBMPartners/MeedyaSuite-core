@@ -822,7 +822,7 @@ old name in it to its new name (`write_migrating`, or
 - **`names`** — constants for the namespaces and tag names. Use them.
 - **`migration`** — the rule as pure functions (`plan_writes`, `plan_removals`, `plan_migration`, each given the file's tags as found and as about to be saved) and the `mp4ameta` writer hook: `edit_tags(path, |tag| ...)` makes all changes to a file in one save (also `write_migrating`, `migrate_old_names_in_file`). See [`tags.md`](tags.md#making-all-changes-in-one-save).
 - **`platform`** — `Platform` and `PlatformItem`: a platform's tags are written only for an item it returned; `PlatformItem::app_written_tags` gives the values the app writes; `service_link_name`. See [`tags.md`](tags.md#platforms).
-- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
+- **Safe saving** (binding for every app) — no file is ever edited in place: a verified temporary copy (audio checked in every supported format) takes the file's place, under every one of its names or none, under one cross-process lock per file. `edit_tags_with` / `write_tags_with` take `SaveSettings` (hard-link folders and folders to skip, search limits, cancel, a `LinkJournal`, `RetrySettings`, `keep_modification_time`, `two_step_publish`, `lock_wait`, `on_warning`, `warned`, `refuse_unknown_link_count`, `refuse_without_locks`, `open_cloud_only`) and return `SaveFailure`; `finish_interrupted_saves`, `discard_interrupted_save`, `force_finish_interrupted_save` and `remove_leftover_save_files` deal with what was interrupted. The forms without settings refuse a file with more than one name. Build `SaveSettings` and `RetrySettings` with `..Default::default()`; every public enum that can grow is `#[non_exhaustive]`. A file with several names is refused on a drive that cannot lock files, and while any app's save of it is unfinished (`OtherUnfinishedSave`); file details that cannot be kept are reported (`DetailNotKept`), so match with a `_` arm. See [`tags.md`](tags.md#how-saving-works).
 
 #### Replacing a damaged file
 
@@ -1099,7 +1099,7 @@ pub fn publish_one(temp: &Path, final_name: &Path, settings: &PublishSettings<'_
     -> Result<PublishedOne, PublishError>;
 pub struct PublishSettings<'a> { pub journal: Option<&'a dyn WriteJournal>,
     pub drive_limits: DriveLimits, pub space_margin: u64,
-    pub cancel: Option<&'a dyn Fn() -> bool>, pub on_warning: Option<&'a dyn Fn(&PublishWarning)> }
+    pub cancel: Option<&'a AtomicBool>, pub on_warning: Option<&'a dyn Fn(&PublishWarning)> }
 pub struct DriveLimits { pub placeholder_publish: bool } // default true
 pub enum PublishMethod { Rename, Link, Reservation }
 pub enum PublishError { NameTaken, NotEnoughSpace, CopyDiffers, Refused, Cancelled, Io }
@@ -1128,6 +1128,34 @@ already exists, a shortcut or symbolic link included, is never replaced.
 A crash can leave an empty placeholder: it is removed only when recorded, still
 empty and still ours; one with only the intention recorded is reported and
 removed only on the person's request. Not run on Windows (compiled only).
+
+**Start-up recovery and clean-up** (rules A12, A13, K5, K7, L3, X):
+
+```rust
+// Call once at start, before any saving, publishing or clean-up.
+pub fn recover_all(save: &SaveSettings<'_>, journal: &dyn WriteJournal, settings: &PublishSettings<'_>)
+    -> io::Result<RecoveryReport>;  // saves, then reservations, publishes, holds
+pub fn has_recovered() -> bool;
+pub struct RecoveryReport { pub saves, pub reservations, pub publishes: Vec<PublishRecovery>,
+    pub holds: Vec<HoldRecovery>, pub unknown_records: usize }  // .needs_attention()
+pub fn remove_leftovers(folders: &[PathBuf], &CleanupSettings) -> LeftoverReport;
+pub struct CleanupSettings { pub older_than /*24h*/, pub older_than_on_network /*7d*/,
+    pub machine_id, pub link_journal, pub write_journal }
+pub fn set_machine_id(&str);   // names this machine in owner records
+```
+
+An unresolved hold stays recorded and is reported every run; it never expires.
+A temporary holding the content of a missing final name is kept (`LeftoverKept::HoldsMissingName`).
+
+**Other writers** use the same safe route:
+
+```rust
+pub fn save_with_change(path, &SaveSettings, previous: Option<&PendingRetry>,
+    change: &mut dyn FnMut(&Path) -> Result<(), String>, confirm: Option<&Confirm>)
+    -> Result<(), SaveFailure>;     // any tag library; a panic refuses the save
+pub fn save_tagged_file(path, &lofty::file::TaggedFile, &SaveSettings, previous) -> Result<(), SaveFailure>;
+// TagFile::save_with(&SaveSettings, previous) in meedya-tags-extended.
+```
 
 **Replacing, holding, expiry and promotion** (rules B5, K, L4, C2):
 
