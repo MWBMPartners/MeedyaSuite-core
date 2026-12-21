@@ -14,7 +14,7 @@ Written in Rust. Distributable to all Meedya apps via:
 |---|---|---|---|
 | [`meedya-analysis-block`](crates/meedya-analysis-block) | The compressed, keyed-check-sealed chapter-analysis block kept in `.meedyameta` entries, plus a small helper program for non-Rust apps (format: `docs/specs/analysis-block.md`). Not encryption. | Implemented | 14 |
 | [`meedya-codecs`](crates/meedya-codecs) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, media classification, FFprobe + MediaInfo integration | Implemented | 47 |
-| [`meedya-metadata`](crates/meedya-metadata) | The [master tag list](docs/tags.md) for every MeedyaSuite app, with the binding rule for moving old tag names. Two coexisting tag-I/O surfaces: lofty-backed multi-format (`CommonTag`, `tag_io`, `tag_registry`) and `mp4ameta`-backed sandbox-safe registry for the Apple Music tagging flow. Includes `playback_bounds` (soft start/stop atoms) and codec ID tags. [Checks new media files](docs/checking.md) (`check`; the FFmpeg checker is behind the `ffmpeg` feature). | Implemented | 401 |
+| [`meedya-metadata`](crates/meedya-metadata) | The [master tag list](docs/tags.md) for every MeedyaSuite app, with the binding rule for moving old tag names. Two coexisting tag-I/O surfaces: lofty-backed multi-format (`CommonTag`, `tag_io`, `tag_registry`) and `mp4ameta`-backed sandbox-safe registry for the Apple Music tagging flow. Includes `playback_bounds` (soft start/stop atoms) and codec ID tags. [Checks new media files](docs/checking.md) (`check`; the FFmpeg checker is behind the `ffmpeg` feature). | Implemented | 541 (583 with `--all-features`) |
 | [`meedya-tags-extended`](crates/meedya-tags-extended) | Multi-format tag I/O foundation with DJ metadata support. `ExtendedTags` model, `MusicalKey` (Camelot/Open Key/traditional), `CuePoint`/`LoopPoint`/`BeatGrid`, standard BPM+key+comment read/write, **Mixed In Key reader** (`mik` module). Other proprietary readers (Serato/Rekordbox/Traktor/VDJ) pending fixture-based sessions. | Implemented | 61 |
 | [`meedya-library-import`](crates/meedya-library-import) | Ingest playback bounds + metadata from external library DBs. `itunes_xml` parses Music.app exports; `cuesheet` is a full CUE parser at CD-frame precision. | Implemented | 30 |
 | [`meedya-lyrics`](crates/meedya-lyrics) | LRCLIB client, LRC parser/writer, `.lrc` sidecar + ID3v2 SYLT tag-embed, Lyricsfile YAML canonical model with Apple Music TTML import (syllable-level timing) and LRC/Enhanced-LRC/SRT/WebVTT/ASS export. | Implemented | 157 |
@@ -25,7 +25,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1352 tests run with all features on macOS (1350 pass, 1 ignored; 1 fails only because of FFmpeg 9.1, see docs/API.md)**, workspace builds clean. The automatic checks run the whole workspace on Linux (911 pass) and Windows (889 pass), 1 ignored each; some tests exist only on some systems.
+**Total: 1235 tests with default features, 1424 with `--all-features`, passing on macOS (with all features 1 more fails only because of FFmpeg 9.1, see docs/API.md, and 1 is ignored)**, workspace builds clean. Linux and Windows: not measured here; some tests exist only on some systems.
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1162 tests; 1352 with --all-features)
+# Run the full test suite (1235 tests; 1424 with --all-features)
 cargo test --workspace
 
 # Build a single crate

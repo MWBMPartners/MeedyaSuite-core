@@ -144,9 +144,9 @@ pub enum CommonTag {
     Conductor,
     /// Remixer / "interpreted or remixed by" (ID3v2 `TPE4`).
     Remixer,
-    /// Arranger (ID3v2.4 `TIPL` role "arranger"; no MP4 ilst mapping in
-    /// lofty 0.22 — MP4 writes via `write_tags` are dropped, freeform
-    /// `ARRANGER` is the documented atom name).
+    /// Arranger (ID3v2.4 `TIPL` role "arranger"). In MP4/M4A it is written
+    /// as the freeform atom `ARRANGER` (`set_common_tag`), like the other
+    /// roles beyond composer.
     Arranger,
     /// Producer (ID3v2.4 `TIPL` role "producer").
     Producer,

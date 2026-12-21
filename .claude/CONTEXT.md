@@ -1,21 +1,15 @@
 # MeedyaSuite-core — Project Context
 
-> Snapshot maintained for Claude Code sessions. Reflects the actual state of `main`, not aspirational state.
-> Last updated: 2026-10-05 (test counts after revision 11); before that 2026-10-04 (after revision 10); before that 2026-09-28 — `meedya-lyrics` and `meedya-metadata` brought into line with policy
-> **MWBM-MEDIA-LANG** (the shared `meedya-lang` crate's LANG-002/LANG-003/TRACK-070 rules):
-> `embed::DEFAULT_LANGUAGE` no longer guesses English, `xml:lang` is read through the shared
-> reader, and `CommonTag::Language` is written per format instead of passed through unchanged.
-> Workspace and per-crate test counts re-measured. All of this is on branch
-> `feature/bcp47-language-policy` — not yet merged into `feature/work-in-progress`, so treat the
-> counts here as "workspace state including that branch", not as `feature/work-in-progress`
-> itself, until the two are reconciled. Previous note: 2026-09-28 (earlier the same day) — the
-> workspace and per-crate test counts and the crate table below first came to include the
-> **`meedya-lang`** crate itself (shared implementation of the policy). Earlier still: 2026-09-23
-> — standing rules re-issued (see CLAUDE.md); no code change since 2026-09-09,
-> when the **`meedya-audio-analysis`** crate (tempo + key, #16) landed. Earlier: 2026-09-01
-> branch-consolidation pass — four WIP branches merged into `feature/work-in-progress`. See
-> [HANDOFF.md](HANDOFF.md) §0 for in-flight state and [HISTORY.md](HISTORY.md) for the
-> narrative.
+> Snapshot maintained for Claude Code sessions. Reflects the state of branch
+> `work/safe-new-file-writing`, which holds main (with its safe saving) and
+> `feature/work-in-progress` (with the language rules) brought together, plus the new
+> `publish` area (#125). It is not `main` itself.
+> Last updated: 2026-12-21. Test counts measured that day on macOS with
+> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1235 passing with default
+> features, 1424 with `--all-features` (one more fails there on this Mac's FFmpeg 9.1, one is
+> ignored). Linux and Windows: not measured. Per crate (`--all-features`): see the line under
+> the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
+> [HISTORY.md](HISTORY.md) for the narrative.
 
 ## What this repo is
 
@@ -35,7 +29,7 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 |---|---|---|---|
 | [meedya-analysis-block](../crates/meedya-analysis-block/) | `.meedyameta` chapter-analysis block (compressed, keyed-check sealed, not encryption) + helper program; key supplied at build time, never in the repo | **Implemented (new, not yet reviewed)** | 14 |
 | [meedya-codecs](../crates/meedya-codecs/) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, classification, FFprobe + MediaInfo integration | **Implemented** | 47 |
-| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 255 |
+| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 541 (583 with `--all-features`) |
 | [meedya-tags-extended](../crates/meedya-tags-extended/) | Multi-format DJ metadata (lofty). `ExtendedTags`/`MusicalKey`/`CuePoint`/`LoopPoint`/`BeatGrid`. Standard BPM+key+comment + Mixed In Key reader (`mik`). Other proprietary readers pending. | **Implemented (foundation + MIK)** | 180 |
 | [meedya-library-import](../crates/meedya-library-import/) | External library ingestion: iTunes XML, CUE sheets. Emits normalized `LibraryEntry` records. | **Implemented** | 30 |
 | [meedya-lyrics](../crates/meedya-lyrics/) | LRCLIB client, LRC parser/writer, sidecar I/O, plain-text and SYLT tag-embed. | **Implemented** | 157 |
@@ -46,11 +40,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1162 tests with default features, 1352 with `--all-features`** (the CI configuration) on `feature/bcp47-language-policy`. All passing, 0 failing.
+**Total: 1235 tests with default features, 1424 with `--all-features`** (the CI configuration), passing on macOS, on `work/safe-new-file-writing`. With `--all-features` one more fails (`ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, FFmpeg 9.1) and one is ignored. Linux and Windows: not measured.
 
-> **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count every test that ran (passed and failed). Only ever write a number you just measured.
+> **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). One test, `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note`, fails on a machine with FFmpeg 9.1 (it reports a decode error on an empty last packet); it is a test from main and untouched here. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 269 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1106). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 959.
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 583 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1424). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 1235 (`meedya-metadata` 541).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -174,8 +168,8 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 
 ```bash
 cargo build --workspace          # all 12 crates
-cargo test  --workspace          # 1162 tests
-cargo test  --workspace --all-features   # 1352 tests (the CI configuration)
+cargo test  --workspace          # 1235 tests
+cargo test  --workspace --all-features   # 1424 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```
