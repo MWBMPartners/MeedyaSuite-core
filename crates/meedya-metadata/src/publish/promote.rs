@@ -11,10 +11,11 @@ use std::path::PathBuf;
 
 use crate::fsx::{self, NoReplace};
 
-use super::hold::{replace_and_hold, HeldFile, HoldError};
-use super::one::{publish_one, PublishError};
+use super::hold::{copy_file_exclusive, replace_and_hold, HeldFile, HoldError};
+use super::one::{publish_one, same_bytes, PublishError};
 use super::set::{NewFile, Verdict};
 use super::settings::PublishSettings;
+use super::write_journal::HoldMethod;
 
 /// One numbered file and the name it should have.
 #[derive(Debug, Clone)]
@@ -136,9 +137,15 @@ fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'
     let mut stuck = Vec::new();
     while let Some(done) = report.promoted.pop() {
         match undo(&done, settings) {
-            Ok(()) => report
-                .left
-                .push((done.from.clone(), LeftWhy::SetRolledBack(why.into()))),
+            Ok(note) => {
+                let text = match note {
+                    Some(note) => format!("{why}; {note}"),
+                    None => why.into(),
+                };
+                report
+                    .left
+                    .push((done.from.clone(), LeftWhy::SetRolledBack(text)));
+            }
             Err(e) => {
                 report.left.push((
                     done.from.clone(),
@@ -153,8 +160,10 @@ fn roll_back(report: &mut PromoteReport, why: &str, settings: &PublishSettings<'
 }
 
 /// Put one promoted file back under its numbered name and its held original
-/// back at its name, never overwriting.
-fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<(), String> {
+/// back at its name, never overwriting. `Ok(Some(note))`: everything is back,
+/// but something harmless could not be tidied (the note says what). `Err`:
+/// the file is still promoted and nothing was changed that is not put right.
+fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<Option<String>, String> {
     let step = |from: &std::path::Path, to: &std::path::Path| match fsx::rename_no_replace(from, to)
     {
         Ok(NoReplace::Done) => Ok(()),
@@ -165,18 +174,62 @@ fn undo(done: &Promoted, settings: &PublishSettings<'_>) -> Result<(), String> {
         Err(e) => Err(format!("{}: {e}", from.display())),
     };
     match &done.held {
-        None => step(&done.to, &done.from),
+        None => step(&done.to, &done.from).map(|()| None),
         Some(held) => {
+            // Only one of the original's names is known, and a replacement
+            // changed all of them: putting back one would leave the others
+            // with the new content. Nothing is changed; a person must look.
+            if held.original_had_several_names {
+                return Err(format!(
+                    "the original had several names, which were all replaced; it is \
+                     kept at {}",
+                    held.hold_name.display()
+                ));
+            }
             step(&done.to, &done.from)?;
-            if let Err(e) = step(&held.hold_name, &done.to) {
+            if let Err(e) = put_original_back(held, &done.to, &step) {
                 // The new file goes back to its place so that nothing is lost.
                 let _ = step(&done.from, &done.to);
                 return Err(e);
             }
             if let Some(journal) = settings.journal {
-                journal.remove(&held.record_id).map_err(|e| e.to_string())?;
+                // The files are back; only the note about the hold stays.
+                if let Err(e) = journal.remove(&held.record_id) {
+                    return Ok(Some(format!(
+                        "the record of the hold could not be removed ({e}); it is \
+                         cleared at the next start"
+                    )));
+                }
             }
-            Ok(())
+            Ok(None)
+        }
+    }
+}
+
+/// Move the held original back to `to`. A hold on another drive cannot be
+/// renamed across, so it is copied back (compared, never overwriting) and the
+/// held copy removed once the original stands again.
+fn put_original_back(
+    held: &HeldFile,
+    to: &std::path::Path,
+    step: &dyn Fn(&std::path::Path, &std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    match step(&held.hold_name, to) {
+        Ok(()) => Ok(()),
+        Err(e) if held.method == HoldMethod::Copy => {
+            copy_back(&held.hold_name, to).map_err(|c| format!("{e}; copying it back: {c}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn copy_back(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    copy_file_exclusive(from, to).map_err(|e| e.to_string())?;
+    match same_bytes(from, to) {
+        Ok(true) => std::fs::remove_file(from).map_err(|e| e.to_string()),
+        other => {
+            let _ = std::fs::remove_file(to);
+            Err(format!("the copy did not match ({other:?})"))
         }
     }
 }

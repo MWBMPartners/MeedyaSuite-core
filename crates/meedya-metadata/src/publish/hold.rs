@@ -123,6 +123,10 @@ pub struct HeldFile {
     pub method: HoldMethod,
     /// Seconds since 1 January 1970: when the holding period started.
     pub completed_at: i64,
+    /// The original had more than one name, all of which were replaced. Only
+    /// the name in `original_name` is known here, so a caller that wants to
+    /// undo the replacement cannot put every name back.
+    pub original_had_several_names: bool,
 }
 
 /// What `replace_and_hold` did.
@@ -325,6 +329,7 @@ fn replace_file(
     let original_identity = target.stamp().identity;
     let id = new_id();
     let hold = hold_path(place, &id, &original);
+    let several_names = target.links() > 1;
 
     // K3 and K5: how the original is held.
     let method = if place.other_drive {
@@ -432,7 +437,15 @@ fn replace_file(
         }
     }
     complete(
-        new_file, final_name, &original, &hold, method, &id, place, settings,
+        new_file,
+        final_name,
+        &original,
+        &hold,
+        method,
+        &id,
+        place,
+        settings,
+        several_names,
     )
 }
 
@@ -476,15 +489,15 @@ fn publish_after_rename(
 }
 
 /// Whether a failed swap left a record of its own (a save under several names
-/// that stopped part-way, or one that must be finished first). Such a swap may
-/// still be completed at the next start, so the held original must stay.
+/// that stopped part-way). Such a swap may still be completed at the next
+/// start, so the held original must stay. `UnfinishedSave` and
+/// `OtherUnfinishedSave` do NOT count: they are raised before any name is
+/// changed, so the swap never began.
 pub(crate) fn swap_left_state(error: &HoldError) -> bool {
     fn save_left_state(error: &SaveError) -> bool {
         match error {
             SaveError::Incomplete { .. }
             | SaveError::CanStillBeFinished { .. }
-            | SaveError::UnfinishedSave { .. }
-            | SaveError::OtherUnfinishedSave { .. }
             | SaveError::RecordMismatch { .. } => true,
             SaveError::CopyNotDeleted { source, .. } => save_left_state(source),
             _ => false,
@@ -517,7 +530,7 @@ fn swap_in(new_file: &Path, target: &Target, save: &SaveSettings<'_>) -> Result<
 }
 
 /// Copy `from` to the new name `to`, which must not exist, and flush it.
-fn copy_file_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn copy_file_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     let mut out = options.open(to)?;
@@ -660,7 +673,7 @@ fn replace_shortcut(
     let _ = fault::at(Step::HoldRenamed);
     publish_after_rename(new_file, final_name, &hold, &id, settings)?;
     complete(
-        new_file, final_name, final_name, &hold, method, &id, place, settings,
+        new_file, final_name, final_name, &hold, method, &id, place, settings, false,
     )
 }
 
@@ -679,6 +692,7 @@ fn complete(
     id: &str,
     place: &Place,
     settings: &PublishSettings<'_>,
+    several_names: bool,
 ) -> Result<Replaced, HoldError> {
     let _ = fault::at(Step::Replaced);
     let identity = fsx::identity_at(final_name)
@@ -707,6 +721,7 @@ fn complete(
             original_name: original.into(),
             method,
             completed_at,
+            original_had_several_names: several_names,
         }),
     })
 }

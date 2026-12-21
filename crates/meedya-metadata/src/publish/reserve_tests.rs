@@ -305,3 +305,88 @@ fn recovery_recognises_a_finished_publish() {
     assert!(matches!(found[..], [Recovery::Published { .. }]));
     assert_eq!(std::fs::read(&name).unwrap(), CONTENT);
 }
+
+// ---- A drive that gives no file numbers (FAT, exFAT, some network drives) ----
+
+fn reserve_record(
+    dir: &std::path::Path,
+    finished: (u64, u64),
+    placeholder: Option<(u64, u64)>,
+) -> (MemoryJournal, PathBuf, PathBuf) {
+    let temp = dir.join(".staged.m4a");
+    let name = dir.join("01 Song.m4a");
+    std::fs::write(&temp, CONTENT).unwrap();
+    let journal = MemoryJournal::default();
+    let mut record = super::write_journal::ReserveRecord {
+        id: "r1".into(),
+        temp: temp.clone(),
+        final_name: name.clone(),
+        finished: finished.into(),
+        placeholder: placeholder.map(Into::into),
+    };
+    record.id = "r1".into();
+    journal.save(&WriteRecord::Reserve(record)).unwrap();
+    (journal, temp, name)
+}
+
+/// What such a drive answers for every file.
+fn no_numbers(_: &std::path::Path) -> Option<super::write_journal::FileIdentity> {
+    Some((7, 0).into())
+}
+
+#[test]
+fn without_file_numbers_an_empty_recorded_placeholder_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, temp, name) = reserve_record(dir.path(), (7, 0), Some((7, 0)));
+    std::fs::write(&name, b"").unwrap();
+    let found = recover_reservations_with(&journal, &no_numbers).unwrap();
+    assert!(
+        matches!(found[..], [Recovery::PlaceholderRemoved { .. }]),
+        "{found:?}"
+    );
+    assert!(!name.exists());
+    assert_eq!(std::fs::read(&temp).unwrap(), CONTENT);
+    assert!(journal.records().unwrap().is_empty());
+}
+
+#[test]
+fn without_file_numbers_a_file_with_content_is_never_taken_for_ours_or_for_the_finished_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _temp, name) = reserve_record(dir.path(), (7, 0), Some((7, 0)));
+    // Identical "numbers" prove nothing: this is somebody else's file.
+    std::fs::write(&name, b"somebody else's song").unwrap();
+    let found = recover_reservations_with(&journal, &no_numbers).unwrap();
+    assert!(
+        matches!(found[..], [Recovery::NameTakenByOthers { .. }]),
+        "{found:?}"
+    );
+    assert_eq!(std::fs::read(&name).unwrap(), b"somebody else's song");
+}
+
+#[test]
+fn without_file_numbers_an_unrecorded_empty_file_still_needs_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _temp, name) = reserve_record(dir.path(), (7, 0), None);
+    std::fs::write(&name, b"").unwrap();
+    let found = recover_reservations_with(&journal, &no_numbers).unwrap();
+    assert!(
+        matches!(found[..], [Recovery::PlaceholderNeedsPerson { .. }]),
+        "{found:?}"
+    );
+    assert!(name.exists());
+    assert_eq!(journal.records().unwrap().len(), 1);
+}
+
+#[test]
+fn with_file_numbers_an_empty_file_that_is_not_ours_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _temp, name) = reserve_record(dir.path(), (7, 5), Some((7, 6)));
+    std::fs::write(&name, b"").unwrap();
+    // The name now holds file 9, not our placeholder 6 and not the finished 5.
+    let found = recover_reservations_with(&journal, &|_| Some((7, 9).into())).unwrap();
+    assert!(
+        matches!(found[..], [Recovery::NameTakenByOthers { .. }]),
+        "{found:?}"
+    );
+    assert!(name.exists());
+}

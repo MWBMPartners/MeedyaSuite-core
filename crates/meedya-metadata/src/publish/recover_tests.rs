@@ -556,9 +556,9 @@ impl WriteJournal for FailsOnRemove<'_> {
 }
 
 /// Recovery does not stop at the first record it cannot deal with: it goes
-/// on, lists the failure, and does not say recovery is done.
+/// on and lists the failure.
 #[test]
-fn a_record_that_fails_does_not_stop_the_others_or_mark_recovery_done() {
+fn a_record_that_fails_does_not_stop_the_others() {
     let d = dirs();
     let memory = MemoryJournal::default();
     let mut ids = Vec::new();
@@ -581,4 +581,157 @@ fn a_record_that_fails_does_not_stop_the_others_or_mark_recovery_done() {
     // The other record was dealt with: its file has its name.
     assert!(d.lib.join("b.m4a").exists());
     assert!(report.needs_attention());
+}
+
+/// Publishing wants recovery to have been CALLED, not to have left nothing
+/// behind: one record that stays must not make every later publish look as if
+/// recovery had never run. Tested on a flag of its own.
+#[test]
+fn publishing_needs_recovery_to_have_been_called_not_to_have_found_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let flag = AtomicBool::new(false);
+    // No record store: nothing to recover first.
+    assert!(!recovery_missing(false, &flag));
+    // A record store and no recovery yet: missing.
+    assert!(recovery_missing(true, &flag));
+    flag.store(true, Ordering::Relaxed);
+    assert!(!recovery_missing(true, &flag));
+}
+
+/// A recovery that left an error behind still counts as having been called.
+#[test]
+fn a_recovery_that_left_an_error_still_counts_as_called() {
+    let d = dirs();
+    let memory = MemoryJournal::default();
+    let temp = d.staging.join("a.m4a");
+    std::fs::write(&temp, "a").unwrap();
+    let record = publish_record(&temp, &d.lib.join("a.m4a"));
+    let id = record.id().to_owned();
+    memory.save(&record).unwrap();
+    let store = FailsOnRemove(&memory, id);
+    let report = recover_all(
+        &SaveSettings::default(),
+        &store,
+        &PublishSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(has_recovered());
+}
+
+// ---- a new file that was copied from another drive ----
+
+/// A rename hold whose new file must be copied across drives: recovery
+/// publishes it and removes the source it copied from.
+#[test]
+fn a_rename_hold_finished_by_a_copy_from_another_drive_removes_the_source() {
+    let d = dirs();
+    let new_temp = d.staging.join("new.m4a");
+    std::fs::write(&new_temp, NEW).unwrap();
+    let (record, name) = hold_record(&d, HoldMethod::Rename, &new_temp);
+    std::fs::write(&record.hold_name, OLD).unwrap();
+    let journal = MemoryJournal::default();
+    journal.save(&WriteRecord::Hold(record.clone())).unwrap();
+    crate::fault::play_other_drive(true);
+    let report = recover(&journal);
+    crate::fault::play_other_drive(false);
+    assert!(
+        matches!(report.holds[..], [HoldRecovery::Completed { .. }]),
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read(&name).unwrap(), NEW);
+    assert_eq!(std::fs::read(&record.hold_name).unwrap(), OLD);
+    assert!(!new_temp.exists(), "the source of the copy was left behind");
+}
+
+/// The copy had been published before the crash but its source was not yet
+/// removed (same bytes, another identity): recovery removes the source and
+/// completes; with different bytes it keeps everything.
+#[test]
+fn a_published_copy_whose_source_was_left_is_completed_and_the_source_removed() {
+    for method in [HoldMethod::Rename, HoldMethod::Copy] {
+        let d = dirs();
+        let new_temp = d.staging.join("new.m4a");
+        std::fs::write(&new_temp, NEW).unwrap();
+        let (record, name) = hold_record(&d, method, &new_temp);
+        std::fs::write(&record.hold_name, OLD).unwrap();
+        std::fs::write(&name, NEW).unwrap();
+        let journal = MemoryJournal::default();
+        journal.save(&WriteRecord::Hold(record.clone())).unwrap();
+        let report = recover(&journal);
+        assert!(
+            matches!(report.holds[..], [HoldRecovery::Completed { .. }]),
+            "{method:?}: {report:?}"
+        );
+        assert!(!new_temp.exists(), "{method:?}: the source was left behind");
+        assert_eq!(std::fs::read(&name).unwrap(), NEW);
+        assert_eq!(std::fs::read(&record.hold_name).unwrap(), OLD);
+    }
+}
+
+fn left_in(folder: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// A crash during the copy of the original to another drive leaves a half-made
+/// copy in the hold folder. Undoing the hold removes it, so it does not wait
+/// for a clean-up of a folder that may never be looked at; a copy that a live
+/// save is still making is left alone.
+#[test]
+fn a_hold_copy_that_crashed_half_way_leaves_nothing_in_the_hold_folder() {
+    use crate::leftovers::{Kind, Scratch};
+    let d = dirs();
+    let new_temp = d.staging.join("new.m4a");
+    std::fs::write(&new_temp, NEW).unwrap();
+    let (record, name) = hold_record(&d, HoldMethod::Copy, &new_temp);
+    std::fs::write(&name, OLD).unwrap();
+    // The half-made copy, whose maker is gone (its lock released).
+    let mut half = Scratch::new(&d.hold, Kind::Hold, name.file_name().unwrap()).unwrap();
+    std::fs::write(half.path(), &OLD[..3]).unwrap();
+    half.keep();
+    drop(half);
+    assert_eq!(left_in(&d.hold).len(), 1);
+    // Someone else's half-made copy of another file: not touched.
+    let mut other =
+        Scratch::new(&d.hold, Kind::Hold, std::ffi::OsStr::new("02 Other.m4a")).unwrap();
+    std::fs::write(other.path(), b"x").unwrap();
+    other.keep();
+    drop(other);
+    let journal = MemoryJournal::default();
+    journal.save(&WriteRecord::Hold(record.clone())).unwrap();
+    let report = recover(&journal);
+    assert!(
+        matches!(report.holds[..], [HoldRecovery::Undone { .. }]),
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read(&name).unwrap(), OLD);
+    let left = left_in(&d.hold);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(".meedya-hold-"));
+    assert_ne!(
+        std::fs::read(d.hold.join(&left[0])).unwrap(),
+        OLD[..3].to_vec(),
+        "the wrong copy was removed"
+    );
+}
+
+#[test]
+fn a_hold_copy_still_being_made_by_a_live_save_is_not_removed() {
+    use crate::leftovers::{Kind, Scratch};
+    let d = dirs();
+    let new_temp = d.staging.join("new.m4a");
+    std::fs::write(&new_temp, NEW).unwrap();
+    let (record, name) = hold_record(&d, HoldMethod::Copy, &new_temp);
+    std::fs::write(&name, OLD).unwrap();
+    let live = Scratch::new(&d.hold, Kind::Hold, name.file_name().unwrap()).unwrap();
+    std::fs::write(live.path(), &OLD[..3]).unwrap();
+    let journal = MemoryJournal::default();
+    journal.save(&WriteRecord::Hold(record)).unwrap();
+    let _ = recover(&journal);
+    assert!(live.path().exists(), "a copy in use was removed");
 }

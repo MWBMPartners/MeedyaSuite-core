@@ -129,7 +129,7 @@ pub fn publish_one(
     // (rule A13). Only an assertion, so that callers keep working.
     #[cfg(not(test))]
     debug_assert!(
-        settings.journal.is_none() || super::has_recovered(),
+        !super::recover::recovery_missing_now(settings.journal.is_some()),
         "call publish::recover_all once at start-up, before publishing"
     );
     if settings.is_cancelled() {

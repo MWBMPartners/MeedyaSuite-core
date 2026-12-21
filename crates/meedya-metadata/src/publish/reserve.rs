@@ -223,6 +223,17 @@ pub enum Recovery {
 /// never removing what cannot be shown to be ours and empty. Run it before any
 /// new publish (rule A13).
 pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recovery>> {
+    recover_reservations_with(journal, &|path| {
+        fsx::identity_at(path).ok().map(FileIdentity::from)
+    })
+}
+
+/// [`recover_reservations`] with the way a file's identity is read given, so
+/// that a drive that gives no file numbers can be tested.
+pub(super) fn recover_reservations_with(
+    journal: &dyn WriteJournal,
+    identity_at: &dyn Fn(&Path) -> Option<FileIdentity>,
+) -> io::Result<Vec<Recovery>> {
     let mut report = Vec::new();
     for record in journal.records()? {
         let WriteRecord::Reserve(record) = record else {
@@ -231,7 +242,7 @@ pub fn recover_reservations(journal: &dyn WriteJournal) -> io::Result<Vec<Recove
         let final_name = record.final_name.clone();
         let finished = record.temp.clone();
         let found = final_name.symlink_metadata();
-        let at_name = fsx::identity_at(&final_name).ok().map(FileIdentity::from);
+        let at_name = identity_at(&final_name);
         // A drive that gives no file numbers (FAT, exFAT, some network drives)
         // answers (0, 0) or the same number for everything: identity alone then
         // proves nothing.

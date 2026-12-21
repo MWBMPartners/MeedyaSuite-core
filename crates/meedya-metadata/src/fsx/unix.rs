@@ -40,6 +40,10 @@ pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
     lock(file)
 }
 
+pub(super) fn unlock_file(file: &File) -> io::Result<()> {
+    file.unlock()
+}
+
 pub(super) fn lock(file: &File) -> io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),

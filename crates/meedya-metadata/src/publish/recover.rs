@@ -41,9 +41,22 @@ use crate::save_settings::SaveSettings;
 
 static RECOVERED: AtomicBool = AtomicBool::new(false);
 
-/// Whether `recover_all` has run in this process.
+/// Whether `recover_all` has run in this process (even if it left a record it
+/// could not settle: that is in its report).
 pub fn has_recovered() -> bool {
     RECOVERED.load(Ordering::Relaxed)
+}
+
+/// Whether publishing now would break the rule that recovery comes first
+/// (rule A13): a record store is in use and recovery has not been called.
+/// Takes the flag so that a test can use its own.
+pub(super) fn recovery_missing(has_record_store: bool, recovered: &AtomicBool) -> bool {
+    has_record_store && !recovered.load(Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+pub(super) fn recovery_missing_now(has_record_store: bool) -> bool {
+    recovery_missing(has_record_store, &RECOVERED)
 }
 
 /// What recovery found of an unfinished publish.
@@ -100,8 +113,8 @@ pub struct RecoveryReport {
     pub unknown_records: usize,
     /// Records whose recovery failed with an I/O error (the id and what went
     /// wrong). Each stays recorded and is tried again at the next start;
-    /// recovery went on with the others. While any is left,
-    /// [`has_recovered`] stays false.
+    /// recovery went on with the others. Recovery still counts as having
+    /// run ([`has_recovered`]): the report says what is left.
     pub errors: Vec<RecoveryProblem>,
 }
 
@@ -202,10 +215,11 @@ pub fn recover_all(
             _ => report.unknown_records += 1,
         }
     }
-    // Recovery has run only if it finished every record it could read.
-    if report.errors.is_empty() {
-        RECOVERED.store(true, Ordering::Relaxed);
-    }
+    // Recovery has run: every record it could read was looked at. A record it
+    // could not settle stays in the report and is tried again at the next
+    // start; it must not make every later publish look as if recovery had
+    // never been called.
+    RECOVERED.store(true, Ordering::Relaxed);
     Ok(report)
 }
 
@@ -370,6 +384,15 @@ fn recover_link_hold(record: &HoldRecord) -> io::Result<Step> {
     })
 }
 
+/// A crash during the copy of the original leaves a half-made temporary in the
+/// hold folder, which may be on a drive no clean-up looks at: remove it now
+/// that the hold is being undone.
+fn remove_partial_copy(record: &HoldRecord) {
+    if let (Some(folder), Some(name)) = (record.hold_name.parent(), record.original.file_name()) {
+        let _ = crate::leftovers::remove_partial_hold_copies(folder, name);
+    }
+}
+
 fn recover_copy_hold(record: &HoldRecord) -> io::Result<Step> {
     let (hold, final_name) = (&record.hold_name, &record.final_name);
     if hold.symlink_metadata().is_err() {
@@ -378,6 +401,7 @@ fn recover_copy_hold(record: &HoldRecord) -> io::Result<Step> {
         // copy is complete, so with the original and the new file both still
         // there, nothing was changed.
         if final_name.symlink_metadata().is_ok() && record.new_temp.exists() {
+            remove_partial_copy(record);
             return Ok(Step::Undone);
         }
         return Ok(Step::Keep("the held copy is missing".into()));
@@ -388,6 +412,7 @@ fn recover_copy_hold(record: &HoldRecord) -> io::Result<Step> {
     if same_bytes(hold, final_name).unwrap_or(false) {
         // The original is still in place: the copy was only a spare.
         std::fs::remove_file(hold)?;
+        remove_partial_copy(record);
         return Ok(Step::Undone);
     }
     if !record.new_temp.exists() || same_bytes(&record.new_temp, final_name).unwrap_or(false) {
@@ -487,5 +512,8 @@ fn write_held(record: &HoldRecord, journal: &dyn WriteJournal) -> io::Result<Hel
         original_name: record.original.clone(),
         method: record.method,
         completed_at,
+        // The record does not say; assume so, which only makes a later undo
+        // refuse rather than put back a single name.
+        original_had_several_names: true,
     })
 }

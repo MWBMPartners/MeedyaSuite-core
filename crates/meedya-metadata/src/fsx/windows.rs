@@ -23,10 +23,10 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandleEx,
-    LockFileEx, MoveFileExW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY,
+    LockFileEx, MoveFileExW, UnlockFileEx, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
@@ -86,12 +86,37 @@ const ERROR_LOCK_VIOLATION: i32 = 33;
 /// the end of a file), so the content stays readable.
 const LOCK_OFFSET_HIGH: u32 = 0x4000;
 
-/// A one-byte exclusive lock at a far offset (see `fsx::try_lock_file`).
-pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
+/// Release the lock of `try_lock_file` before the handle is closed: a lock
+/// that is only closed away is released at a time the system does not define.
+/// Not being locked (ERROR_NOT_LOCKED) is not an error.
+pub(super) fn unlock_file(file: &File) -> io::Result<()> {
+    /// ERROR_NOT_LOCKED.
+    const ERROR_NOT_LOCKED: i32 = 158;
+    let mut at = far_offset();
+    // SAFETY: the handle is open for the call and `at` lives for it; the call
+    // is synchronous and keeps no pointer.
+    let unlocked = unsafe { UnlockFileEx(file.as_raw_handle() as _, 0, 1, 0, &mut at) };
+    if unlocked != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_NOT_LOCKED) {
+        return Ok(());
+    }
+    Err(error)
+}
+
+fn far_offset() -> OVERLAPPED {
     // SAFETY: all zeros is a valid OVERLAPPED (plain numbers and a null event).
     let mut at: OVERLAPPED = unsafe { std::mem::zeroed() };
     at.Anonymous.Anonymous.Offset = 0;
     at.Anonymous.Anonymous.OffsetHigh = LOCK_OFFSET_HIGH;
+    at
+}
+
+/// A one-byte exclusive lock at a far offset (see `fsx::try_lock_file`).
+pub(super) fn try_lock_file(file: &File) -> io::Result<bool> {
+    let mut at = far_offset();
     // SAFETY: the handle is open for the call and `at` lives for it. With
     // LOCKFILE_FAIL_IMMEDIATELY the call does not wait, so the OVERLAPPED is
     // not used after it returns.

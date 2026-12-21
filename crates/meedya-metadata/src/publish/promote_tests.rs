@@ -136,7 +136,6 @@ fn a_media_file_that_cannot_be_promoted_keeps_its_side_files_numbered() {
 /// A set is never left split: when a side file cannot be promoted after the
 /// media file was, the media file goes back under its numbered name and the
 /// original at its own.
-#[cfg(unix)]
 #[test]
 fn a_side_file_that_fails_after_the_media_file_rolls_the_set_back() {
     let s = set_up();

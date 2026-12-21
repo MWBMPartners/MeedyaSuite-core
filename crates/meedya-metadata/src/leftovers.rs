@@ -426,6 +426,40 @@ impl Scratch {
     }
 }
 
+/// Remove the half-made copies of a replaced original that a crash left in a
+/// hold folder on another drive (rule K6): temporaries of kind `Hold` made for
+/// a file called `original`, whose owner is gone. One still in use by a live
+/// save is left alone. Called when the record of a hold shows its copy was
+/// never completed, so that the copy does not wait for a clean-up that may
+/// never be pointed at the hold folder. Returns what it removed.
+pub(crate) fn remove_partial_hold_copies(hold_folder: &Path, original: &OsStr) -> Vec<PathBuf> {
+    let wanted = name_hash(original);
+    let Ok(entries) = std::fs::read_dir(hold_folder) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((Kind::Hold, hash, _, false)) = parse(&name) else {
+            continue;
+        };
+        let path = entry.path();
+        // A plain file only: never something that stands in for another.
+        if hash != wanted || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // In use by a live save of this or another process: left alone.
+        if let Ok(Some(mut scratch)) = Scratch::adopt(&path) {
+            scratch.discard();
+            drop(scratch);
+            if path.symlink_metadata().is_err() {
+                removed.push(path);
+            }
+        }
+    }
+    removed
+}
+
 thread_local! {
     /// Temporary copies this thread's saves could not delete when dropped.
     static NOT_DELETED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -466,6 +500,9 @@ impl Drop for Scratch {
                 }
             }
         }
+        // Released explicitly: closing alone frees a Windows lock at a time
+        // the system does not define.
+        let _ = crate::fsx::unlock_file(&self.lock);
         if !(self.keep && self.marked) {
             let _ = std::fs::remove_file(&self.lock_path);
         }

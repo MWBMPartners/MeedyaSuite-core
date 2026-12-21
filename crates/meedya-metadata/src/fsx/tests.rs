@@ -326,4 +326,10 @@ fn a_lock_keeps_lockers_apart_but_leaves_the_content_readable() {
     let mut text = String::new();
     second.read_to_string(&mut text).unwrap();
     assert_eq!(text, "owner note");
+    // Released explicitly, the lock can be taken again at once, and
+    // releasing a lock that is not held is not an error.
+    unlock_file(&first).unwrap();
+    assert!(try_lock_file(&second).unwrap(), "not released");
+    unlock_file(&second).unwrap();
+    unlock_file(&second).unwrap();
 }

@@ -751,7 +751,10 @@ fn a_swap_left_part_way_keeps_the_held_original_and_its_record() {
     use super::recover::recover_all;
     for other_drive in [false, true] {
         let f = fixture();
-        let other = f.library.join("Other name.m4a");
+        // Sorts BEFORE the final name, so the swapped-in name is the last one
+        // touched and the final name still holds the old content when the
+        // swap stops: the link half of the fix is what keeps the hold.
+        let other = f.library.join("00 Other.m4a");
         std::fs::hard_link(&f.final_name, &other).unwrap();
         let journal = MemoryJournal::default();
         let links = LinkStore::default();
@@ -819,4 +822,133 @@ fn a_swap_left_part_way_keeps_the_held_original_and_its_record() {
             "other_drive={other_drive}: the old file is gone: {kept:?}"
         );
     }
+}
+
+#[test]
+fn only_a_swap_that_began_counts_as_left_part_way() {
+    use crate::safe_save::SaveError;
+    let p = || PathBuf::from("x");
+    // Raised before any name is changed: the swap never began.
+    assert!(!swap_left_state(&HoldError::Save(
+        SaveError::UnfinishedSave { path: p() }
+    )));
+    assert!(!swap_left_state(&HoldError::Save(
+        SaveError::OtherUnfinishedSave {
+            path: p(),
+            name: p(),
+            temporary: p()
+        }
+    )));
+    // Raised after names may have changed.
+    assert!(swap_left_state(&HoldError::Save(SaveError::Incomplete {
+        path: p(),
+        reason: String::new(),
+        repair: String::new(),
+        updated: vec![],
+        not_updated: vec![],
+    })));
+    assert!(swap_left_state(&HoldError::Save(
+        SaveError::RecordMismatch {
+            path: p(),
+            reason: String::new()
+        }
+    )));
+    assert!(swap_left_state(&HoldError::Save(
+        SaveError::CopyNotDeleted {
+            copy: p(),
+            source: Box::new(SaveError::CanStillBeFinished { path: p() }),
+        }
+    )));
+    assert!(!swap_left_state(&HoldError::Save(
+        SaveError::CopyNotDeleted {
+            copy: p(),
+            source: Box::new(SaveError::UnfinishedSave { path: p() }),
+        }
+    )));
+}
+
+/// Recovery that cannot finish a part-way save keeps the hold and its record:
+/// the held original may be the only whole copy of the file.
+#[test]
+fn recovery_keeps_a_hold_whose_save_could_not_be_finished() {
+    use super::recover::{recover_all, HoldRecovery};
+    let f = fixture();
+    let other = f.library.join("00 Other.m4a");
+    std::fs::hard_link(&f.final_name, &other).unwrap();
+    let journal = MemoryJournal::default();
+    let links = LinkStore::default();
+    let place = hold_at(&f.hold);
+    let settings = PublishSettings {
+        journal: Some(&journal),
+        overwrite: true,
+        hold_place: Some(&place),
+        ..Default::default()
+    };
+    let save = SaveSettings {
+        link_folders: vec![f.library.clone(), f.hold.clone()],
+        journal: Some(&links),
+        ..Default::default()
+    };
+    let failed = fault::with(
+        |step| match step {
+            Step::Rename(1) | Step::Restore(0) => Err(std::io::ErrorKind::TimedOut.into()),
+            _ => Ok(()),
+        },
+        || {
+            replace_and_hold(
+                &f.new_file,
+                &f.final_name,
+                &Verdict::Passed,
+                &save,
+                &settings,
+            )
+        },
+    )
+    .unwrap();
+    assert!(failed.is_err());
+    assert_eq!(records(&journal).0, 1);
+    // Recovery's own attempt to finish the save fails too.
+    let report = fault::with(
+        |step| match step {
+            Step::Rename(_) | Step::Restore(_) => Err(std::io::ErrorKind::TimedOut.into()),
+            _ => Ok(()),
+        },
+        || recover_all(&save, &journal, &settings),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        report.saves.iter().any(|(_, r)| r.is_err()),
+        "{:?}",
+        report.saves
+    );
+    assert!(
+        report
+            .holds
+            .iter()
+            .any(|h| matches!(h, HoldRecovery::KeptEverything { .. })),
+        "{:?}",
+        report.holds
+    );
+    // Nothing was undone: the hold and its record are still there.
+    assert_eq!(records(&journal).0, 1);
+    assert!(held_files(&f)
+        .iter()
+        .any(|p| std::fs::read(p).ok().as_deref() == Some(OLD)));
+}
+
+/// Nothing stands at the name and the new file comes from another drive: it is
+/// copied, checked and published, and the source is consumed (B6).
+#[test]
+fn a_new_file_from_another_drive_is_consumed_when_nothing_stood_at_the_name() {
+    let f = fixture();
+    std::fs::remove_file(&f.final_name).unwrap();
+    let journal = MemoryJournal::default();
+    fault::play_other_drive(true);
+    let out = replace(&f, &journal);
+    fault::play_other_drive(false);
+    let done = out.unwrap();
+    assert!(done.held.is_none());
+    assert_eq!(std::fs::read(&f.final_name).unwrap(), NEW);
+    assert!(!f.new_file.exists(), "the copied-from file was left behind");
 }

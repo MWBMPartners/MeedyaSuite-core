@@ -171,6 +171,14 @@ pub fn try_lock_file(file: &File) -> io::Result<bool> {
     imp::try_lock_file(file)
 }
 
+/// Release the lock taken by [`try_lock_file`] before the file is closed. On
+/// Windows the system releases a lock at an undefined time after the handle is
+/// closed, so it is released explicitly; elsewhere closing does it at once.
+/// Releasing a lock that is not held is not an error.
+pub fn unlock_file(file: &File) -> io::Result<()> {
+    imp::unlock_file(file)
+}
+
 /// The volume and file number of an open file.
 pub fn identity_of(file: &File) -> io::Result<(u64, u64)> {
     imp::identity(file)
