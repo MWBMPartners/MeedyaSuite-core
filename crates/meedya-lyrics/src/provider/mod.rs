@@ -36,6 +36,10 @@ impl TrackQuery {
 }
 
 #[async_trait]
+#[allow(
+    clippy::double_must_use,
+    reason = "async_trait adds #[must_use] to each async method; the Result it returns is already must-use"
+)]
 pub trait LyricsProvider: Send + Sync {
     async fn fetch(&self, query: &TrackQuery) -> Result<Lyrics>;
 }
