@@ -681,8 +681,14 @@ fn save_with_copy(
         .0
         .identity;
     let still_the_copy = || stamp(temp.path()).is_ok_and(|(now, _)| now.identity == copy_identity);
-    access_rules::make_private(&copy_handle, temp.path(), &still_the_copy)
-        .map_err(|reason| target.refusal(&reason))?;
+    access_rules::make_private(
+        &copy_handle,
+        temp.path(),
+        &still_the_copy,
+        &target.real,
+        &still_the_original,
+    )
+    .map_err(|reason| target.refusal(&reason))?;
     drop(copy_handle);
 
     change(temp.path()).map_err(|e| match e {
@@ -720,6 +726,9 @@ fn save_with_copy(
     // original was.
     access_rules::carry_over(&original, &target.real, &still_the_original, &handle)
         .map_err(|reason| target.refusal(&reason))?;
+    // Let go of the original now: on Windows a file held open cannot be
+    // renamed over or replaced, and the next steps do exactly that.
+    drop(original);
     if settings.keep_modification_time {
         let kept = fault::at(Step::Details)
             .and_then(|()| metadata.modified())
@@ -914,10 +923,10 @@ mod tests {
     }
 
     /// A private file (0600, no list of its own) in a folder whose access
-    /// list passes "everyone may read" on to every new file. On macOS the
-    /// save is refused before any copy is made and the file is as it was; on
-    /// Linux it is saved and the saved file has no list of its own. Either way
-    /// it stays 0600, and nothing is left beside it.
+    /// list passes "everyone may read" on to every new file. Either the save
+    /// succeeds and the saved file has no list of its own, or (macOS, where
+    /// the read-back showed the copy had the entry) it is refused with the
+    /// file as it was. Either way it stays 0600 and is never exposed.
     #[cfg(unix)]
     #[test]
     fn a_folder_that_passes_access_rules_on_never_exposes_the_file() {
@@ -935,17 +944,17 @@ mod tests {
         let result = save(&f.target(), scribble, approve);
         let mode = std::fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        if cfg!(target_os = "macos") {
-            let error = result.expect_err("refused");
-            assert!(
-                error
-                    .to_string()
-                    .contains("passes access rules on to every new file"),
-                "{error}"
-            );
-            assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
-        } else {
-            result.expect("saved");
+        match result {
+            Ok(()) => {}
+            Err(error) => {
+                // Only where the read-back of the copy showed it exposed.
+                assert!(std::env::consts::OS == "macos", "{error}");
+                assert!(
+                    error.to_string().contains("more than the file's own"),
+                    "{error}"
+                );
+                assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+            }
         }
         assert_eq!(
             crate::access_rules::entries_on(&f.file),
@@ -954,6 +963,34 @@ mod tests {
             crate::access_rules::rules_of(&f.file)
         );
         assert_eq!(f.entries(), 1);
+    }
+
+    /// A file with an access list of its own: either saved with the same list,
+    /// or (macOS, where the read-back of the copy shows the list did not come
+    /// across) refused with the file unchanged. Never saved with the list lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_its_own_access_list_is_saved_and_keeps_it() {
+        let f = Folder::new();
+        if let Err(why) =
+            crate::access_rules::add_entry(&f.file, "everyone allow read", "u:nobody:r")
+        {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let before = crate::access_rules::rules_of(&f.file);
+        match save(&f.target(), scribble, approve) {
+            Ok(()) => {
+                assert_eq!(std::fs::read(&f.file).unwrap(), b"half writ");
+                assert_eq!(crate::access_rules::rules_of(&f.file), before);
+            }
+            Err(error) => {
+                assert!(std::env::consts::OS == "macos", "{error}");
+                assert!(error.to_string().contains("carry them over"), "{error}");
+                assert_eq!(std::fs::read(&f.file).unwrap(), ORIGINAL);
+                assert_eq!(crate::access_rules::rules_of(&f.file), before);
+            }
+        }
     }
 
     #[test]

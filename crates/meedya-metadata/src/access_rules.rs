@@ -42,17 +42,16 @@
 //   calls, which work on names, not on open files, and which this workspace
 //   reaches only through a safe wrapper (`exacl`) - so here lists are only
 //   READ, by name, each read checked before and after against the open file
-//   the name should name. Nothing is ever written. The save is refused when
-//   the folder passes any entry on to new files, when the original has a
-//   list of its own (it could not be carried over), or when the copy turns
-//   out to have one anyway. Ordinary folders - a home folder, Music,
-//   Documents, Downloads, whose one entry ("everyone may not delete it") is
-//   not passed on - are not affected, and neither is a disk that keeps no
-//   such lists at all (a FAT-formatted drive, say).
+//   the name should name. Nothing is ever written. Nothing is refused up
+//   front: the copy's list is read back, and the save is refused only if the
+//   copy has an entry the original's own list does not (it would then be more
+//   exposed), or lacks an entry the original has (it cannot be put on). A
+//   disk that keeps no such lists at all (a FAT-formatted drive, say) is not
+//   affected.
 // - **Windows**: nothing here. A copy gets its folder's rules there, and
 //   the original's list is not carried over (see `safe_save`).
 // - **Every other system** (iOS, iPadOS, the BSDs…): this program has no
-//   way to read such a list there, so it cannot rule one out, and every M4A
+//   way to read such a list there, so it cannot rule one out, and every
 //   save is refused, in plain words. (No current caller saves tags there:
 //   the Swift bindings expose no saving.)
 //
@@ -112,8 +111,16 @@ pub(crate) fn make_private(
     copy: &File,
     copy_path: &Path,
     still_the_copy: StillTheFile<'_>,
+    original_path: &Path,
+    still_the_original: StillTheFile<'_>,
 ) -> Result<(), String> {
-    system::make_private(copy, copy_path, still_the_copy)
+    system::make_private(
+        copy,
+        copy_path,
+        still_the_copy,
+        original_path,
+        still_the_original,
+    )
 }
 
 /// Just before the rename: gives the copy the original's own list and
@@ -184,7 +191,7 @@ mod system {
         format!(
             "{what} has access rules of the NFSv4 kind (as on some network shares), which this \
              program can neither read nor carry over, so it cannot make sure the temporary copy \
-             an M4A save is made on is private, or that the saved file keeps the file's own rules"
+             a save is made on is private, or that the saved file keeps the file's own rules"
         )
     }
 
@@ -204,13 +211,15 @@ mod system {
         copy: &File,
         _copy_path: &Path,
         _still_the_copy: StillTheFile<'_>,
+        _original_path: &Path,
+        _still_the_original: StillTheFile<'_>,
     ) -> Result<(), String> {
         match fremovexattr(copy, POSIX_ACL) {
             Ok(()) => {}
             Err(e) if absent(e) => {}
             Err(e) => {
                 return Err(format!(
-                    "the access rules the temporary copy an M4A save is made on got from its \
+                    "the access rules the temporary copy a save is made on got from its \
                      folder (a default access control list) could not be taken off it ({e}), so \
                      the copy could be readable by others"
                 ))
@@ -218,13 +227,13 @@ mod system {
         }
         if attribute(copy, POSIX_ACL)?.is_some() {
             return Err(
-                "the temporary copy an M4A save is made on still had access rules after they were \
+                "the temporary copy a save is made on still had access rules after they were \
                  taken off, so it could be readable by others"
                     .to_string(),
             );
         }
         match attribute(copy, NFS4_ACL)? {
-            Some(_) => Err(nfs4("the temporary copy an M4A save is made on")),
+            Some(_) => Err(nfs4("the temporary copy a save is made on")),
             None => Ok(()),
         }
     }
@@ -265,7 +274,7 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use super::{entries, File, Path, StillTheFile};
-    use exacl::{getfacl, AclEntry, AclOption, Flag};
+    use exacl::{getfacl, AclEntry, AclOption};
 
     /// The entries of the list of whatever `path` names (a link itself, not
     /// what it points to), read by name - checked before and after against
@@ -304,74 +313,71 @@ mod system {
         }
     }
 
+    /// Nothing is refused up front. The copy is made by the system's own
+    /// file copy (an APFS clone where it can), which keeps the original's
+    /// list and does not apply the folder's inherited entries; whether the
+    /// copy really is no more exposed than the original is read back from the
+    /// copy itself (`make_private`).
     pub(super) fn check_before_copying(
         _original: &File,
-        original_path: &Path,
-        still_the_original: StillTheFile<'_>,
-        folder: &Path,
+        _original_path: &Path,
+        _still_the_original: StillTheFile<'_>,
+        _folder: &Path,
     ) -> Result<(), String> {
-        let passed_on = getfacl(folder, None)
-            .or_else(|e| none_if_unsupported(e, "this file's folder"))?
-            .iter()
-            .filter(|entry| entry.flags.contains(Flag::FILE_INHERIT))
-            .count();
-        if passed_on > 0 {
-            return Err(format!(
-                "this file's folder passes access rules on to every new file made in it (its \
-                 access control list has {} marked to be inherited by files), which the \
-                 temporary copy an M4A save is made on would get - so the copy, and then the \
-                 saved file, could be readable by others however private the file is - and this \
-                 program cannot take them off on macOS (to save here, remove those entries from \
-                 the folder: `chmod -N` on the folder removes its whole list)",
-                entries(passed_on)
-            ));
-        }
-        refuse_own_list(original_path, still_the_original)
+        Ok(())
     }
 
-    /// Refuses an original with a list of its own: it cannot be carried
-    /// over on macOS.
-    fn refuse_own_list(path: &Path, still: StillTheFile<'_>) -> Result<(), String> {
-        let own = entries_of(path, still, "the file")?;
-        if own.is_empty() {
-            return Ok(());
-        }
-        Err(format!(
-            "this file has access rules of its own (an access control list with {}), which a \
-             save by copy cannot carry over on macOS - the saved file would lose them, so others \
-             could gain or lose access to it (to save it, remove them: `chmod -N` on the file)",
-            entries(own.len())
-        ))
-    }
-
+    /// Reads the copy's list and refuses only if it has an entry the
+    /// original's own list does not have: that is what would let others read
+    /// a file that was private.
     pub(super) fn make_private(
         _copy: &File,
         copy_path: &Path,
         still_the_copy: StillTheFile<'_>,
+        original_path: &Path,
+        still_the_original: StillTheFile<'_>,
     ) -> Result<(), String> {
         let got = entries_of(
             copy_path,
             still_the_copy,
-            "the temporary copy an M4A save is made on",
+            "the temporary copy a save is made on",
         )?;
-        if got.is_empty() {
+        let own = entries_of(original_path, still_the_original, "the file")?;
+        // The file's own rules must have come across: this program cannot put
+        // them on (measured on macOS: a clone of a file does not keep them).
+        let lost = own.iter().filter(|entry| !got.contains(entry)).count();
+        if lost > 0 {
+            return Err(format!(
+                "this file has access rules of its own (an access control list with {}) that \
+                 the temporary copy a save is made on did not get, and this program cannot \
+                 carry them over on macOS - the saved file would lose them, so others could \
+                 gain or lose access to it (to save it, remove them: `chmod -N` on the file)",
+                entries(lost)
+            ));
+        }
+        let extra = got.iter().filter(|entry| !own.contains(entry)).count();
+        if extra == 0 {
             return Ok(());
         }
         Err(format!(
-            "the temporary copy an M4A save is made on was given access rules by its folder (an \
-             access control list with {}), which this program cannot take off on macOS, so the \
-             copy - and then the saved file - could be readable by others",
-            entries(got.len())
+            "the temporary copy a save is made on was given access rules the file does not have \
+             (an access control list with {} more than the file's own), which this program \
+             cannot take off on macOS, so the copy - and then the saved file - could be \
+             readable by others (to save it, remove them from the file's folder: `chmod -N` on \
+             the folder removes its whole list)",
+            entries(extra)
         ))
     }
 
+    /// The copy already has the original's own list, and was read back in
+    /// `make_private`; nothing after it changes a list.
     pub(super) fn carry_over(
         _original: &File,
-        original_path: &Path,
-        still_the_original: StillTheFile<'_>,
+        _original_path: &Path,
+        _still_the_original: StillTheFile<'_>,
         _copy: &File,
     ) -> Result<(), String> {
-        refuse_own_list(original_path, still_the_original)
+        Ok(())
     }
 }
 
@@ -396,6 +402,8 @@ mod system {
         _copy: &File,
         _copy_path: &Path,
         _still_the_copy: StillTheFile<'_>,
+        _original_path: &Path,
+        _still_the_original: StillTheFile<'_>,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -424,9 +432,9 @@ mod system {
     use super::{File, Path, StillTheFile};
 
     const CANNOT: &str = "on this system this program has no way to read access control lists, \
-                          so it cannot make sure the temporary copy an M4A save is made on is \
+                          so it cannot make sure the temporary copy a save is made on is \
                           private, or that the saved file keeps the file's own access rules - \
-                          so M4A files are not saved here";
+                          so files are not saved here";
 
     pub(super) fn check_before_copying(
         _original: &File,
@@ -441,6 +449,8 @@ mod system {
         _copy: &File,
         _copy_path: &Path,
         _still_the_copy: StillTheFile<'_>,
+        _original_path: &Path,
+        _still_the_original: StillTheFile<'_>,
     ) -> Result<(), String> {
         Err(CANNOT.to_string())
     }
