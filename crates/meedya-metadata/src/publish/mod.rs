@@ -19,3 +19,9 @@ pub use crate::fsx::{
     link_kind, link_no_replace, lock_placeholder, rename_no_replace, trash_kind, LinkKind,
     NoReplace, TrashKind,
 };
+
+mod write_journal;
+pub use write_journal::{
+    FileIdentity, HeldRecord, HoldMethod, HoldRecord, PublishRecord, ReserveRecord, WriteJournal,
+    WriteRecord,
+};

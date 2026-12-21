@@ -55,6 +55,7 @@ use other as imp;
 
 /// The answer of a "do this without overwriting" call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NoReplace {
     /// Done. Nothing was overwritten.
     Done,
@@ -64,6 +65,7 @@ pub enum NoReplace {
 
 /// What stands at a path, as far as shortcuts go (rule G2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LinkKind {
     /// An ordinary file or folder.
     Plain,
@@ -95,6 +97,7 @@ impl LinkKind {
 
 /// Whether a drive has a Trash (rule K7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TrashKind {
     /// The system positively has one for this drive.
     Available,
