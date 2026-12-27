@@ -14,6 +14,12 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
+
+- Full implementation brief: [docs/advanced-multiview-implementation-brief.md](../docs/advanced-multiview-implementation-brief.md), committed on `feature/work-in-progress`; Core tracker [#161](https://github.com/MWBMPartners/MeedyaSuite-core/issues/161), shared Specs tracker [#17](https://github.com/MeedyaSuite/MeedyaSuite-specs/issues/17).
+- Extend the existing shared presentation/preservation contract; native MP4/MOV composition, MKV supplemental mapping only where needed, multi-angle and simultaneous PiP/PbP/grid, preservation-first muxing/conversion, runtime composition and cross-app fixture-based evidence. Keep 3D codec layers separate; follow MWBM-MEDIA-LANG and safe-write policy.
+- This is an intake/documentation commit only, with no implementation, test results, or spec ratification. Next: reconcile reviewed spec requirements and existing work (#112, #137), plan staged Core API/fixtures and coordinate downstream adoption. Continue the existing work queue; no new Core PR.
+
 ### 0.0 Separate branch in flight: `feature/bcp47-language-policy` (from 28 Sept 2026)
 
 The owner asked (27–28 Sept) for one shared language policy, **MWBM-MEDIA-LANG 1.0.0**, across
