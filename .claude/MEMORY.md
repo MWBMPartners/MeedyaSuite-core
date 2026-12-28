@@ -55,7 +55,7 @@ When writing MP4 freeform atoms (`----` boxes):
 - **`MeedyaMeta`** — MeedyaSuite-branded namespace. Use for:
   - Fields that have no standard equivalent (playback bounds, custom cue points)
   - Supplementary mirrors of iTunes-namespaced tags (often dual-written for redundancy)
-  - Apple-Music-source-specific fields prefixed `Apple*` (e.g., `AppleRecordLabel`, `AppleReleaseDate`)
+  - Platform-specific fields, named with the platform first (e.g., `AppleMusicRecordLabel`, `iTunesCountry`); see [docs/tags.md](../docs/tags.md#platforms)
 
 ## Tag-I/O foundations
 
@@ -183,7 +183,7 @@ These refusals are deliberate. Do not "fix" them by letting the save go ahead.
   them, so merging left the languages in two places, swapping order save after save (revision 9),
   and a language in the OTHER tag was never seen — a write of `deu` "succeeded" while the file
   kept `eng` (revision 10: refused whenever ANY of the tags holds a language frame).
-- **M4A (#102, #103): every save is CHECKED, not predicted (revision 9).** Every M4A write
+- **M4A (#102, #103): every save is CHECKED, not predicted (revision 9).** RETIRED (21 Dec 2026): this describes the old M4A route (`mp4_save_check`, `mp4_file_check`, `save_by_copy`), which no longer exists. Every save now goes through `safe_save` (copy, change with `mp4ameta`, read back, swap; see docs/tags.md and D-001 to D-036). Kept only as history.  Every M4A write
   except the language atom goes through lofty's format-neutral `Tag`, and that route changes
   atoms nobody asked for — the first value only, flags rewritten as text, freeform names
   respelled, unusual cover-art types dropped, 1- and 2-byte numbers rewritten as 4, a 6-byte
@@ -202,7 +202,7 @@ These refusals are deliberate. Do not "fix" them by letting the save go ahead.
   holding one ISRC atom (the copy would hold two). Real test files for all of this are in
   `crates/meedya-metadata/testdata/m4a/` and `testdata/id3/` (made by ffmpeg + mutagen; the
   scripts are beside them, and re-create every file byte for byte).
-- **M4A, revision 10: the WHOLE saved file is checked, not just its tags** (`mp4_file_check`).
+- **M4A, revision 10: the WHOLE saved file is checked, not just its tags** (`mp4_file_check`). RETIRED (21 Dec 2026): this describes the old M4A route (`mp4_save_check`, `mp4_file_check`, `save_by_copy`), which no longer exists. Every save now goes through `safe_save` (copy, change with `mp4ameta`, read back, swap; see docs/tags.md and D-001 to D-036). Kept only as history. 
   lofty does NOT correct every offset — it broke the audio of a fragmented file and wrote the
   tag list over the handler of a `meta` with no `ilst`, both while the tag check passed. Now the
   copy must also prove: every `mdat` byte for byte the same; every `stco`/`co64` entry moved by

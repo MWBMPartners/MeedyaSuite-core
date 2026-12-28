@@ -1,0 +1,65 @@
+# Decisions, one file each
+
+**Issue: #115** (where this register was started).
+
+Search this folder before putting any question to the owner. If a decision
+covers it, follow it and say so. A record is never edited: a decision taken
+again is a new file naming the one it supersedes. Check the records against the
+code at every documentation sweep.
+
+Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
+
+## The register
+
+| No. | Date | Decision | Status |
+|---|---|---|---|
+| D-001 | 2026-11-30 | [core main's tag list is the master; old names are read, never written](001-master-tag-list.md) | Current |
+| D-002 | 2026-11-30 | [Old tag names are moved when an app writes a file anyway](002-move-old-tag-names.md) | Current |
+| D-003 | 2026-11-30 | [Three player-facing names are corrected](003-player-names.md) | Current |
+| D-004 | 2026-11-30 | [Old long write-ups are recognised and never moved](004-long-editorial-note.md) | Current |
+| D-005 | 2026-11-30 | [Files are saved through a confirmed temporary copy](005-safe-saving.md) | Current |
+| D-006 | 2026-11-30 | [Only BARCODE is written; Barcode is an old name](006-barcode.md) | Current |
+| D-007 | 2026-11-30 | [Names shared with other programs move only with proof](007-other-programs-names.md) | Current |
+| D-008 | 2026-11-30 | [Files with several hard links are saved in place](008-hard-links-in-place.md) | Superseded by D-015 |
+| D-009 | 2026-11-30 | [Apps save each file once, with all changes together](009-one-save-per-file.md) | Current |
+| D-010 | 2026-11-30 | [Tag group names are written in full](010-group-names-in-full.md) | Current |
+| D-011 | 2026-11-30 | [Our names begin with the platform they belong to](011-platform-names.md) | Current |
+| D-012 | 2026-11-30 | [iTunes Store information has its own names, beside Apple Music's](012-itunes-store-tags.md) | Current |
+| D-013 | 2026-11-30 | [A platform's official tags are written as well as ours](013-platform-official-tags.md) | Current |
+| D-014 | 2026-11-30 | [Our invented names stay in com.apple.iTunes as well](014-invented-itunes-names-stay.md) | Current |
+| D-015 | 2026-11-30 | [No file is ever edited in place, whatever its names](015-never-edit-in-place.md) | Current |
+| D-016 | 2026-11-30 | [Which failed saves are tried again](016-save-retries.md) | Current |
+| D-017 | 2026-11-30 | [Left-over temporary files are removed, carefully](017-leftover-cleanup.md) | Current |
+| D-018 | 2026-11-30 | [This saving is the standard for every MeedyaSuite app](018-saving-standard.md) | Current |
+| D-019 | 2026-11-30 | [Addresses from song.link are named for song.link](019-song-link-names.md) | Current |
+| D-020 | 2026-11-30 | [Former iTunes Store IDs are kept](020-itunes-former-ids.md) | Current |
+| D-021 | 2026-11-30 | [Standard atoms another party set are kept](021-standard-atoms-kept.md) | Current |
+| D-022 | 2026-11-30 | [Drives that can do less are saved with a warning](022-drive-limits.md) | Current |
+| D-023 | 2026-11-30 | [The modification date becomes now, unless the app keeps it](023-modification-date.md) | Current |
+| D-024 | 2026-11-30 | [Three saving rules can never be switched off](024-never-switchable.md) | Current |
+| D-025 | 2026-11-30 | [Clean-up may delete a half-written copy of an intact file](025-cleanup-half-written.md) | Current |
+| D-026 | 2026-11-30 | [On a drive that cannot lock files, only single-name files are saved](026-drive-without-locks.md) | Current |
+| D-027 | 2026-11-30 | [The remaining name questions are agreed](027-neutral-and-apple-music-names.md) | Current |
+| D-028 | 2026-11-30 | [A file detail that cannot be carried over is reported, not refused](028-details-not-kept.md) | Current |
+| D-029 | 2026-11-30 | [The rating atom and track totals wait for real files](029-rating-and-track-totals-later.md) | Current |
+| D-030 | 2026-11-30 | [Saving without settings refuses drives that need two steps](030-no-settings-refuse-two-step.md) | Current |
+| D-031 | 2026-11-30 | [Further points are settled from three principles](031-settled-from-principles.md) | Current |
+| D-032 | 2026-11-30 | [New files are checked by one shared checker that runs FFmpeg](032-new-file-checks.md) | Current |
+| D-033 | 2026-12-01 | [A damaged download is replaced by a checked copy, and not held](033-replace-damaged-file.md) | Superseded in part by D-034 |
+| D-034 | 2026-12-01 | [A repair is never locked out, and any change to the file counts](034-repair-facts-and-leftovers.md) | Current |
+| D-035 | 2026-12-21 | [New files are published by core, never over another file](035-publish-new-files.md) | Current |
+| D-036 | 2026-12-21 | [A cross-drive copy counts as checked when byte-identical; a lone placeholder is never removed by itself](036-cross-drive-and-reservation.md) | Current |
+| D-037 | 2026-12-21 | [A replaced original is held first, and the replacement never overwrites](037-replace-and-hold.md) | Current |
+| D-038 | 2026-12-21 | [A hold ends after its period; only a confirmed new file lets a held file be deleted](038-hold-expiry.md) | Current |
+| D-039 | 2026-12-21 | [A numbered set that later passes replaces the originals, with its side files](039-promote-numbered.md) | Current |
+| D-040 | 2026-12-21 | [Twelve MP4 labels are listed in the master tag list, with industry spellings](040-itunes-labels-listed.md) | Superseded in part by D-041 |
+| D-041 | 2026-12-21 | [Twelve plain MP4 field names are listed in the master tag list (applied from principles; owner may overrule)](041-plain-itunes-field-names-listed.md) | Superseded in part by D-046 |
+| D-042 | 2026-12-21 | [Clean-up of new-file leftovers: own names only, nothing holding the only copy](042-cleanup-of-new-file-leftovers.md) | Current |
+| D-043 | 2026-12-21 | [One start-up recovery, `recover_all`, in a fixed order](043-one-startup-recovery.md) | Current |
+| D-044 | 2026-12-21 | [Saving an existing file: cloud-only, space, no-lock drives, stricter settings, creation date](044-existing-file-gaps.md) | Superseded in part by D-047 |
+| D-045 | 2026-12-21 | [`TagFile::save` and the lyrics embed writer use the one safe route](045-other-writers-use-the-safe-route.md) | Current |
+| D-046 | 2026-12-21 | [The master list keeps the existing `Composer` and `Genre` spellings](046-composer-and-genre-spellings.md) | Current |
+| D-047 | 2026-12-21 | [A macOS alias is followed to its file when saving tags](047-follow-mac-alias.md) | Current |
+| D-048 | 2026-12-21 | [A held original is kept, and reported as needing a person, when the new file changed and there is no Trash](048-hold-kept-when-the-new-file-changed.md) | Current |
+| D-049 | 2026-12-21 | [Windows locks leave content readable; a set is never split; recovery goes on past a failed record](049-windows-locks-and-recovery-that-goes-on.md) | Superseded in part by D-050 |
+| D-050 | 2026-12-21 | [Undoing a promoted set is honest about several-name originals; recovery counts as called even with a record left](050-set-rollback-and-recovery-called-not-clean.md) | Current |

@@ -4,6 +4,9 @@
 // JSON path extraction and value conversion.
 // Extracted from MeedyaDL tag_registry.rs.
 
+use time::format_description::well_known::Rfc3339;
+use time::{Date, Month, OffsetDateTime, UtcOffset};
+
 use crate::tag_registry::TagValueType;
 
 /// Extract a value from a `serde_json::Value` using a dot-separated path.
@@ -41,16 +44,17 @@ pub fn extract_json_value(json: &serde_json::Value, path: &str) -> Option<serde_
 
 /// Convert a JSON value to a UTF-8 string according to `TagValueType` rules.
 ///
-/// Returns `None` if the value cannot be converted (null, wrong type, empty array).
+/// Returns `None` if the value cannot be converted (null, wrong type, empty
+/// array). A JSON object or array is never turned into text by the `String`
+/// type: a `{"url": ...}` object must not end up in a file as JSON.
 pub fn value_to_string(value: &serde_json::Value, value_type: &TagValueType) -> Option<String> {
     match value_type {
-        TagValueType::String => value.as_str().map(ToString::to_string).or_else(|| {
-            if value.is_null() {
-                None
-            } else {
-                Some(value.to_string())
-            }
-        }),
+        TagValueType::String => match value {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Some(value.to_string()),
+            _ => None,
+        },
+        TagValueType::UtcDateTime => value.as_str().and_then(normalise_utc_datetime),
         TagValueType::Bool => value.as_bool().map(|b| b.to_string()),
         TagValueType::U32 | TagValueType::U64 => value.as_u64().map(|n| n.to_string()),
         TagValueType::Array => {
@@ -68,6 +72,50 @@ pub fn value_to_string(value: &serde_json::Value, value_type: &TagValueType) -> 
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string),
     }
+}
+
+/// Turn a date or date-time into UTC `YYYY-MM-DDTHH:MM:SSZ`.
+///
+/// - A time with an offset is converted to UTC (`T`, `t` or a space may
+///   separate the date from the time).
+/// - Fractions of a second are dropped.
+/// - A date with no time (`YYYY-MM-DD`) becomes midnight UTC.
+/// - Anything else, including a time with no offset and a moment whose UTC
+///   year falls outside 0000-9999, gives `None`.
+pub fn normalise_utc_datetime(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let utc = match raw.as_bytes().get(10) {
+        Some(b'T' | b't' | b' ') => OffsetDateTime::parse(raw, &Rfc3339)
+            .ok()?
+            .checked_to_offset(UtcOffset::UTC)?,
+        _ => parse_date_only(raw)?.midnight().assume_utc(),
+    };
+    if !(0..=9999).contains(&utc.year()) {
+        return None;
+    }
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second()
+    ))
+}
+
+/// `YYYY-MM-DD`; month and day may be one or two digits.
+fn parse_date_only(s: &str) -> Option<Date> {
+    let mut parts = s.split('-');
+    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+    let digits = |p: &str, min: usize, max: usize| {
+        (min..=max).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())
+    };
+    if parts.next().is_some() || !digits(y, 4, 4) || !digits(m, 1, 2) || !digits(d, 1, 2) {
+        return None;
+    }
+    let month = Month::try_from(m.parse::<u8>().ok()?).ok()?;
+    Date::from_calendar_date(y.parse().ok()?, month, d.parse().ok()?).ok()
 }
 
 #[cfg(test)]
@@ -171,5 +219,58 @@ mod tests {
             value_to_string(&json!(["Pop", "Music"]), &TagValueType::FirstOfArray),
             Some("Pop".into())
         );
+    }
+
+    #[test]
+    fn string_type_never_writes_json_text() {
+        let t = TagValueType::String;
+        assert!(value_to_string(&json!({"url": "https://x"}), &t).is_none());
+        assert!(value_to_string(&json!(["1"]), &t).is_none());
+        assert_eq!(value_to_string(&json!(7), &t), Some("7".into()));
+        assert_eq!(value_to_string(&json!(true), &t), Some("true".into()));
+    }
+
+    #[test]
+    fn utc_datetime_table() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("2026-11-17T04:12:35Z", Some("2026-11-17T04:12:35Z")),
+            ("2026-11-17t04:12:35z", Some("2026-11-17T04:12:35Z")),
+            ("2026-11-17 04:12:35+00:00", Some("2026-11-17T04:12:35Z")),
+            // offsets are converted, across a day and a year boundary
+            ("2024-03-01T10:00:00+01:00", Some("2024-03-01T09:00:00Z")),
+            ("2025-12-31T23:30:00-01:30", Some("2026-01-01T01:00:00Z")),
+            // fractions of a second are dropped, not rounded
+            (
+                "2026-11-17T04:12:35.999999999Z",
+                Some("2026-11-17T04:12:35Z"),
+            ),
+            ("2026-11-17T04:12:35.5+02:00", Some("2026-11-17T02:12:35Z")),
+            // date only
+            ("2024-03-01", Some("2024-03-01T00:00:00Z")),
+            ("2024-3-1", Some("2024-03-01T00:00:00Z")),
+            ("  2024-03-01  ", Some("2024-03-01T00:00:00Z")),
+            // unreadable
+            ("", None),
+            ("yesterday", None),
+            ("2024-13-01", None),
+            ("2024-02-30", None),
+            ("2024-03-01T10:00:00", None),
+            ("2024-03-01_10:00:00Z", None),
+            ("2024-03", None),
+            ("24-03-01", None),
+            (r#"["123"]"#, None),
+            // past the year 9999, as written or once converted
+            ("10000-01-01", None),
+            ("+10000-01-01T00:00:00Z", None),
+            ("9999-12-31T23:30:00-01:00", None),
+        ];
+        for (input, want) in cases {
+            assert_eq!(
+                normalise_utc_datetime(input).as_deref(),
+                *want,
+                "input {input:?}"
+            );
+        }
+        assert!(value_to_string(&json!(20240301), &TagValueType::UtcDateTime).is_none());
     }
 }

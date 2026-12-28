@@ -15,6 +15,7 @@ use lofty::config::WriteOptions;
 use lofty::file::TaggedFile;
 use lofty::prelude::*;
 use lofty::tag::{Tag, TagType};
+use meedya_metadata::{PendingRetry, SaveFailure, SaveSettings};
 
 /// Read/edit/save handle for a single audio (or video) file.
 ///
@@ -41,21 +42,62 @@ impl TagFile {
     }
 
     /// Save back to the original path. Preserves foreign frames.
+    ///
+    /// The change is made on a copy, the copy is read back and its audio
+    /// compared with the original's, and only then does it replace the file
+    /// (SAFE-FILE-WRITING rule A). A file that cannot be saved safely, for
+    /// example a FLAC with no room for the tags, is refused and left as it
+    /// was. Use [`TagFile::save_with`] to pass the app's settings.
     pub fn save(&mut self) -> Result<(), String> {
         self.save_to(&self.path.clone())
     }
 
-    /// Save to a different path.
+    /// Save to a different path, which must already exist.
     pub fn save_to(&mut self, dest: &Path) -> Result<(), String> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dest)
-            .map_err(|e| format!("Failed to open {} for write: {}", dest.display(), e))?;
-        let mut file = file;
-        self.inner
-            .save_to(&mut file, WriteOptions::default())
-            .map_err(|e| format!("Failed to save tags to {}: {}", dest.display(), e))
+        self.save_to_with(dest, &SaveSettings::default(), None)
+    }
+
+    /// [`TagFile::save`] with the app's folders, record store and retry limits.
+    /// A failure says what happened and whether trying again later is worth it.
+    pub fn save_with(
+        &mut self,
+        settings: &SaveSettings<'_>,
+        previous: Option<&PendingRetry>,
+    ) -> Result<(), String> {
+        self.save_to_with(&self.path.clone(), settings, previous)
+    }
+
+    fn save_to_with(
+        &mut self,
+        dest: &Path,
+        settings: &SaveSettings<'_>,
+        previous: Option<&PendingRetry>,
+    ) -> Result<(), String> {
+        let inner = &self.inner;
+        meedya_metadata::save_with_change(
+            dest,
+            settings,
+            previous,
+            &mut |copy| {
+                inner
+                    .save_to_path(copy, WriteOptions::default())
+                    .map_err(|e| e.to_string())
+            },
+            Some(&|copy| {
+                // By content: the copy's own name says nothing of its type.
+                lofty::probe::Probe::open(copy)
+                    .and_then(|probe| probe.guess_file_type()?.read())
+                    .map(|_| ())
+                    .map_err(|e| format!("the saved file cannot be read: {e}"))
+            }),
+        )
+        .map_err(|failure| {
+            format!(
+                "Failed to save tags to {}: {}",
+                dest.display(),
+                explain(failure)
+            )
+        })
     }
 
     /// Read access to the file's primary tag (e.g., ID3v2 for MP3, ilst for MP4).
@@ -96,5 +138,17 @@ impl TagFile {
 
     pub fn inner_mut(&mut self) -> &mut TaggedFile {
         &mut self.inner
+    }
+}
+
+/// What a failed save says, in words.
+fn explain(failure: SaveFailure) -> String {
+    match failure {
+        SaveFailure::RetryLater { error, .. } | SaveFailure::Final { error, .. } => {
+            error.to_string()
+        }
+        SaveFailure::Cancelled { .. } => "the save was cancelled".into(),
+        // A failure kind added later is still shown, never hidden.
+        other => format!("{other:?}"),
     }
 }

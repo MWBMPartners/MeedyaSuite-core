@@ -165,14 +165,7 @@ pub fn decode_file(path: &Path, max_duration_seconds: f64) -> Result<DecodedAudi
         match decoder.decode(&packet) {
             Ok(decoded) => {
                 let num_frames = decoded.frames();
-                if sample_buf.is_none()
-                    || sample_buf
-                        .as_ref()
-                        .is_some_and(|b| b.capacity() < num_frames)
-                {
-                    let spec = *decoded.spec();
-                    sample_buf = Some(SampleBuffer::new(num_frames as u64, spec));
-                }
+                ensure_capacity(&mut sample_buf, num_frames, *decoded.spec());
                 if let Some(ref mut buf) = sample_buf {
                     buf.copy_interleaved_ref(decoded);
                     let interleaved = buf.samples();
@@ -211,6 +204,23 @@ pub fn decode_file(path: &Path, max_duration_seconds: f64) -> Result<DecodedAudi
         analysed_seconds,
         truncated,
     })
+}
+
+/// Make sure `buf` can hold `frames` frames of interleaved audio. A
+/// `SampleBuffer`'s capacity counts individual SAMPLES, a frame having one per
+/// channel, so the size needed is frames times channels: comparing against the
+/// frame count alone left the buffer too small for a later, larger packet of
+/// multichannel audio, and copying into it panicked.
+fn ensure_capacity(
+    buf: &mut Option<SampleBuffer<f32>>,
+    frames: usize,
+    spec: symphonia::core::audio::SignalSpec,
+) {
+    let samples = frames.saturating_mul(spec.channels.count());
+    if buf.as_ref().is_none_or(|b| b.capacity() < samples) {
+        // `SampleBuffer::new` takes frames, and sizes itself by channels.
+        *buf = Some(SampleBuffer::new(frames as u64, spec));
+    }
 }
 
 #[cfg(test)]
@@ -351,5 +361,22 @@ mod tests {
         let _probe = symphonia::default::get_probe();
         let _codecs = symphonia::default::get_codecs();
         let _opts = MediaSourceStreamOptions::default();
+    }
+
+    #[test]
+    fn a_later_larger_packet_of_multichannel_audio_grows_the_buffer() {
+        use symphonia::core::audio::{Channels, SignalSpec};
+        let spec = SignalSpec::new(44_100, Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+        let mut buf = None;
+        ensure_capacity(&mut buf, 10, spec);
+        assert_eq!(buf.as_ref().map(SampleBuffer::<f32>::capacity), Some(20));
+        // 15 frames of two channels need 30 samples: more than the 20 held,
+        // although 15 frames is fewer than 20.
+        ensure_capacity(&mut buf, 15, spec);
+        assert!(buf.as_ref().unwrap().capacity() >= 30);
+        // A smaller packet keeps the buffer.
+        let kept = buf.as_ref().unwrap().capacity();
+        ensure_capacity(&mut buf, 4, spec);
+        assert_eq!(buf.as_ref().unwrap().capacity(), kept);
     }
 }

@@ -1,21 +1,15 @@
 # MeedyaSuite-core — Project Context
 
-> Snapshot maintained for Claude Code sessions. Reflects the actual state of `main`, not aspirational state.
-> Last updated: 2026-10-05 (test counts after revision 11); before that 2026-10-04 (after revision 10); before that 2026-09-28 — `meedya-lyrics` and `meedya-metadata` brought into line with policy
-> **MWBM-MEDIA-LANG** (the shared `meedya-lang` crate's LANG-002/LANG-003/TRACK-070 rules):
-> `embed::DEFAULT_LANGUAGE` no longer guesses English, `xml:lang` is read through the shared
-> reader, and `CommonTag::Language` is written per format instead of passed through unchanged.
-> Workspace and per-crate test counts re-measured. All of this is on branch
-> `feature/bcp47-language-policy` — not yet merged into `feature/work-in-progress`, so treat the
-> counts here as "workspace state including that branch", not as `feature/work-in-progress`
-> itself, until the two are reconciled. Previous note: 2026-09-28 (earlier the same day) — the
-> workspace and per-crate test counts and the crate table below first came to include the
-> **`meedya-lang`** crate itself (shared implementation of the policy). Earlier still: 2026-09-23
-> — standing rules re-issued (see CLAUDE.md); no code change since 2026-09-09,
-> when the **`meedya-audio-analysis`** crate (tempo + key, #16) landed. Earlier: 2026-09-01
-> branch-consolidation pass — four WIP branches merged into `feature/work-in-progress`. See
-> [HANDOFF.md](HANDOFF.md) §0 for in-flight state and [HISTORY.md](HISTORY.md) for the
-> narrative.
+> Snapshot maintained for Claude Code sessions. Reflects the state of branch
+> `work/safe-new-file-writing`, which holds main (with its safe saving) and
+> `feature/work-in-progress` (with the language rules) brought together, plus the new
+> `publish` area (#125). It is not `main` itself.
+> Last updated: 2026-12-21. Test counts measured that day on macOS with
+> `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1358 passing with default
+> features, 1548 with `--all-features` on the Linux CI machine (this Mac runs 8 more: 1366 and 1556; one test is
+> ignored). Windows: not measured. Per crate (`--all-features`): see the line under
+> the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
+> [HISTORY.md](HISTORY.md) for the narrative.
 
 ## What this repo is
 
@@ -35,8 +29,8 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 |---|---|---|---|
 | [meedya-analysis-block](../crates/meedya-analysis-block/) | `.meedyameta` chapter-analysis block (compressed, keyed-check sealed, not encryption) + helper program; key supplied at build time, never in the repo | **Implemented (new, not yet reviewed)** | 14 |
 | [meedya-codecs](../crates/meedya-codecs/) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, classification, FFprobe + MediaInfo integration | **Implemented** | 47 |
-| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 255 |
-| [meedya-tags-extended](../crates/meedya-tags-extended/) | Multi-format DJ metadata (lofty). `ExtendedTags`/`MusicalKey`/`CuePoint`/`LoopPoint`/`BeatGrid`. Standard BPM+key+comment + Mixed In Key reader (`mik`). Other proprietary readers pending. | **Implemented (foundation + MIK)** | 180 |
+| [meedya-metadata](../crates/meedya-metadata/) | Two coexisting tag I/O surfaces: `lofty`-backed (multi-format) and `mp4ameta`-backed (sandbox-safe). Tag registry, JSON path extraction, codec ID tags, playback bounds, cross-repo `identifier_types` registry (#65). | **Implemented** | 631 (673 with `--all-features`) |
+| [meedya-tags-extended](../crates/meedya-tags-extended/) | Multi-format DJ metadata (lofty). `ExtendedTags`/`MusicalKey`/`CuePoint`/`LoopPoint`/`BeatGrid`. Standard BPM+key+comment + Mixed In Key reader (`mik`). Other proprietary readers pending. | **Implemented (foundation + MIK)** | 183 |
 | [meedya-library-import](../crates/meedya-library-import/) | External library ingestion: iTunes XML, CUE sheets. Emits normalized `LibraryEntry` records. | **Implemented** | 30 |
 | [meedya-lyrics](../crates/meedya-lyrics/) | LRCLIB client, LRC parser/writer, sidecar I/O, plain-text and SYLT tag-embed. | **Implemented** | 157 |
 | [meedya-providers](../crates/meedya-providers/) | Provider framework: traits, capabilities, rate limiting, credentials, cover art, fuzzy match scoring, Lucene/Solr query escaping (`lucene`). In-repo `MetadataProvider` impls (feature-gated): MusicBrainz, Spotify, Apple Music, Deezer, TMDB, TheTVDB, OMDb, Apple TV, iTunes Store, Apple Podcasts, ISRC, EIDR, ISWC. | **Implemented** | 59 (201 all-features) |
@@ -46,11 +40,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 959 tests with default features, 1106 with `--all-features`** (the CI configuration) on `feature/bcp47-language-policy`. All passing, 0 failing.
+**Total: 1358 tests with default features, 1548 with `--all-features`** (the CI configuration), on the Linux CI machine, on `work/safe-new-file-writing`; macOS runs 8 more (1366 and 1556). One test is ignored. Windows: not measured.
 
-> **Measured, not carried forward.** From `cargo test --workspace [--all-features] --locked` run on 2026-10-05, after the fixes for Codex's review of revision 11 of policy MWBM-MEDIA-LANG (revision 12: `meedya-metadata` +14 tests, 269 measured on its own with and without `--all-features`; no other crate changed). Before that: 931 / 1078 (after Codex's catch-up review of revisions 8–10, 2026-10-05); 913 / 1060 (after the stand-in review of revision 9, 2026-10-04); 877 / 1024 (after the stand-in review of revision 8, 2026-09-28). Earlier measurements on 2026-09-28: 853 / 1000 (after Codex's review of revisions 5–7), 837 / 984 (after the stand-in review of revision 6), 812 / 959 (after the stand-in review of revision 5), 796 / 943 (after Codex's review r7), 780 / 927 (after policy revision 4), 736 / 883 (after bringing `meedya-lyrics` and `meedya-metadata` into line with the policy), 716 / 863 (after adding `meedya-lang`); before `meedya-lang`, 644 / 791. Earlier revisions accumulated a narrative of incremental deltas (466 → 511 → 533 → 546 → 664) that had drifted from reality. Doc-count drift is this repo's chronic failure mode: **only ever write a number you just measured.** CI guarding is tracked in issue #71.
+> **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-audio-analysis` 67 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 157 · `meedya-metadata` 269 · `meedya-providers` 201 · `meedya-tags-extended` 180 (sum 1106). `meedya-providers` measures 59 with default features (provider impls are feature-gated), `meedya-fingerprint` 12; with default features the per-crate figures sum to 959.
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (adds up to 1556 on macOS, 1548 on the Linux CI machine).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -64,10 +58,18 @@ Public surface: `AudioCodec` (42+ variants), `VideoCodec` (21+), `ContainerForma
 
 Two surfaces coexist by design:
 
-- **`lofty`-backed**: `common_tags` (CommonTag enum — `#[non_exhaustive]` as of #65/0.2.0, STANDARD_NAMESPACES), `tag_io` (read_tags, write_tags, write_registry_tags, write_acoustid_tags, write_replaygain_tags, TagMap), `tag_registry` (TagDefinition, TagRegistry, TagScope, TagValueType, AtomTarget), `json_path`. **`CommonTag::Language` follows policy MWBM-MEDIA-LANG's TRACK-070** (feature/bcp47-language-policy): `write_tags` reads the caller's value with `meedya-lang`'s LANG-002 reader first — ID3v2 (no full-tag field) gets the ISO 639-2 terminology code or `und`; every other format gets the canonical BCP 47 tag or the original text, unchanged, when unrecognised. `read_tags` is unchanged (raw text); a reader MUST pass it through `meedya_lang::from_legacy_three_letter` before treating it as a language.
+- **`lofty`-backed**: `common_tags` (CommonTag enum, STANDARD_NAMESPACES), `tag_io` (read_tags, write_tags, write_registry_tags, write_acoustid_tags, write_replaygain_tags, TagMap), `tag_registry` (TagDefinition, TagRegistry, TagScope, TagValueType, AtomTarget), `json_path`.
+- **`mp4ameta`-backed (sandbox-safe)**: `registry` (TAG_REGISTRY static loaded from [tags.toml](../crates/meedya-metadata/tags.toml)), `writer` (`write_tags_from_registry`, `fill_standard_atom`, `write_local_tags`, `extract_isrc_from_vendor`), `codec_tags` (CodecKind enum + per-codec writers), `playback_bounds` (`set_playback_start/stop`, `get_playback_*_ms`, `clear_*`).
 - **`template`** (#47) — filename template engine (`Template`, `TemplateError`, `TagSource` trait), root re-exported. `{name}` placeholders, `|`-piped transforms (sanitize/ascii/lower/upper/title/trim/round/fallback:VAR/max:N), `:NN` width specifiers.
 - **`identifier_types`** (#65) — cross-repo identifier-type registry loaded from [identifier_types.toml](../crates/meedya-metadata/identifier_types.toml) (scope→slug→validation vocabulary; DATA, not an enum). `IdentifierType`/`IdentifierScope`/`IdentifierStatus`/`IdentifierValidation`; `identifier_types()`/`identifier_type()`/`active_identifier_slugs()`; raw artifact re-exported as `IDENTIFIER_TYPES_TOML`. Guard-held: `crates/meedya-metadata/tests/identifier_registry_guard.rs` declares the expected active/reserved slug sets and fails CI if the artifact drifts from that declaration or from `CommonTag::identifier_slug()`.
-- **`mp4ameta`-backed (sandbox-safe)**: `registry` (TAG_REGISTRY static loaded from [tags.toml](../crates/meedya-metadata/tags.toml)), `writer` (`write_tags_from_registry`, `write_local_tags`, `extract_isrc_from_vendor`), `codec_tags` (CodecKind enum + per-codec writers), `playback_bounds` (`set_playback_start/stop`, `get_playback_*_ms`, `clear_*`).
+- **Language rules** (policy MWBM-MEDIA-LANG, TRACK-070): `CommonTag::Language` goes through `meedya-lang` before it is written (ID3v2: ISO 639-2 code or `und`; other formats: canonical BCP 47 tag; an unrecognised changed value refuses the whole call). `read_tags` returns raw text; readers pass it through `meedya_lang::from_legacy_three_letter`.
+- **Master tag list** (#115, schema 2): `tags.toml` is the one list for every MeedyaSuite app ([docs/tags.md](../docs/tags.md)); `names` holds the name constants; `migration` is the binding rule for moving old names, with the writer hook `edit_tags` / `edit_tags_with` (one confirmed save per file). A platform's tags are written only from a `PlatformItem` it returned.
+
+**Checking new files** (#125, D-032): `check` (results, depths, retries; always built) and `FfmpegChecker` (feature `ffmpeg`, runs the app's FFmpeg; `check-ffmpeg` on `meedya-core`). Reads files only. Rules: [docs/checking.md](../docs/checking.md).
+
+**Replacing a damaged file** (#125, D-033): `replace_with_checked` swaps in a checked copy only while the file is unchanged; the old content is not kept. [docs/tags.md](../docs/tags.md#replacing-a-damaged-file).
+
+**Saving** (D-015 to D-018 and D-022 to D-031, binding): never in place; one cross-process lock per file; `hard_links` replaces every name of a hard-linked file or none; `leftovers` cleans up temporaries; apps supply `SaveSettings` ([docs/tags.md](../docs/tags.md#how-saving-works)).
 
 **Adding a new tag**: edit `tags.toml`, zero Rust changes (PROMPTS.md has the template). **Adding a new identifier type**: edit `identifier_types.toml` + update the expected-slug guard, zero other Rust changes.
 
@@ -166,8 +168,8 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 
 ```bash
 cargo build --workspace          # all 12 crates
-cargo test  --workspace          # 959 tests
-cargo test  --workspace --all-features   # 1106 tests (the CI configuration)
+cargo test  --workspace          # 1358 tests
+cargo test  --workspace --all-features   # 1548 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```

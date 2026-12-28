@@ -32,7 +32,7 @@
   than allowed to lose data: ID3v2 language frames that cannot be merged safely (including an
   old `TLA` frame inside an ID3v2.4 tag, and language frames spread over more than one ID3v2
   tag or ID3 chunk — since revision 10, ANY language frame in a file with two or more such tags),
-  and — since revision 9 — any M4A save whose checked copy (made on a temporary file and
+  and — since revision 9, RETIRED 21 Dec 2026 (the old route `mp4_save_check` / `mp4_file_check` is gone; every save now goes through `safe_save`, see docs/tags.md) — any M4A save whose checked copy (made on a temporary file and
   compared with the original: its tags atom by atom in `mp4_save_check`, and since revision 10
   the whole file — audio, chunk offsets, every other atom — in `mp4_file_check`) would change
   anything not asked for or not store exactly what the caller gave (#102, #103). Fragmented

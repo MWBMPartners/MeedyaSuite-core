@@ -59,6 +59,10 @@ pub struct ProviderCapabilities {
 
 /// Core trait for all metadata providers.
 #[async_trait::async_trait]
+#[allow(
+    clippy::double_must_use,
+    reason = "async_trait adds #[must_use] to each async method; the Result it returns is already must-use"
+)]
 pub trait MetadataProvider: Send + Sync {
     /// Unique identifier for this provider (e.g., "musicbrainz", "tmdb").
     fn id(&self) -> &str;

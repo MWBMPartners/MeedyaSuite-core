@@ -930,11 +930,13 @@ fn frame_values(content: &[u8], major: u8, budget: &mut Budget) -> Result<Vec<St
 /// (each value of a list may start with its own) is dropped, as lofty
 /// drops it.
 fn utf16(bytes: &[u8], big_endian: bool) -> Result<String, String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("one of those frames is UTF-16 text of an odd number of bytes".to_string());
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter(|pair| !matches!(pair, [0xFF, 0xFE] | [0xFE, 0xFF]))
         .map(|pair| {
             if big_endian {
