@@ -11,11 +11,11 @@ MeedyaSuite-core is the **shared core library** for all MeedyaSuite applications
 - **Repository**: https://github.com/MWBMPartners/MeedyaSuite-core
 - **License**: MIT
 - **Language**: Rust, edition 2021
-- **Workspace**: 11 crates
+- **Workspace**: 13 crates
 
 ## Architecture (high-level)
 
-Rust workspace, 12 crates, 1358 tests (1548 with `--all-features`). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
+Rust workspace, 13 crates, 1399 tests (1589 with `--all-features`; measured on macOS, 2026-12-28). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
 
 ### Consumption paths
 
@@ -231,8 +231,8 @@ Append a dated entry to [HISTORY.md](HISTORY.md) at the end of any substantial s
 
 ```bash
 cargo build --workspace
-cargo test  --workspace                       # 1358 tests
-cargo test  --workspace --all-features        # 1548 tests (the CI configuration)
+cargo test  --workspace                       # 1399 tests
+cargo test  --workspace --all-features        # 1589 tests (the CI configuration)
 cargo test  -p meedya-tags-extended           # single crate
 cargo doc   --workspace --no-deps --open      # exhaustive auto-generated docs
 ```
@@ -255,6 +255,7 @@ See [PROMPTS.md → Adding a new workspace crate](PROMPTS.md#adding-a-new-worksp
 Cargo.toml                          # Workspace root + shared dependencies
 crates/
   meedya-codecs/                    # Codec/container/HDR/spatial enums + detection
+  meedya-composition/               # PROVISIONAL several-video-tracks model (issue #161)
   meedya-core/                      # Facade with feature flags
   meedya-db/                        # MeedyaDB API client + media models
   meedya-fingerprint/               # AcoustID + ReplayGain

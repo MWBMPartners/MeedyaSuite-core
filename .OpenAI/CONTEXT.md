@@ -6,7 +6,7 @@
 
 ## What this is
 
-A Rust library (11 crates, a "workspace") shared by the MeedyaSuite apps — MeedyaDL,
+A Rust library (13 crates, a "workspace") shared by the MeedyaSuite apps — MeedyaDL,
 MeedyaManager, MeedyaConverter and others. It has **no web server and no web API**; partner apps
 use it as a code dependency. Its contract with those apps is [`docs/API.md`](../docs/API.md).
 

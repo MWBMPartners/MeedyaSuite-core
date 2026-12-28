@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-28 (new provisional crate `meedya-composition`, issue #161 slice 1; counts re-measured on macOS; before it 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked)). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -16,6 +16,7 @@
 - [Crate APIs](#crate-apis)
   - [`meedya-analysis-block`](#meedya-analysis-block)
   - [`meedya-codecs`](#meedya-codecs)
+  - [`meedya-composition`](#meedya-composition)
   - [`meedya-core`](#meedya-core)
   - [`meedya-db`](#meedya-db)
   - [`meedya-audio-analysis`](#meedya-audio-analysis)
@@ -41,7 +42,8 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 |---|---|---|---|
 | `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 18 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
-| `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included) | 0 | Stable |
+| `meedya-composition` | `id`, `rational`, `native`, `model`, `validate`, `json` (provisional model of several video tracks; opt-in `composition` feature on `meedya-core`) | 33 | Provisional — specification not yet reviewed (#161) |
+| `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included; `composition` opt-in) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
 | `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 68 | Experimental |
 | `meedya-fingerprint` | `acoustid`, `chromaprint` (feature-gated, non-default), `replaygain` | 17 | Stable |
@@ -52,13 +54,13 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1358 tests** with default features, **1548** with `--all-features` (the CI configuration), on the Linux CI machine; macOS runs 8 more (1366 and 1556), because 8 tests exist only there. Nothing fails where it was measured, and one test is ignored. Windows: not measured here.
+**Total: 1399 tests** with default features, **1589** with `--all-features` (the CI configuration), measured on macOS on 2026-12-28. Nothing failed. The Linux CI machine was not measured here (earlier measurements showed 8 tests that exist only on macOS). Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1556 on macOS, 1548 on the Linux CI machine). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1358 on the Linux CI machine.
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 33 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1589 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1399 on macOS.
 
 ---
 
@@ -143,6 +145,19 @@ let is_compatible = ContainerFormat::M4a.supports_audio_codec(AudioCodec::Alac);
 ```
 
 ---
+
+### `meedya-composition`
+
+**PROVISIONAL.** A model of several video tracks in one file: *alternates* (camera angles, one shown at a time) and *compositions* (tracks shown together on a canvas: picture-in-picture, side by side, a grid). Built for issue #161, slice 1; the shared specification (MeedyaSuite-specs #17) is not yet reviewed, so names and the JSON layout may change. Opt-in through `meedya-core`'s `composition` feature (in `full`, not in `default`). Unrelated to `meedya_lang::presentation`, which only orders language menus. Reads and writes bytes only: no files, no media, no rotation, opacity, cropping or timing.
+
+- **Ids:** `AssetId`, `TrackId`, `GroupId`, `CompositionId` (1 to 128 ASCII letters, digits, `. _ - :`; `new` or `TryFrom<String>`).
+- **`Rational`:** exact fraction in lowest terms, bottom number 1 to 2^32; JSON text `"1920"` or `"2973/2"`. Never floating point.
+- **Native facts:** `NativeTrackId` (`Mp4`, `Matroska` with `TrackUID` as decimal text, `MpegTs`, `Rendition`), `Mp4TrackHeader` (raw `tkhd` values, never tidied; only flags `0x1` and `0x2` are read), `RawField`, `Provenance` (`is_actionable()` false for `Archival` and `Unknown`).
+- **Model:** `VideoPresentation { schema_version, assets, tracks, alternate_groups, compositions, default_composition }`, `Asset`, `VideoTrack`, `AlternateGroup`, `Composition { canvas, views }` (views are **back to front**), `View { source, rect, fit }`, `ViewSource`, `Rect`, `Canvas`, `Fit`. Public structs are `#[non_exhaustive]` (build with `new`); six levels keep unknown fields (`unknown_fields()`).
+- **Checking:** `VideoPresentation::validate() -> Validation { errors: Vec<ModelError>, warnings: Vec<ModelWarning> }`; each has a stable `code()`. Limits are public constants (`MAX_TRACKS` and so on). One slot (a group, or a track outside any group) may be shown once per composition.
+- **JSON:** `from_json`, `from_json_unchecked`, `to_json`, `DocumentError`, `SCHEMA_VERSION` (1), `MAX_DOCUMENT_BYTES` (1 MiB). An unsupported version (including 0) is refused; keep the original bytes.
+- Known limit: an unknown whole number above 2^64-1 in a kept unknown field becomes a decimal in `serde_json`.
+- Plan and rules: `docs/plans/issue-161-multiview-plan.md`. Decision: D-051.
 
 ### `meedya-core`
 

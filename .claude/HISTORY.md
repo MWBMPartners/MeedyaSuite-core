@@ -1061,3 +1061,13 @@ it holds only numbers; a block that passes its check is still untrusted.
   rejects `webpki-roots` (CDLA-Permissive-2.0) and reports advisories in other crates' dependencies.
 - Deferred: only one key id is readable per build (rotation means a rescan, by design).
 
+---
+
+## 2026-12-28 — `meedya-composition` crate, slice 1 of issue #161 (branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built from section 3 of `docs/plans/issue-161-multiview-plan.md` (planned by Opus, built by Sonnet). New provisional crate `crates/meedya-composition`: ids, exact `Rational`, native track ids and raw MP4 `tkhd` evidence, the document model (assets, tracks, alternates groups, compositions of back-to-front views), `validate()` with stable error and warning codes and public limits, and size-limited JSON that keeps unknown fields at six levels. Opt-in `composition` feature on `meedya-core` (in `full`, not `default`). Decision D-051 (applied from the plan, not an owner answer).
+
+- The plan's sketches were not compiled; changes made to compile and to behave as the rules say: a view whose reference is unknown is skipped for the same-slot check (the unknown reference is the reported fault); the outside-canvas check compares sums with checked integer arithmetic, no floating point; `to_json` also refuses a document whose `schema_version` is not 1.
+- Measured on macOS, 2026-12-28: `cargo test --workspace` 1399, `--all-features` 1589, 0 failing (the new crate: 33). Clippy with `-D warnings` and `cargo fmt` clean.
+- Deferred: everything in slices 2 to 10 of the plan; a Linux count was not measured.
+

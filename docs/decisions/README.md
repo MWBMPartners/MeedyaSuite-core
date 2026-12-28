@@ -63,3 +63,4 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-048 | 2026-12-21 | [A held original is kept, and reported as needing a person, when the new file changed and there is no Trash](048-hold-kept-when-the-new-file-changed.md) | Current |
 | D-049 | 2026-12-21 | [Windows locks leave content readable; a set is never split; recovery goes on past a failed record](049-windows-locks-and-recovery-that-goes-on.md) | Superseded in part by D-050 |
 | D-050 | 2026-12-21 | [Undoing a promoted set is honest about several-name originals; recovery counts as called even with a record left](050-set-rollback-and-recovery-called-not-clean.md) | Current |
+| D-051 | 2026-12-28 | [The multiview layout model starts as a provisional crate of its own, `meedya-composition`](051-multiview-layout-model-first-slice.md) | Current |
