@@ -1,0 +1,14 @@
+[package]
+name = "meedya-composition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MeedyaSuite Core — provisional model of several video tracks in one file (alternates, picture-in-picture, grids)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

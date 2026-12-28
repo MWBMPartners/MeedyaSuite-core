@@ -24,14 +24,19 @@ library-import = ["dep:meedya-library-import"]
 # and the frequency-analysis library, which a consumer that only wants tags
 # should not have to compile.
 audio-analysis = ["dep:meedya-audio-analysis"]
+# Several video tracks in one file (alternates, picture-in-picture, grids).
+# Deliberately NOT in `default` while its specification (MeedyaSuite-specs #17)
+# is unreviewed; the model is provisional (issue #161).
+composition = ["dep:meedya-composition"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }
 meedya-codecs = { workspace = true, optional = true }
 meedya-fingerprint = { workspace = true, optional = true }
 meedya-audio-analysis = { workspace = true, optional = true }
+meedya-composition = { workspace = true, optional = true }
 meedya-lyrics = { workspace = true, optional = true }
 meedya-providers = { workspace = true, optional = true }
 meedya-db = { workspace = true, optional = true }

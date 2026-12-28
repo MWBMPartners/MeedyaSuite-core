@@ -4,6 +4,7 @@ members = [
     "crates/meedya-analysis-block",
     "crates/meedya-audio-analysis",
     "crates/meedya-codecs",
+    "crates/meedya-composition",
     "crates/meedya-core",
     "crates/meedya-db",
     "crates/meedya-fingerprint",
@@ -94,6 +95,7 @@ fuzzy-matcher = "0.3"
 meedya-analysis-block = { path = "crates/meedya-analysis-block", version = "0.4.0" }
 meedya-audio-analysis = { path = "crates/meedya-audio-analysis", version = "0.4.0" }
 meedya-codecs = { path = "crates/meedya-codecs", version = "0.4.0" }
+meedya-composition = { path = "crates/meedya-composition", version = "0.4.0" }
 meedya-core = { path = "crates/meedya-core", version = "0.4.0" }
 meedya-db = { path = "crates/meedya-db", version = "0.4.0" }
 meedya-fingerprint = { path = "crates/meedya-fingerprint", version = "0.4.0" }

@@ -19,6 +19,9 @@
 //! - `audio-analysis` — tempo and musical key detection (opt-in: brings in
 //!   the audio decoder and frequency analysis, which a consumer that only
 //!   wants tags should not have to compile)
+//! - `composition` — PROVISIONAL model of several video tracks in one file
+//!   (alternates, picture-in-picture, grids); opt-in while its specification
+//!   is unreviewed (issue #161)
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,
@@ -44,6 +47,9 @@ pub use meedya_fingerprint as fingerprint;
 
 #[cfg(feature = "audio-analysis")]
 pub use meedya_audio_analysis as audio_analysis;
+
+#[cfg(feature = "composition")]
+pub use meedya_composition as composition;
 
 #[cfg(feature = "lyrics")]
 pub use meedya_lyrics as lyrics;
