@@ -474,7 +474,8 @@ class CheckCopiesTest(unittest.TestCase):
             self.assertEqual(self.run_checker(), 1)
             self.assertIn("could not read", self.err)
         finally:
-            os.chmod("hidden", 0o755)
+            # Owner-only is enough to let the temp folder be cleaned up.
+            os.chmod("hidden", 0o700)
 
     def test_in_a_git_checkout_only_tracked_files_are_searched(self):
         import subprocess
@@ -520,11 +521,13 @@ class CheckCopiesTest(unittest.TestCase):
 
     def test_update_keeps_file_permissions(self):
         checker = "copies/check_copies.py"
-        os.chmod(checker, 0o755)
-        os.chmod("copies/bcp47-language-data-v1.json", 0o644)
+        # Group-readable but never world-readable: the test only needs modes
+        # that differ from whatever a rewrite would produce.
+        os.chmod(checker, 0o750)
+        os.chmod("copies/bcp47-language-data-v1.json", 0o640)
         self.assertEqual(self.run_checker(["--update", COMMIT]), 0, self.err)
-        self.assertEqual(os.stat(checker).st_mode & 0o777, 0o755)
-        self.assertEqual(os.stat("copies/bcp47-language-data-v1.json").st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(checker).st_mode & 0o777, 0o750)
+        self.assertEqual(os.stat("copies/bcp47-language-data-v1.json").st_mode & 0o777, 0o640)
 
     def test_new_copies_are_not_owner_only(self):
         umask = os.umask(0o022)
