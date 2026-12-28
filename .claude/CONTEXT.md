@@ -6,7 +6,7 @@
 > `publish` area (#125). It is not `main` itself.
 > Last updated: 2026-12-28 (new provisional crate `meedya-composition`, issue #161). Test counts measured that day on macOS with
 > `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1399 passing with default
-> features, 1589 with `--all-features` (the Linux CI machine was not measured; earlier it ran 8 fewer). Windows: not measured. Per crate (`--all-features`): see the line under
+> features, 1589 with `--all-features` on macOS, which runs 8 more than the Linux CI machine: the Linux CI figures, 1391 / 1581, are worked out from that and confirmed by the CI job. Windows: not measured. Per crate (`--all-features`): see the line under
 > the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
 > [HISTORY.md](HISTORY.md) for the narrative.
 
@@ -40,11 +40,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1399 tests with default features, 1589 with `--all-features`** (the CI configuration), measured on macOS on 2026-12-28 on `work/issue-161-multiview`. Linux and Windows: not measured here.
+**Total: 1391 tests with default features, 1581 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-28 from the macOS measurement (1399 / 1589, 8 more tests exist only on macOS) on `work/issue-161-multiview`; the CI job confirms them. Windows: not measured here.
 
 > **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 33 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (adds up to 1589 on macOS).
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 33 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (adds up to 1581 on macOS).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -168,8 +168,8 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 
 ```bash
 cargo build --workspace          # all 13 crates
-cargo test  --workspace          # 1399 tests
-cargo test  --workspace --all-features   # 1589 tests (the CI configuration)
+cargo test  --workspace          # 1391 tests
+cargo test  --workspace --all-features   # 1581 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```

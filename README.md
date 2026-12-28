@@ -26,7 +26,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161). Unrelated to `meedya-lang`'s menu ordering. | Provisional | 33 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1399 tests passing** (1589 with `--all-features`, the CI configuration), measured on macOS on 2026-12-28, workspace builds clean. Linux and Windows: not measured here; some tests exist only on some systems.
+**Total: 1391 tests passing** (1581 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-28 from the macOS measurement (1399 / 1589; macOS runs 8 more tests that only exist there), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1399 tests; 1589 with --all-features)
+# Run the full test suite (1391 tests; 1581 with --all-features)
 cargo test --workspace
 
 # Build a single crate

@@ -112,7 +112,7 @@ expect fail "one stale total in one place: a command's comment in .claude/CLAUDE
     env DOC_COUNTS_ROOT="$copies" bash "$check" "$DEFAULT" "$ALL"
 
 fresh_copies
-change docs/API.md "and sum to ${DEFAULT} on macOS" "and sum to $((DEFAULT + 1)) on macOS"
+change docs/API.md "and sum to ${DEFAULT} on Linux" "and sum to $((DEFAULT + 1)) on Linux"
 expect fail "one stale total in one place: the per-crate sum in docs/API.md" \
     env DOC_COUNTS_ROOT="$copies" bash "$check" "$DEFAULT" "$ALL"
 
