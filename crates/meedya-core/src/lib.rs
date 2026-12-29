@@ -21,14 +21,17 @@
 //!   wants tags should not have to compile)
 //! - `composition` — PROVISIONAL model of several video tracks in one file
 //!   (alternates, picture-in-picture, grids) with exact timing (a time map per
-//!   track, a schedule per view; no speed change); opt-in while its
+//!   track, a schedule per view; no speed change) and stated links and labels
+//!   (which sound or subtitle track goes with which picture; language, roles,
+//!   fallback; never inferred); opt-in while its
 //!   specification is unreviewed (issue #161)
 //! - `composition-isobmff` — read-only MP4/MOV layout reader
 //!   (`composition::isobmff`; brand, `mvhd`, `tkhd`, `elst`, `tref`) and the
 //!   exact MP4/MOV position translation both ways
 //!   (`composition::mp4_translate`) and timing from the edit list
-//!   (`composition::mp4_timing`); opt-in, part of `full` (issue #161,
-//!   slices 2 to 4)
+//!   (`composition::mp4_timing`), and the sound and subtitle tracks, languages
+//!   and track-reference links of a file (`composition::mp4_links`); opt-in,
+//!   part of `full` (issue #161, slices 2 to 5)
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,

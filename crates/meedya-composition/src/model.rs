@@ -4,12 +4,15 @@
 //! The document: assets, tracks, alternates groups and compositions.
 //!
 //! Public structs are `#[non_exhaustive]` and built with `new`, then
-//! adjusted through their public fields. Seven of them (document, asset,
-//! track, group, composition, view, time map) keep fields this version does not know
+//! adjusted through their public fields. Ten of them (document, asset,
+//! track, group, composition, view, time map, companion track, track labels,
+//! link) keep fields this version does not know
 //! (see `unknown_fields`), so a newer file survives a read and write.
 
 use crate::id::{AssetId, CompositionId, GroupId, TrackId};
 use crate::json::SCHEMA_VERSION;
+use crate::labels::{CompanionTrack, TrackLabels};
+use crate::links::Link;
 use crate::native::{Mp4TrackHeader, NativeTrackId, Provenance, RawField};
 use crate::rational::Rational;
 use crate::time::{TimeMap, TimeRange};
@@ -65,6 +68,10 @@ pub struct VideoTrack {
     /// timing is **not stated**, not "starts at 0". Not written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_map: Option<TimeMap>,
+    /// Language, roles, title and the rest, when the file states them. `None`
+    /// means not stated. Not written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<TrackLabels>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -79,6 +86,7 @@ impl VideoTrack {
             mp4_header: None,
             raw: Vec::new(),
             time_map: None,
+            labels: None,
             extra: Extra::new(),
         }
     }
@@ -209,7 +217,7 @@ impl Rotation {
 }
 
 /// What a view shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ViewSource {
@@ -328,6 +336,17 @@ pub struct VideoPresentation {
     /// The composition to show first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_composition: Option<CompositionId>,
+    /// Sound, subtitle and other tracks. A separate list so a reader that
+    /// does not know it never mistakes one for a picture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_tracks: Vec<CompanionTrack>,
+    /// Groups of companion tracks: play at most one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_groups: Vec<AlternateGroup>,
+    /// Which track is the sound, subtitles and so on for which picture, and
+    /// which track stands in for another. Stated, never worked out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -342,6 +361,9 @@ impl VideoPresentation {
             alternate_groups: Vec::new(),
             compositions: Vec::new(),
             default_composition: None,
+            companion_tracks: Vec::new(),
+            companion_groups: Vec::new(),
+            links: Vec::new(),
             extra: Extra::new(),
         }
     }
