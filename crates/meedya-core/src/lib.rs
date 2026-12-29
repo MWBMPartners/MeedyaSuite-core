@@ -37,6 +37,13 @@
 //!   size, 3D) and their translation to the layout model
 //!   (`composition::mkv_translate`); never a layout, group or link; opt-in,
 //!   part of `full` (issue #161, slice 6)
+//! - `composition-output` — the capability table and output planning
+//!   (`composition::capability`, `composition::source_facts`,
+//!   `composition::output_plan`): what would happen to every item of a layout
+//!   document when written to MP4, MOV, Matroska or WebM (copied, translated,
+//!   kept as a record, lost, or needing an encode). Calculation only; no file
+//!   is read or written; never says a player works; opt-in, part of `full`
+//!   (issue #161, slice 7)
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,

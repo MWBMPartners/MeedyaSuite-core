@@ -38,6 +38,16 @@
 //! [`TagNote`]); `meedya-composition` depends on it, and it on no crate of
 //! ours (slice 5, issue #167; decision D-055).
 //!
+//! With feature `output-plan` (slice 7, issue #169; decision D-057), three
+//! modules plan an output **without touching a file**: `capability` (what each
+//! container can hold, as data, with where each entry comes from; nothing is
+//! authored and no player was measured), `source_facts` (what the source file
+//! said, for MP4/MOV and Matroska/WebM) and `output_plan` (`plan_output`:
+//! every item of the document and facts is kept, translated, kept as a record
+//! or dropped with a stated loss; a plan with a loss nobody allowed is
+//! *blocked*, and the blocked plan is the report; `validate_plan` checks the
+//! accounting).
+//!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!
 //! ## Rules
@@ -55,6 +65,8 @@
 //! 8. Links and labels are stated, never inferred; the sound, subtitle and
 //!    other tracks are in their own list, not among the video tracks.
 
+#[cfg(feature = "output-plan")]
+pub mod capability;
 mod id;
 #[cfg(feature = "isobmff")]
 pub mod isobmff;
@@ -73,7 +85,13 @@ pub mod mp4_timing;
 #[cfg(feature = "isobmff")]
 pub mod mp4_translate;
 mod native;
+#[cfg(feature = "output-plan")]
+pub mod output_plan;
+#[cfg(feature = "output-plan")]
+mod output_rules;
 mod rational;
+#[cfg(feature = "output-plan")]
+pub mod source_facts;
 mod time;
 mod validate;
 

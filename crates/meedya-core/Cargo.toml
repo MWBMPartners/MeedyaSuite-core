@@ -37,8 +37,13 @@ composition-isobmff = ["composition", "meedya-composition/isobmff"]
 # model, inside `composition` (issue #161, slice 6). Also NOT in `default`;
 # `full` turns it on.
 composition-matroska = ["composition", "meedya-composition/matroska"]
+# Capability table and output planning inside `composition` (issue #161,
+# slice 7): what would happen to every item of a layout document if it were
+# written to a given container. Calculation only; no file is touched. Needs the
+# MP4/MOV part; NOT in `default`; `full` turns it on.
+composition-output = ["composition-isobmff", "meedya-composition/output-plan"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }

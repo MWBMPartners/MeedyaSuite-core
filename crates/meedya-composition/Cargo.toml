@@ -23,3 +23,9 @@ isobmff = []
 # Read-only Matroska/WebM track-fact reader and its translation to the layout
 # model (issue #161, slice 6). No extra dependency; does not need `isobmff`.
 matroska = []
+# Capability table and output planning: what would happen to every item of a
+# layout document when written to a given container (issue #161, slice 7).
+# Calculation only: no file is read or written. Needs `isobmff` for
+# `plan_headers`; no extra dependency. `SourceFacts::from_matroska` also needs
+# `matroska`.
+output-plan = ["isobmff"]
