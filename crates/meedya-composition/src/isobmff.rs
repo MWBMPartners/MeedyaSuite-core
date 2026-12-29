@@ -213,6 +213,22 @@ pub struct TrackReference {
     pub track_ids: Vec<u32>,
 }
 
+/// The extended language of a track (`elng`, an ISO 14496-12 box holding
+/// BCP 47 text; the Apple QuickTime File Format says it overrides the `mdhd`
+/// language and that an invalid one counts as absent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExtendedLanguage {
+    /// The text: the bytes after the 4 version and flag bytes, up to the first
+    /// 0 byte or the end.
+    Text(String),
+    /// A box under 4 bytes, text over 256 bytes, or text that is not UTF-8.
+    Unreadable {
+        /// The size of the box's content, in bytes.
+        bytes: usize,
+    },
+}
+
 /// What was found for one video track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -237,9 +253,34 @@ pub struct VideoTrackFacts {
     /// interpreted here. `None` when there is no `mdhd` or the box ends
     /// before this field.
     pub media_duration: Option<u64>,
+    /// The `mdhd` language exactly as stored (15 bits: three letters packed;
+    /// below `0x400` a Macintosh code; `0x7FFF` unspecified; not interpreted
+    /// here). `None` when there is no `mdhd` or the box ends before it.
+    pub language: Option<u16>,
+    /// The first `elng` directly inside `mdia`, when there is one.
+    pub extended_language: Option<ExtendedLanguage>,
     /// The edit list, when there is one.
     pub edit_list: Option<EditList>,
     /// The track references, in order (empty when there is no `tref`).
+    pub references: Vec<TrackReference>,
+}
+
+/// What was found for one readable track that is not video (sound,
+/// subtitles, captions, text, timecode and so on).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OtherTrackFacts {
+    /// `track_ID` as stored (may be 0 or repeated; reported, not corrected).
+    pub track_id: u32,
+    /// The handler (`hdlr`), when there is one.
+    pub handler: Option<FourCc>,
+    /// The `tkhd` fields kept in the model, raw.
+    pub header: Mp4TrackHeader,
+    /// The `mdhd` language exactly as stored.
+    pub language: Option<u16>,
+    /// The first `elng` directly inside `mdia`.
+    pub extended_language: Option<ExtendedLanguage>,
+    /// The track references, in order.
     pub references: Vec<TrackReference>,
 }
 
@@ -253,6 +294,10 @@ pub struct Mp4Layout {
     pub movie: MovieHeader,
     /// The video tracks, in file order.
     pub video_tracks: Vec<VideoTrackFacts>,
+    /// Every readable track that is not video, in file order.
+    pub other_tracks: Vec<OtherTrackFacts>,
+    /// Non-video tracks whose `tkhd` is missing or bad: counted, never refused.
+    pub unreadable_other_tracks: usize,
     /// Track numbers found more than once among **all** tracks (video or
     /// not), each listed once, in the order the repeat was met. Reported,
     /// never corrected.
@@ -303,6 +348,8 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
     let mut seen = std::collections::HashSet::new();
     let mut duplicate_track_ids = Vec::new();
     let mut video_tracks = Vec::new();
+    let mut other_tracks = Vec::new();
+    let mut unreadable_other_tracks = 0usize;
     for raw in &raw_tracks {
         let tkhd = raw.tkhd.map(parse_tkhd);
         if let Some(Ok(t)) = &tkhd {
@@ -311,6 +358,20 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             }
         }
         if !raw.is_video {
+            match tkhd {
+                Some(Ok(t)) => other_tracks.push(OtherTrackFacts {
+                    track_id: t.track_id,
+                    handler: raw.handler,
+                    header: t.header,
+                    language: raw
+                        .mdhd
+                        .and_then(|m| parse_mdhd(m).ok())
+                        .and_then(|m| m.language),
+                    extended_language: raw.elng.map(parse_elng),
+                    references: raw.references.clone(),
+                }),
+                _ => unreadable_other_tracks += 1,
+            }
             continue;
         }
         let t = tkhd.ok_or(IsobmffError::MissingBox("tkhd"))??;
@@ -325,6 +386,8 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             media_timescale: mdhd.map(|m| m.timescale),
             mdhd_version: mdhd.map(|m| m.version),
             media_duration: mdhd.and_then(|m| m.duration),
+            language: mdhd.and_then(|m| m.language),
+            extended_language: raw.elng.map(parse_elng),
             edit_list,
             references: raw.references.clone(),
         });
@@ -333,6 +396,8 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
         brand,
         movie,
         video_tracks,
+        other_tracks,
+        unreadable_other_tracks,
         duplicate_track_ids,
         track_count,
         fragmented,
@@ -351,8 +416,10 @@ struct RawBox<'a> {
 /// What is gathered from one `trak` before it is interpreted.
 struct TrackRaw<'a> {
     is_video: bool,
+    handler: Option<FourCc>,
     tkhd: Option<&'a [u8]>,
     mdhd: Option<&'a [u8]>,
+    elng: Option<&'a [u8]>,
     elst: Option<&'a [u8]>,
     references: Vec<TrackReference>,
 }
@@ -464,8 +531,10 @@ impl Walker {
         check_depth(depth)?;
         let mut t = TrackRaw {
             is_video: false,
+            handler: None,
             tkhd: None,
             mdhd: None,
+            elng: None,
             elst: None,
             references: Vec::new(),
         };
@@ -482,8 +551,11 @@ impl Walker {
                             b"mdhd" if t.mdhd.is_none() => t.mdhd = Some(m.content),
                             b"hdlr" if !seen_hdlr => {
                                 seen_hdlr = true;
-                                t.is_video = parse_hdlr(m.content)?.0 == *b"vide";
+                                let h = parse_hdlr(m.content)?;
+                                t.is_video = h.0 == *b"vide";
+                                t.handler = Some(h);
                             }
+                            b"elng" if t.elng.is_none() => t.elng = Some(m.content),
                             _ => {}
                         }
                     }
@@ -661,6 +733,7 @@ struct Mdhd {
     version: u8,
     timescale: u32,
     duration: Option<u64>,
+    language: Option<u16>,
 }
 
 fn parse_mdhd(content: &[u8]) -> Result<Mdhd, IsobmffError> {
@@ -676,11 +749,34 @@ fn parse_mdhd(content: &[u8]) -> Result<Mdhd, IsobmffError> {
     } else {
         c.u32().map(u64::from)
     };
+    // The language follows the duration; a box that ends first has none.
+    let language = duration
+        .and_then(|_| c.take(2))
+        .map(|b| u16::from_be_bytes([b[0], b[1]]));
     Ok(Mdhd {
         version,
         timescale,
         duration,
+        language,
     })
+}
+
+/// Reads an `elng` box (see [`ExtendedLanguage`]); never fails.
+fn parse_elng(content: &[u8]) -> ExtendedLanguage {
+    let unreadable = ExtendedLanguage::Unreadable {
+        bytes: content.len(),
+    };
+    let Some(rest) = content.get(4..) else {
+        return unreadable;
+    };
+    let text = rest.split(|b| *b == 0).next().unwrap_or(&[]);
+    if text.len() > 256 {
+        return unreadable;
+    }
+    match std::str::from_utf8(text) {
+        Ok(t) => ExtendedLanguage::Text(t.to_string()),
+        Err(_) => unreadable,
+    }
 }
 
 fn parse_hdlr(content: &[u8]) -> Result<FourCc, IsobmffError> {

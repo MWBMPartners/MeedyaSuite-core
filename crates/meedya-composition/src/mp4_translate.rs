@@ -1032,6 +1032,8 @@ mod tests {
             media_timescale: None,
             mdhd_version: None,
             media_duration: None,
+            language: None,
+            extended_language: None,
             edit_list: None,
             references: Vec::new(),
         }
@@ -1046,6 +1048,8 @@ mod tests {
             },
             track_count: tracks.len(),
             video_tracks: tracks,
+            other_tracks: Vec::new(),
+            unreadable_other_tracks: 0,
             duplicate_track_ids: Vec::new(),
             fragmented: false,
         }

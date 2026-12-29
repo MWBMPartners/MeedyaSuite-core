@@ -414,6 +414,8 @@ mod tests {
             media_timescale: sp.media,
             mdhd_version: sp.mdhd_version,
             media_duration: sp.duration,
+            language: None,
+            extended_language: None,
             edit_list: sp.list.clone(),
             references: Vec::new(),
         }
@@ -428,6 +430,8 @@ mod tests {
             },
             track_count: tracks.len(),
             video_tracks: tracks,
+            other_tracks: Vec::new(),
+            unreadable_other_tracks: 0,
             duplicate_track_ids: Vec::new(),
             fragmented,
         }

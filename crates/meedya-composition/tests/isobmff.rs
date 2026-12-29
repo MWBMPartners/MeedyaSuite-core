@@ -881,3 +881,520 @@ fn row_16_from_bytes_fragmented_or_not() {
         Err(TimeNotTranslated::ZeroLengthEdit { entry: 0 })
     );
 }
+
+// ---- slice 5: language, other tracks, links --------------------------------
+
+use meedya_composition::mp4_links::{translate_layout_with_links, LinkNote, NotLinked};
+use meedya_composition::{
+    from_json, to_json, AssetId, CompanionKind, LinkKind, LinkTarget, NativeTrackId, Provenance,
+    RawField, Role, TrackId,
+};
+
+/// The packed three-letter `mdhd` language.
+fn pack(s: &str) -> u16 {
+    let b = s.as_bytes();
+    (u16::from(b[0] - 0x60) << 10) | (u16::from(b[1] - 0x60) << 5) | u16::from(b[2] - 0x60)
+}
+/// An `mdhd` with duration and language.
+fn mdhd_l(version: u8, ts: u32, lang: u16) -> Vec<u8> {
+    let mut c = vec![version, 0, 0, 0];
+    c.extend(vec![0u8; if version == 1 { 16 } else { 8 }]);
+    c.extend_from_slice(&ts.to_be_bytes());
+    c.extend(vec![0u8; if version == 1 { 8 } else { 4 }]);
+    c.extend_from_slice(&lang.to_be_bytes());
+    c.extend(vec![0u8; 2]);
+    bx(b"mdhd", &c)
+}
+fn elng(text: &[u8], nul: bool) -> Vec<u8> {
+    let mut c = vec![0u8; 4];
+    c.extend_from_slice(text);
+    if nul {
+        c.push(0);
+    }
+    bx(b"elng", &c)
+}
+fn tref_multi(parts: &[(&[u8; 4], &[u32])]) -> Vec<u8> {
+    let mut inner = Vec::new();
+    for (kind, ids) in parts {
+        let c: Vec<u8> = ids.iter().flat_map(|i| i.to_be_bytes()).collect();
+        inner.extend(bx(kind, &c));
+    }
+    bx(b"tref", &inner)
+}
+/// A track of any handler with flags, alternates number, language boxes and
+/// references.
+fn atrack(
+    id: u32,
+    handler: &[u8; 4],
+    flags: u32,
+    alt: i16,
+    lang: Option<(&str, Option<&[u8]>)>,
+    refs: &[(&[u8; 4], &[u32])],
+) -> Vec<u8> {
+    let mut t = Tk::new(id);
+    t.flags = flags;
+    t.alt = alt;
+    let mut mdia_parts = Vec::new();
+    match lang {
+        Some((l, ext)) => {
+            mdia_parts.push(mdhd_l(0, 600, pack(l)));
+            mdia_parts.push(hdlr(handler));
+            if let Some(e) = ext {
+                mdia_parts.push(elng(e, true));
+            }
+        }
+        None => {
+            mdia_parts.push(mdhd(0, 600));
+            mdia_parts.push(hdlr(handler));
+        }
+    }
+    let mut parts = vec![t.bytes()];
+    if !refs.is_empty() {
+        parts.push(tref_multi(refs));
+    }
+    parts.push(bx(b"mdia", &cat(&mdia_parts)));
+    trak(&parts)
+}
+
+fn example_b() -> Vec<u8> {
+    file(
+        b"isom",
+        &[
+            // 1 video, enabled, `und`
+            atrack(1, b"vide", 3, 0, Some(("und", None)), &[]),
+            // 2 sound, flags 2, group 1, eng / en-US
+            atrack(
+                2,
+                b"soun",
+                2,
+                1,
+                Some(("eng", Some(b"en-US"))),
+                &[(b"fall", &[3]), (b"folw", &[5])],
+            ),
+            atrack(3, b"soun", 3, 1, Some(("eng", Some(b"en-US"))), &[]),
+            atrack(4, b"sbtl", 3, 2, Some(("fra", None)), &[(b"forc", &[5])]),
+            atrack(5, b"sbtl", 2, 2, Some(("fra", None)), &[]),
+        ],
+    )
+}
+
+fn linked(data: &[u8]) -> meedya_composition::mp4_links::LinkedTranslation {
+    let layout = read_layout(data).unwrap();
+    translate_layout_with_links(AssetId::new("file").unwrap(), &layout).unwrap()
+}
+fn tr(s: &str) -> TrackId {
+    TrackId::new(s).unwrap()
+}
+
+#[test]
+fn example_b_apple_style_file_from_bytes() {
+    let t = linked(&example_b());
+    assert_eq!(t.notes, vec![]);
+    let doc = &t.timed.translation.presentation;
+    assert_eq!(doc.validate().warnings, vec![]);
+    assert_eq!(doc.validate().errors, vec![]);
+    let groups: Vec<_> = doc
+        .companion_groups
+        .iter()
+        .map(|g| {
+            (
+                g.id.to_string(),
+                g.members.iter().map(|m| m.to_string()).collect::<Vec<_>>(),
+                g.default.as_ref().map(|d| d.to_string()),
+                g.provenance,
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (
+                "alt-1-audio".to_string(),
+                vec!["track-2".to_string(), "track-3".to_string()],
+                Some("track-3".to_string()),
+                Provenance::Native
+            ),
+            (
+                "alt-2-subtitle".to_string(),
+                vec!["track-4".to_string(), "track-5".to_string()],
+                Some("track-4".to_string()),
+                Provenance::Native
+            ),
+        ]
+    );
+    let links: Vec<_> = doc
+        .links
+        .iter()
+        .map(|l| (l.from.to_string(), l.kind, l.to.clone(), l.evidence.clone()))
+        .collect();
+    assert_eq!(
+        links,
+        vec![
+            (
+                "track-3".to_string(),
+                LinkKind::FallbackFor,
+                LinkTarget::Track(tr("track-2")),
+                vec![RawField::new("tref.fall", "2>3")]
+            ),
+            (
+                "track-2".to_string(),
+                LinkKind::DefaultSubtitles,
+                LinkTarget::Track(tr("track-5")),
+                vec![RawField::new("tref.folw", "2>5")]
+            ),
+            (
+                "track-4".to_string(),
+                LinkKind::ForcedSubtitles,
+                LinkTarget::Track(tr("track-5")),
+                vec![RawField::new("tref.forc", "4>5")]
+            ),
+        ]
+    );
+    assert!(doc
+        .links
+        .iter()
+        .all(|l| l.provenance == Provenance::Translated));
+    // The first link's JSON form.
+    assert_eq!(
+        serde_json::to_string(&doc.links[0]).unwrap(),
+        r#"{"from":"track-3","to":{"track":"track-2"},"kind":"fallback_for","provenance":"translated","evidence":[{"name":"tref.fall","value":"2>3"}]}"#
+    );
+    // Roles: only the forced-only track states any.
+    let roles: Vec<_> = doc
+        .companion_tracks
+        .iter()
+        .map(|c| {
+            c.labels
+                .as_ref()
+                .and_then(|l| l.roles.as_ref())
+                .map(|r| r.value.clone())
+        })
+        .collect();
+    assert_eq!(roles, vec![None, None, None, Some(vec![Role::Forced])]);
+    let ids: Vec<_> = doc
+        .unlinked_tracks()
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    assert_eq!(ids, ["track-2", "track-3", "track-4", "track-5"]);
+    // Languages, with the file's own words.
+    let lang = |i: usize| {
+        let l = doc.companion_tracks[i]
+            .labels
+            .as_ref()
+            .unwrap()
+            .language
+            .clone()
+            .unwrap();
+        (l.value, l.provenance)
+    };
+    assert_eq!(lang(0), ("en-US".to_string(), Provenance::Native));
+    assert_eq!(lang(2), ("fr".to_string(), Provenance::Translated));
+    let v = doc.tracks[0]
+        .labels
+        .as_ref()
+        .unwrap()
+        .language
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (v.value.as_str(), v.provenance),
+        ("und", Provenance::Native)
+    );
+    // Companion tracks carry what the file says.
+    let c = &doc.companion_tracks[0];
+    assert_eq!(c.kind, CompanionKind::Audio);
+    assert_eq!(c.native_id, Some(NativeTrackId::Mp4 { track_id: 2 }));
+    assert_eq!(c.raw, vec![RawField::new("hdlr", "soun")]);
+    assert_eq!(c.mp4_header.as_ref().unwrap().flags, 2);
+    assert_eq!(doc.companion_tracks[2].kind, CompanionKind::Subtitle);
+    // The whole document writes and reads back.
+    let text = to_json(doc).unwrap();
+    assert_eq!(from_json(text.as_bytes()).unwrap().0, *doc);
+}
+
+fn example_c() -> Vec<u8> {
+    file(
+        b"isom",
+        &[
+            atrack(
+                1,
+                b"vide",
+                3,
+                0,
+                Some(("eng", None)),
+                &[(b"clcp", &[6]), (b"sync", &[2])],
+            ),
+            atrack(
+                2,
+                b"soun",
+                3,
+                0,
+                Some(("eng", None)),
+                &[(b"fall", &[0, 9, 2, 3, 5]), (b"folw", &[3, 4])],
+            ),
+            atrack(3, b"sbtl", 3, 0, Some(("eng", None)), &[]),
+            atrack(4, b"sbtl", 3, 0, Some(("eng", None)), &[]),
+            atrack(5, b"soun", 3, 0, Some(("eng", None)), &[(b"fall", &[2, 2])]),
+            atrack(6, b"clcp", 3, 0, Some(("eng", None)), &[]),
+        ],
+    )
+}
+
+#[test]
+fn example_c_bad_references_from_bytes() {
+    let t = linked(&example_c());
+    let doc = &t.timed.translation.presentation;
+    assert_eq!(doc.links.len(), 1);
+    let l = &doc.links[0];
+    assert_eq!(
+        (l.from.as_str(), l.kind, &l.to),
+        (
+            "track-6",
+            LinkKind::SubtitlesFor,
+            &LinkTarget::Track(tr("track-1"))
+        )
+    );
+    let roles = doc.companion_tracks[4]
+        .labels
+        .as_ref()
+        .unwrap()
+        .roles
+        .clone()
+        .unwrap();
+    assert_eq!(roles.value, vec![Role::Sdh]);
+    assert_eq!(roles.provenance, Provenance::Translated);
+    assert_eq!(roles.evidence, vec![RawField::new("hdlr", "clcp")]);
+    let got: Vec<_> = t
+        .notes
+        .iter()
+        .map(|n| match n {
+            LinkNote::ReferenceNotLinked {
+                track_id,
+                kind,
+                to,
+                reason,
+            } => (*track_id, kind.to_string(), *to, *reason),
+            other => panic!("unexpected note {other:?}"),
+        })
+        .collect();
+    let f = |a: u32, k: &str, b: u32, r: NotLinked| (a, k.to_string(), b, r);
+    assert_eq!(
+        got,
+        vec![
+            f(1, "sync", 2, NotLinked::UnknownType),
+            f(2, "fall", 9, NotLinked::MissingTrack),
+            f(2, "fall", 2, NotLinked::ItselfReferenced),
+            f(2, "fall", 3, NotLinked::WrongTrackKinds),
+            f(2, "folw", 3, NotLinked::SeveralTargets),
+            f(2, "folw", 4, NotLinked::SeveralTargets),
+            f(2, "fall", 5, NotLinked::Cycle),
+            f(5, "fall", 2, NotLinked::Cycle),
+        ]
+    );
+}
+
+#[test]
+fn files_that_differ_only_in_track_order_give_the_same_links() {
+    let a = linked(&example_b());
+    let b = linked(&file(
+        b"isom",
+        &[
+            atrack(5, b"sbtl", 2, 2, Some(("fra", None)), &[]),
+            atrack(4, b"sbtl", 3, 2, Some(("fra", None)), &[(b"forc", &[5])]),
+            atrack(3, b"soun", 3, 1, Some(("eng", Some(b"en-US"))), &[]),
+            atrack(
+                2,
+                b"soun",
+                2,
+                1,
+                Some(("eng", Some(b"en-US"))),
+                &[(b"fall", &[3]), (b"folw", &[5])],
+            ),
+            atrack(1, b"vide", 3, 0, Some(("und", None)), &[]),
+        ],
+    ));
+    let set = |t: &meedya_composition::mp4_links::LinkedTranslation| {
+        let mut v: Vec<String> = t
+            .timed
+            .translation
+            .presentation
+            .links
+            .iter()
+            .map(|l| serde_json::to_string(l).unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(set(&a), set(&b));
+    assert_eq!(set(&a).len(), 3);
+}
+
+#[test]
+fn b_file_prefixes_and_byte_changes_never_crash() {
+    let f = example_b();
+    for n in 0..f.len() {
+        if let Ok(layout) = read_layout(&f[..n]) {
+            let _ = translate_layout_with_links(AssetId::new("x").unwrap(), &layout);
+        }
+    }
+    for i in 0..f.len() {
+        for v in [0u8, 1, 0x7F, 0xFF] {
+            let mut m = f.clone();
+            m[i] = v;
+            if let Ok(layout) = read_layout(&m) {
+                let _ = translate_layout_with_links(AssetId::new("x").unwrap(), &layout);
+            }
+        }
+    }
+}
+
+#[test]
+fn reader_gives_language_and_other_tracks() {
+    // Both mdhd versions.
+    let tk = |version: u8, lang: u16| {
+        trak(&[
+            Tk::new(2).bytes(),
+            bx(b"mdia", &cat(&[mdhd_l(version, 600, lang), hdlr(b"soun")])),
+        ])
+    };
+    for v in [0u8, 1] {
+        let l = read_layout(&file(b"isom", &[video(1), tk(v, pack("eng"))])).unwrap();
+        assert_eq!(l.other_tracks.len(), 1);
+        let o = &l.other_tracks[0];
+        assert_eq!(o.track_id, 2);
+        assert_eq!(o.handler.map(|h| h.0), Some(*b"soun"));
+        assert_eq!(o.language, Some(pack("eng")));
+        assert_eq!(o.extended_language, None);
+    }
+    // The language of a video track.
+    let l = read_layout(&file(
+        b"isom",
+        &[trak(&[
+            Tk::new(1).bytes(),
+            bx(b"mdia", &cat(&[mdhd_l(0, 600, 0x7FFF), hdlr(b"vide")])),
+        ])],
+    ))
+    .unwrap();
+    assert_eq!(l.video_tracks[0].language, Some(0x7FFF));
+    // An mdhd that ends before the language.
+    for (v, d) in [(0u8, Some(5u64)), (1, None), (0, None)] {
+        let m = if d.is_some() {
+            // duration present but the box stops right after it
+            let mut c = vec![v, 0, 0, 0];
+            c.extend(vec![0u8; if v == 1 { 16 } else { 8 }]);
+            c.extend_from_slice(&600u32.to_be_bytes());
+            c.extend(if v == 1 { vec![0u8; 8] } else { vec![0u8; 4] });
+            bx(b"mdhd", &c)
+        } else {
+            mdhd_dur(v, 600, None)
+        };
+        let f = file(
+            b"isom",
+            &[
+                video(1),
+                trak(&[Tk::new(2).bytes(), bx(b"mdia", &cat(&[m, hdlr(b"soun")]))]),
+            ],
+        );
+        let l = read_layout(&f).unwrap();
+        assert_eq!(l.other_tracks[0].language, None);
+    }
+    // A bad or missing tkhd in a sound track is counted, not refused.
+    let mut bad = Tk::new(2).bytes();
+    bad[8] = 9;
+    let f = file(
+        b"isom",
+        &[
+            video(1),
+            trak(&[bad, mdia(b"soun", 1)]),
+            trak(&[mdia(b"soun", 1)]),
+            trak(&[Tk::new(7).bytes(), mdia(b"soun", 1)]),
+        ],
+    );
+    let l = read_layout(&f).unwrap();
+    assert_eq!(l.unreadable_other_tracks, 2);
+    assert_eq!(l.other_tracks.len(), 1);
+    assert_eq!(l.track_count, 4);
+    // A bad mdhd in a sound track gives no language and no refusal.
+    let mut badm = mdhd_l(0, 600, pack("eng"));
+    badm[8] = 7; // version 7
+    let f = file(
+        b"isom",
+        &[
+            trak(&[
+                Tk::new(2).bytes(),
+                bx(b"mdia", &cat(&[badm, hdlr(b"soun")])),
+            ]),
+            video(1),
+        ],
+    );
+    assert_eq!(read_layout(&f).unwrap().other_tracks[0].language, None);
+    // (The plain `video(1)` helper has an `mdhd` language of 0: a Macintosh
+    // code, noted and never taken for English; the sound track says nothing.)
+    let t = linked(&f);
+    assert_eq!(
+        t.notes,
+        vec![LinkNote::MacLanguageCode {
+            track_id: 1,
+            code: 0
+        }]
+    );
+}
+
+#[test]
+fn elng_cases() {
+    let get = |e: Vec<u8>| {
+        let f = file(
+            b"isom",
+            &[trak(&[
+                Tk::new(2).bytes(),
+                bx(
+                    b"mdia",
+                    &cat(&[mdhd_l(0, 600, pack("eng")), hdlr(b"soun"), e]),
+                ),
+            ])],
+        );
+        read_layout(&f).unwrap().other_tracks[0]
+            .extended_language
+            .clone()
+    };
+    let text = |s: &str| Some(ExtendedLanguage::Text(s.to_string()));
+    assert_eq!(get(elng(b"en-GB", true)), text("en-GB"));
+    assert_eq!(get(elng(b"en-GB", false)), text("en-GB"));
+    assert_eq!(get(elng(b"", false)), text(""));
+    assert_eq!(get(elng(b"en\0-GB", true)), text("en"));
+    assert_eq!(get(elng(&[b'a'; 256], true)), text(&"a".repeat(256)));
+    assert_eq!(
+        get(elng(&[b'a'; 257], true)),
+        Some(ExtendedLanguage::Unreadable { bytes: 262 })
+    );
+    assert!(matches!(
+        get(elng(&[0xFF, 0xFE, b'x'], true)),
+        Some(ExtendedLanguage::Unreadable { .. })
+    ));
+    // Under 4 bytes.
+    assert_eq!(
+        get(bx(b"elng", &[0, 0, 0])),
+        Some(ExtendedLanguage::Unreadable { bytes: 3 })
+    );
+    // Exactly 4 bytes: version and flags only, no text.
+    assert_eq!(get(bx(b"elng", &[0, 0, 0, 0])), text(""));
+    // A second copy is ignored.
+    assert_eq!(
+        get(cat(&[elng(b"fr", true), elng(b"de", true)])),
+        text("fr")
+    );
+    // One outside `mdia` is not read.
+    let f = file(
+        b"isom",
+        &[trak(&[
+            Tk::new(2).bytes(),
+            elng(b"fr", true),
+            mdia(b"soun", 600),
+        ])],
+    );
+    assert_eq!(
+        read_layout(&f).unwrap().other_tracks[0].extended_language,
+        None
+    );
+}
