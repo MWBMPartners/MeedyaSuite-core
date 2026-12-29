@@ -777,7 +777,8 @@ fn from_fixed32(n: i128) -> Option<Rational> {
 }
 
 /// Works out the track header values for a composition, with an identity
-/// movie matrix. Writes nothing.
+/// movie matrix. Writes nothing. It plans **position only**: it never reads
+/// or plans a view's `shown` list or a track's `time_map`.
 ///
 /// # Errors
 ///
@@ -1029,6 +1030,8 @@ mod tests {
             width: Rational::new(i64::from(w), 65_536).unwrap(),
             height: Rational::new(i64::from(h), 65_536).unwrap(),
             media_timescale: None,
+            mdhd_version: None,
+            media_duration: None,
             edit_list: None,
             references: Vec::new(),
         }
@@ -1044,6 +1047,7 @@ mod tests {
             track_count: tracks.len(),
             video_tracks: tracks,
             duplicate_track_ids: Vec::new(),
+            fragmented: false,
         }
     }
     fn lay(tracks: Vec<VideoTrackFacts>) -> Mp4Layout {

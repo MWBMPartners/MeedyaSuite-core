@@ -6,7 +6,8 @@
 
 use crate::id::{AssetId, CompositionId, GroupId, TrackId};
 use crate::model::{Composition, VideoPresentation, ViewSource};
-use crate::native::NativeTrackId;
+use crate::native::{NativeTrackId, Provenance};
+use crate::rational::Rational;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +30,14 @@ pub const MAX_RAW_TEXT_BYTES: usize = 4096;
 pub const MAX_CANVAS_SIDE: i64 = 65_536;
 /// Largest size of any rectangle number (either sign).
 pub const MAX_RECT_NUMBER: i64 = 1_000_000;
+
+/// Largest size of any time number, in seconds (either sign); over three years.
+pub const MAX_TIME_SECONDS: i64 = 100_000_000;
+/// Most time segments on one track (equal to the most edit list entries the
+/// MP4 reader accepts).
+pub const MAX_TIME_SEGMENTS_PER_TRACK: usize = 4096;
+/// Most shown ranges on one view.
+pub const MAX_SHOWN_RANGES_PER_VIEW: usize = 1024;
 
 /// A fault that makes the document unusable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -146,6 +155,39 @@ pub enum ModelError {
         /// Index of the view.
         view: usize,
     },
+    /// A time map with no segments.
+    #[error("track {track} has a time map with no segments")]
+    EmptyTimeMap {
+        /// The track.
+        track: TrackId,
+    },
+    /// A time segment that is out of range, empty, backwards, overlaps the
+    /// one before or follows an open one. Once per segment.
+    #[error("track {track}: invalid time segment {segment}")]
+    InvalidTimeSegment {
+        /// The track.
+        track: TrackId,
+        /// Index of the segment.
+        segment: usize,
+    },
+    /// A view's `shown` list that is present but empty.
+    #[error("composition {composition}, view {view}: the shown list is empty")]
+    EmptyShown {
+        /// The composition.
+        composition: CompositionId,
+        /// Index of the view.
+        view: usize,
+    },
+    /// A shown range with the same faults as an invalid time segment.
+    #[error("composition {composition}, view {view}: invalid shown range {range}")]
+    InvalidShownRange {
+        /// The composition.
+        composition: CompositionId,
+        /// Index of the view.
+        view: usize,
+        /// Index of the range.
+        range: usize,
+    },
 }
 
 impl ModelError {
@@ -166,6 +208,10 @@ impl ModelError {
             Self::SameSlotShownTwice { .. } => "same_slot_shown_twice",
             Self::InvalidCanvas { .. } => "invalid_canvas",
             Self::InvalidRect { .. } => "invalid_rect",
+            Self::EmptyTimeMap { .. } => "empty_time_map",
+            Self::InvalidTimeSegment { .. } => "invalid_time_segment",
+            Self::EmptyShown { .. } => "empty_shown",
+            Self::InvalidShownRange { .. } => "invalid_shown_range",
         }
     }
 }
@@ -195,6 +241,20 @@ pub enum ModelWarning {
         /// The composition.
         composition: CompositionId,
     },
+    /// Of all the tracks a composition's views can show (every member of a
+    /// group), some have a time map and some do not.
+    #[error("composition {composition}: only some of its tracks have timing")]
+    TimingIncomplete {
+        /// The composition.
+        composition: CompositionId,
+    },
+    /// The `Native` or `Translated` time maps of a composition's tracks come
+    /// from two or more assets: nothing proves the files share a zero.
+    #[error("composition {composition}: its tracks' timing comes from separate files")]
+    SeparateTimelines {
+        /// The composition.
+        composition: CompositionId,
+    },
 }
 
 impl ModelWarning {
@@ -204,6 +264,8 @@ impl ModelWarning {
             Self::NativeGroupDisagrees { .. } => "native_group_disagrees",
             Self::ViewOutsideCanvas { .. } => "view_outside_canvas",
             Self::DefaultNotActionable { .. } => "default_not_actionable",
+            Self::TimingIncomplete { .. } => "timing_incomplete",
+            Self::SeparateTimelines { .. } => "separate_timelines",
         }
     }
 }
@@ -260,8 +322,26 @@ fn check_limits(doc: &VideoPresentation) -> Vec<ModelError> {
             c.views.len(),
             MAX_VIEWS_PER_COMPOSITION,
         );
+        for v in &c.views {
+            if let Some(s) = &v.shown {
+                limit(
+                    &mut e,
+                    "shown ranges on a view",
+                    s.len(),
+                    MAX_SHOWN_RANGES_PER_VIEW,
+                );
+            }
+        }
     }
     for t in &doc.tracks {
+        if let Some(m) = &t.time_map {
+            limit(
+                &mut e,
+                "time segments on a track",
+                m.segments.len(),
+                MAX_TIME_SEGMENTS_PER_TRACK,
+            );
+        }
         limit(
             &mut e,
             "raw fields on a track",
@@ -365,6 +445,23 @@ impl VideoPresentation {
                 if h.flags > 0x00FF_FFFF {
                     errors.push(ModelError::InvalidMp4Flags {
                         track: t.id.clone(),
+                    });
+                }
+            }
+            if let Some(m) = &t.time_map {
+                if m.segments.is_empty() {
+                    errors.push(ModelError::EmptyTimeMap {
+                        track: t.id.clone(),
+                    });
+                }
+                let spans = m
+                    .segments
+                    .iter()
+                    .map(|s| (s.start, s.end, Some(s.source_start)));
+                for segment in bad_spans(spans) {
+                    errors.push(ModelError::InvalidTimeSegment {
+                        track: t.id.clone(),
+                        segment,
                     });
                 }
             }
@@ -511,7 +608,23 @@ impl VideoPresentation {
                         view: i,
                     });
                 }
+                if let Some(shown) = &v.shown {
+                    if shown.is_empty() {
+                        errors.push(ModelError::EmptyShown {
+                            composition: c.id.clone(),
+                            view: i,
+                        });
+                    }
+                    for range in bad_spans(shown.iter().map(|r| (r.start, r.end, None))) {
+                        errors.push(ModelError::InvalidShownRange {
+                            composition: c.id.clone(),
+                            view: i,
+                            range,
+                        });
+                    }
+                }
             }
+            timing_warnings(c, &tracks, &self.alternate_groups, warnings);
         }
 
         // Default composition.
@@ -531,6 +644,79 @@ impl VideoPresentation {
             }
         }
         out
+    }
+}
+
+/// Indices of the spans that break the time rules: a number beyond
+/// ±`MAX_TIME_SECONDS`; `end <= start`; a start before the previous span's end;
+/// or an open previous span. Touching is fine.
+fn bad_spans(
+    spans: impl Iterator<Item = (Rational, Option<Rational>, Option<Rational>)>,
+) -> Vec<usize> {
+    let ok = |r: &Rational| r.abs_at_most(MAX_TIME_SECONDS);
+    let mut bad = Vec::new();
+    let mut prev: Option<Option<Rational>> = None;
+    for (i, (start, end, source)) in spans.enumerate() {
+        let mut fault = !ok(&start) || end.as_ref().is_some_and(|e| !ok(e) || *e <= start);
+        fault |= source.as_ref().is_some_and(|s| !ok(s));
+        match prev {
+            Some(None) => fault = true,
+            Some(Some(p)) if start < p => fault = true,
+            _ => {}
+        }
+        if fault {
+            bad.push(i);
+        }
+        prev = Some(end);
+    }
+    bad
+}
+
+/// The two timing warnings for one composition, in order.
+fn timing_warnings(
+    c: &Composition,
+    tracks: &HashMap<&str, &crate::model::VideoTrack>,
+    groups: &[crate::model::AlternateGroup],
+    warnings: &mut Vec<ModelWarning>,
+) {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut shown: Vec<&crate::model::VideoTrack> = Vec::new();
+    let mut add = |id: &crate::id::TrackId| {
+        if let Some(t) = tracks.get(id.as_str()) {
+            if seen.insert(t.id.as_str()) {
+                shown.push(t);
+            }
+        }
+    };
+    for v in &c.views {
+        match &v.source {
+            ViewSource::Track(t) => add(t),
+            ViewSource::AlternateGroup(g) => {
+                if let Some(group) = groups.iter().find(|x| x.id == *g) {
+                    group.members.iter().for_each(&mut add);
+                }
+            }
+        }
+    }
+    let with = shown.iter().filter(|t| t.time_map.is_some()).count();
+    if with > 0 && with < shown.len() {
+        warnings.push(ModelWarning::TimingIncomplete {
+            composition: c.id.clone(),
+        });
+    }
+    let assets: HashSet<&str> = shown
+        .iter()
+        .filter(|t| {
+            t.time_map.as_ref().is_some_and(|m| {
+                matches!(m.provenance, Provenance::Native | Provenance::Translated)
+            })
+        })
+        .map(|t| t.asset.as_str())
+        .collect();
+    if assets.len() >= 2 {
+        warnings.push(ModelWarning::SeparateTimelines {
+            composition: c.id.clone(),
+        });
     }
 }
 

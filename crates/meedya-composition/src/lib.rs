@@ -17,7 +17,10 @@
 //! and knows nothing about video, position or layers.
 //!
 //! This crate reads and writes **bytes only**: no files, no media, no
-//! opacity, cropping or timing. A view may be turned a right angle and
+//! opacity or cropping. Timing is exact seconds (see the `time` types):
+//! where each track's media plays on a shared clock ([`TimeMap`]) and when a
+//! view is shown ([`TimeRange`]), at normal speed only; no decoding, no frame
+//! or packet times, no sound, no change of speed. A view may be turned a right angle and
 //! mirrored ([`Rotation`], `View::mirrored`); no other angle exists. A raw MP4
 //! track header is kept as evidence ([`Mp4TrackHeader`]); the model itself
 //! never interprets it beyond two flag bits. With feature `isobmff`, module
@@ -46,9 +49,12 @@ pub mod isobmff;
 mod json;
 mod model;
 #[cfg(feature = "isobmff")]
+pub mod mp4_timing;
+#[cfg(feature = "isobmff")]
 pub mod mp4_translate;
 mod native;
 mod rational;
+mod time;
 mod validate;
 
 pub use id::{AssetId, CompositionId, GroupId, IdError, TrackId};
@@ -61,8 +67,12 @@ pub use model::{
 };
 pub use native::{Mp4TrackHeader, NativeTrackId, Provenance, RawField};
 pub use rational::{Rational, RationalError};
+pub use time::{
+    common_extent, union_extent, visible_ranges, TimeError, TimeMap, TimeRange, TimeSegment,
+};
 pub use validate::{
     ModelError, ModelWarning, Validation, MAX_ALTERNATE_GROUPS, MAX_ASSETS, MAX_CANVAS_SIDE,
-    MAX_COMPOSITIONS, MAX_RAW_FIELDS_PER_TRACK, MAX_RAW_TEXT_BYTES, MAX_RECT_NUMBER, MAX_TRACKS,
+    MAX_COMPOSITIONS, MAX_RAW_FIELDS_PER_TRACK, MAX_RAW_TEXT_BYTES, MAX_RECT_NUMBER,
+    MAX_SHOWN_RANGES_PER_VIEW, MAX_TIME_SECONDS, MAX_TIME_SEGMENTS_PER_TRACK, MAX_TRACKS,
     MAX_VIEWS_PER_COMPOSITION,
 };

@@ -28,8 +28,8 @@ audio-analysis = ["dep:meedya-audio-analysis"]
 # Deliberately NOT in `default` while its specification (MeedyaSuite-specs #17)
 # is unreviewed; the model is provisional (issue #161).
 composition = ["dep:meedya-composition"]
-# Read-only MP4/MOV layout reader and its translation to the layout model
-# inside `composition` (issue #161, slices 2 and 3).
+# Read-only MP4/MOV layout reader, its translation to the layout model and
+# its timing from edit lists, inside `composition` (issue #161, slices 2 to 4).
 # Also NOT in `default`; `full` turns it on.
 composition-isobmff = ["composition", "meedya-composition/isobmff"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]

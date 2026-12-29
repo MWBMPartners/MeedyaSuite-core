@@ -676,3 +676,208 @@ fn matrices_are_never_turned_into_a_picture_in_picture_verdict() {
     assert_eq!(l.video_tracks[1].header.matrix, t.m);
     assert_eq!(l.video_tracks[1].header.layer, -1);
 }
+
+// ---- slice 4: media duration, mdhd version, fragmented flag ---------------
+
+/// An `mdhd` whose duration is `duration` (`None`: the box ends right after
+/// the timescale). Version 1 holds a 64-bit duration.
+fn mdhd_dur(version: u8, ts: u32, duration: Option<u64>) -> Vec<u8> {
+    let mut c = vec![version, 0, 0, 0];
+    c.extend(vec![0u8; if version == 1 { 16 } else { 8 }]);
+    c.extend_from_slice(&ts.to_be_bytes());
+    if let Some(d) = duration {
+        if version == 1 {
+            c.extend_from_slice(&d.to_be_bytes());
+        } else {
+            c.extend_from_slice(&(d as u32).to_be_bytes());
+        }
+        c.extend(vec![0u8; 4]); // language, pre_defined
+    }
+    bx(b"mdhd", &c)
+}
+fn vtrack(id: u32, mdhd_box: Vec<u8>, edits: Option<Vec<u8>>) -> Vec<u8> {
+    let mut parts = vec![Tk::new(id).bytes()];
+    if let Some(e) = edits {
+        parts.push(bx(b"edts", &e));
+    }
+    parts.push(bx(b"mdia", &cat(&[mdhd_box, hdlr(b"vide")])));
+    trak(&parts)
+}
+fn file_with(
+    movie_ts: u32,
+    extra_in_moov: &[Vec<u8>],
+    top_level: &[Vec<u8>],
+    tracks: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut moov = mvhd(0, movie_ts, &IDENT);
+    for t in tracks {
+        moov.extend(t);
+    }
+    for e in extra_in_moov {
+        moov.extend(e);
+    }
+    let mut out = ftyp(b"isom", &[b"isom"]);
+    out.extend(bx(b"moov", &moov));
+    for t in top_level {
+        out.extend(t);
+    }
+    out
+}
+
+#[test]
+fn mdhd_version_and_duration_are_returned_as_stored() {
+    let f = file_with(
+        1000,
+        &[],
+        &[],
+        &[
+            vtrack(1, mdhd_dur(0, 600, Some(4_000_000_000)), None),
+            vtrack(2, mdhd_dur(1, 600, Some(u64::MAX)), None),
+            vtrack(3, mdhd_dur(0, 600, Some(0)), None),
+        ],
+    );
+    let l = read_layout(&f).unwrap();
+    let t = &l.video_tracks;
+    assert_eq!(
+        (t[0].mdhd_version, t[0].media_duration),
+        (Some(0), Some(4_000_000_000))
+    );
+    assert_eq!(
+        (t[1].mdhd_version, t[1].media_duration),
+        (Some(1), Some(u64::MAX))
+    );
+    assert_eq!((t[2].mdhd_version, t[2].media_duration), (Some(0), Some(0)));
+    assert_eq!(t[0].media_timescale, Some(600));
+}
+
+#[test]
+fn mdhd_that_ends_after_the_timescale_is_still_accepted() {
+    for v in [0u8, 1] {
+        let f = file_with(1000, &[], &[], &[vtrack(1, mdhd_dur(v, 600, None), None)]);
+        let t = &read_layout(&f).unwrap().video_tracks[0];
+        assert_eq!(t.media_timescale, Some(600));
+        assert_eq!((t.mdhd_version, t.media_duration), (Some(v), None));
+    }
+    // a duration cut in half
+    let mut c = vec![0u8, 0, 0, 0];
+    c.extend(vec![0u8; 8]);
+    c.extend_from_slice(&600u32.to_be_bytes());
+    c.extend_from_slice(&[0, 1]);
+    let f = file_with(1000, &[], &[], &[vtrack(1, bx(b"mdhd", &c), None)]);
+    let t = &read_layout(&f).unwrap().video_tracks[0];
+    assert_eq!((t.media_timescale, t.media_duration), (Some(600), None));
+    // a box too short for the timescale is still refused
+    let f = file_with(
+        1000,
+        &[],
+        &[],
+        &[vtrack(1, bx(b"mdhd", &[0, 0, 0, 0, 0, 0]), None)],
+    );
+    assert!(read_layout(&f).is_err());
+}
+
+#[test]
+fn no_mdhd_means_no_version_and_no_duration() {
+    let f = file_with(
+        1000,
+        &[],
+        &[],
+        &[trak(&[Tk::new(1).bytes(), bx(b"mdia", &hdlr(b"vide"))])],
+    );
+    let t = &read_layout(&f).unwrap().video_tracks[0];
+    assert_eq!(
+        (t.media_timescale, t.mdhd_version, t.media_duration),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn fragmented_means_mvex_directly_in_moov() {
+    let tracks = [vtrack(1, mdhd_dur(0, 600, Some(5)), None)];
+    let mvex = bx(b"mvex", &bx(b"trex", &[0u8; 24]));
+    assert!(
+        !read_layout(&file_with(1000, &[], &[], &tracks))
+            .unwrap()
+            .fragmented
+    );
+    assert!(
+        read_layout(&file_with(1000, std::slice::from_ref(&mvex), &[], &tracks))
+            .unwrap()
+            .fragmented
+    );
+    // an mvex at the top level is not counted
+    assert!(
+        !read_layout(&file_with(1000, &[], std::slice::from_ref(&mvex), &tracks))
+            .unwrap()
+            .fragmented
+    );
+    // nor one inside a track
+    let inside = trak(&[Tk::new(1).bytes(), mvex.clone(), mdia(b"vide", 600)]);
+    assert!(
+        !read_layout(&file_with(1000, &[], &[], &[inside]))
+            .unwrap()
+            .fragmented
+    );
+}
+
+// ---- slice 4: timing from real bytes (rows 3, 11 and 16) -------------------
+
+use meedya_composition::mp4_timing::*;
+use meedya_composition::TimeSegment;
+
+fn seg(a: &str, b: Option<&str>, s: &str) -> TimeSegment {
+    TimeSegment::new(
+        a.parse().unwrap(),
+        b.map(|x| x.parse().unwrap()),
+        s.parse().unwrap(),
+    )
+}
+
+#[test]
+fn row_3_from_bytes() {
+    let e = elst(0, &[(300, -1, 1, 0), (6000, 0, 1, 0)]);
+    let f = file_with(
+        600,
+        &[],
+        &[],
+        &[vtrack(1, mdhd_dur(0, 90000, Some(900_000)), Some(e))],
+    );
+    let l = read_layout(&f).unwrap();
+    let t = track_time_map(&l, 1).unwrap();
+    assert_eq!(t.time_map.segments, vec![seg("1/2", Some("21/2"), "0")]);
+    assert!(t.warnings.is_empty());
+}
+
+#[test]
+fn row_11_from_bytes_version_1() {
+    let e = elst(1, &[(4_500_000_000, 8_589_934_592, 1, 0)]);
+    let f = file_with(
+        90000,
+        &[],
+        &[],
+        &[vtrack(1, mdhd_dur(1, 90000, Some(13_500_000_000)), Some(e))],
+    );
+    let l = read_layout(&f).unwrap();
+    let t = track_time_map(&l, 1).unwrap();
+    assert_eq!(
+        t.time_map.segments,
+        vec![seg("0", Some("50000"), "536870912/5625")]
+    );
+}
+
+#[test]
+fn row_16_from_bytes_fragmented_or_not() {
+    let e = elst(0, &[(0, 1024, 1, 0)]);
+    let tracks = [vtrack(1, mdhd_dur(0, 12800, Some(0)), Some(e))];
+    let mvex = bx(b"mvex", &bx(b"trex", &[0u8; 24]));
+    let frag = read_layout(&file_with(1000, std::slice::from_ref(&mvex), &[], &tracks)).unwrap();
+    assert_eq!(
+        track_time_map(&frag, 1).unwrap().time_map.segments,
+        vec![seg("0", None, "2/25")]
+    );
+    let plain = read_layout(&file_with(1000, &[], &[], &tracks)).unwrap();
+    assert_eq!(
+        track_time_map(&plain, 1),
+        Err(TimeNotTranslated::ZeroLengthEdit { entry: 0 })
+    );
+}

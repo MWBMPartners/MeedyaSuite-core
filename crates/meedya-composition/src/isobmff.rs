@@ -23,7 +23,7 @@
 //! the buffer is refused, and the number of boxes, tracks and list entries is
 //! limited (the public constants below). Only the boxes that matter are
 //! entered (`moov`, `trak`, `mdia`, `edts`, `tref`), each only from its proper
-//! parent; every other box is skipped by its size, so work grows in line with
+//! parent (`mvex` is only noticed, not entered); every other box is skipped by its size, so work grows in line with
 //! the input. Where something is unusual but harmless (a duplicate track
 //! number) it is **reported**, not refused.
 //!
@@ -230,6 +230,13 @@ pub struct VideoTrackFacts {
     pub height: Rational,
     /// `mdhd` timescale, when an `mdhd` was found.
     pub media_timescale: Option<u32>,
+    /// `mdhd` version (0 or 1), when an `mdhd` was found.
+    pub mdhd_version: Option<u8>,
+    /// The media duration exactly as stored in `mdhd` (in media-timescale
+    /// ticks), including a value of 0 or all ones, which are **not**
+    /// interpreted here. `None` when there is no `mdhd` or the box ends
+    /// before this field.
+    pub media_duration: Option<u64>,
     /// The edit list, when there is one.
     pub edit_list: Option<EditList>,
     /// The track references, in order (empty when there is no `tref`).
@@ -252,6 +259,9 @@ pub struct Mp4Layout {
     pub duplicate_track_ids: Vec<u32>,
     /// Number of `trak` boxes of any kind.
     pub track_count: usize,
+    /// True when an `mvex` box sits directly in `moov` (a fragmented file;
+    /// the box is not entered). From memory of ISO 14496-12, NOT CONFIRMED.
+    pub fragmented: bool,
 }
 
 impl From<RationalError> for IsobmffError {
@@ -276,7 +286,7 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
         tracks: 0,
     };
     let mut brand = None;
-    let mut moov: Option<(MovieHeader, Vec<TrackRaw<'_>>)> = None;
+    let mut moov: Option<(MovieHeader, Vec<TrackRaw<'_>>, bool)> = None;
     let mut pos = 0usize;
     while let Some(b) = walker.next_box(data, &mut pos, 0)? {
         match &b.kind.0 {
@@ -287,7 +297,7 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             _ => {}
         }
     }
-    let (movie, raw_tracks) = moov.ok_or(IsobmffError::MissingBox("moov"))?;
+    let (movie, raw_tracks, fragmented) = moov.ok_or(IsobmffError::MissingBox("moov"))?;
     let track_count = raw_tracks.len();
 
     let mut seen = std::collections::HashSet::new();
@@ -304,7 +314,7 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             continue;
         }
         let t = tkhd.ok_or(IsobmffError::MissingBox("tkhd"))??;
-        let media_timescale = raw.mdhd.map(parse_mdhd).transpose()?;
+        let mdhd = raw.mdhd.map(parse_mdhd).transpose()?;
         let edit_list = raw.elst.map(parse_elst).transpose()?;
         video_tracks.push(VideoTrackFacts {
             track_id: t.track_id,
@@ -312,7 +322,9 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             width: Rational::new(i64::from(t.header.width), 65_536)?,
             height: Rational::new(i64::from(t.header.height), 65_536)?,
             header: t.header,
-            media_timescale,
+            media_timescale: mdhd.map(|m| m.timescale),
+            mdhd_version: mdhd.map(|m| m.version),
+            media_duration: mdhd.and_then(|m| m.duration),
             edit_list,
             references: raw.references.clone(),
         });
@@ -323,6 +335,7 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
         video_tracks,
         duplicate_track_ids,
         track_count,
+        fragmented,
     })
 }
 
@@ -412,14 +425,16 @@ impl Walker {
         data: &'a [u8],
         base: u64,
         depth: usize,
-    ) -> Result<(MovieHeader, Vec<TrackRaw<'a>>), IsobmffError> {
+    ) -> Result<(MovieHeader, Vec<TrackRaw<'a>>, bool), IsobmffError> {
         check_depth(depth)?;
         let mut mvhd = None;
+        let mut fragmented = false;
         let mut tracks = Vec::new();
         let mut pos = 0usize;
         while let Some(b) = self.next_box(data, &mut pos, base)? {
             match &b.kind.0 {
                 b"mvhd" if mvhd.is_none() => mvhd = Some(parse_mvhd(b.content)?),
+                b"mvex" => fragmented = true,
                 b"trak" => {
                     self.tracks += 1;
                     if self.tracks > MAX_TRACKS {
@@ -433,7 +448,11 @@ impl Walker {
                 _ => {}
             }
         }
-        Ok((mvhd.ok_or(IsobmffError::MissingBox("mvhd"))?, tracks))
+        Ok((
+            mvhd.ok_or(IsobmffError::MissingBox("mvhd"))?,
+            tracks,
+            fragmented,
+        ))
     }
 
     fn parse_trak<'a>(
@@ -637,12 +656,31 @@ fn parse_tkhd(content: &[u8]) -> Result<Tkhd, IsobmffError> {
     })
 }
 
-fn parse_mdhd(content: &[u8]) -> Result<u32, IsobmffError> {
+#[derive(Clone, Copy)]
+struct Mdhd {
+    version: u8,
+    timescale: u32,
+    duration: Option<u64>,
+}
+
+fn parse_mdhd(content: &[u8]) -> Result<Mdhd, IsobmffError> {
     let bad = || malformed(b"mdhd");
     let mut c = Cursor::new(content);
     let (version, _flags) = full_box(&mut c, b"mdhd")?;
     c.skip(if version == 1 { 16 } else { 8 }).ok_or_else(bad)?;
-    c.u32().ok_or_else(bad)
+    let timescale = c.u32().ok_or_else(bad)?;
+    // A box that ends here is still accepted (as before slice 4); the
+    // duration is then simply not known.
+    let duration = if version == 1 {
+        c.u64()
+    } else {
+        c.u32().map(u64::from)
+    };
+    Ok(Mdhd {
+        version,
+        timescale,
+        duration,
+    })
 }
 
 fn parse_hdlr(content: &[u8]) -> Result<FourCc, IsobmffError> {

@@ -4,14 +4,15 @@
 //! The document: assets, tracks, alternates groups and compositions.
 //!
 //! Public structs are `#[non_exhaustive]` and built with `new`, then
-//! adjusted through their public fields. Six of them (document, asset,
-//! track, group, composition, view) keep fields this version does not know
+//! adjusted through their public fields. Seven of them (document, asset,
+//! track, group, composition, view, time map) keep fields this version does not know
 //! (see `unknown_fields`), so a newer file survives a read and write.
 
 use crate::id::{AssetId, CompositionId, GroupId, TrackId};
 use crate::json::SCHEMA_VERSION;
 use crate::native::{Mp4TrackHeader, NativeTrackId, Provenance, RawField};
 use crate::rational::Rational;
+use crate::time::{TimeMap, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -60,6 +61,10 @@ pub struct VideoTrack {
     /// Values from other containers, as text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raw: Vec<RawField>,
+    /// When each part of the media plays on the shared clock. `None` means
+    /// timing is **not stated**, not "starts at 0". Not written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_map: Option<TimeMap>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -73,6 +78,7 @@ impl VideoTrack {
             native_id: None,
             mp4_header: None,
             raw: Vec::new(),
+            time_map: None,
             extra: Extra::new(),
         }
     }
@@ -233,6 +239,13 @@ pub struct View {
     /// Flipped left to right before turning. Not written when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirrored: bool,
+    /// The author's schedule: when this view is shown, on the composition
+    /// clock (half open ranges, in order, not overlapping). `None` means
+    /// "whenever its source has a picture"; an **empty** list is an error,
+    /// so clearing it can never turn into "always". A view is visible where
+    /// both this and the source's `time_map` say so. Not written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Vec<TimeRange>>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -246,6 +259,7 @@ impl View {
             fit: Fit::Contain,
             rotation: Rotation::Rotate0,
             mirrored: false,
+            shown: None,
             extra: Extra::new(),
         }
     }
