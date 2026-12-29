@@ -110,7 +110,8 @@ pub enum LinkNote {
     ExtendedLanguageUnreadable {
         /// The track.
         track_id: u32,
-        /// The size of the box's content.
+        /// How many bytes of text there were: for an unreadable box, the
+        /// size of its text; for an over-long one, the length of that text.
         bytes: usize,
     },
     /// A language field the reader (LANG-002) gives nothing for.
