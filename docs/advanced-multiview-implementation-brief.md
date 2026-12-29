@@ -53,6 +53,8 @@ Phase A: specs source verification, capability registry/advanced presentation ma
 * Blu-ray BonusView player evidence: https://www.cyberlink.com/stat/help/powerdvd/23/pc-mode/enu/06_05_02_bd_playback_menu.html ; obtain authoritative BDMV specification for exact authoring semantics.
 * Existing MeedyaSuite-specs cross-app contract, Matroska registry, advanced presentation matrix, round-trip preservation and safe file writing; Core MWBM-MEDIA-LANG. Follow existing pinned snapshots and research/decision rules, not mutable chat content.
 
+undefined
+
 ## Tracking
 - Core: https://github.com/MWBMPartners/MeedyaSuite-core/issues/161
 - Specs: https://github.com/MeedyaSuite/MeedyaSuite-specs/issues/17
