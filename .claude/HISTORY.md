@@ -1141,3 +1141,14 @@ Built by Sonnet from `docs/plans/issue-161-slice7-spec.md` (specified by Opus). 
 - Tests: every example x mode x target x policy accounts for every item; one fault injected for each kind of accounting fault; 2,500 generated documents (fixed seed) plan twice equal, never panic and pass `validate_plan`; table shape and a fixed-text snapshot of all 76 cells; every error with a near miss at its limit; JSON round trip, versions 0 and 2, over the size limit, cut short; movie timescale just under and just over 4,294,967,295.
 - Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1819, 0 failing (the crate: 263 with all features). Linux figures 1443 / 1811, worked out from macOS minus 8; CI has not run on this branch.
 - Known limits: no player was tested; the ISO 14496-12 text is paid (those cells say `Unverified`); follow-ups #191 to #194.
+
+---
+
+## 2026-12-29 — slice 7 fixes after an independent review (issue #169; decision D-058; branch `work/issue-161-multiview`, not yet re-reviewed)
+
+An Opus review of slice 7 found six serious faults; the fix plan is `docs/plans/issue-161-slice7-fixes.md` (Opus), built by Sonnet. The reader works the first and last picture start from `stts`/`ctts` (`PictureTimes`); new facts `not_read`, `movie_timescale`, `first_picture`, `last_picture`; new loss code `trim_not_checked`; `SamplesNotBitForBit` and `MadeAutomatic` warnings; seven new `validate_plan` faults; rules R1 to R10 (speed, references, B-frames, trim, one-picture Matroska, default left out, turns named, copy-native only where the target exists, one movie timescale, drawn picture needing a missing track). Fixtures: four `ftyp`+`moov` hex files made with FFmpeg 9.1 (`tests/fixtures/mp4_timing/`).
+
+- Every worked example R1 to R10 is a test with its exact numbers; none disagreed with a correct reading. Each fault has a near-miss test; the 11 unknown-field places, open end, limits of the new facts and the reader's edge cases are tests; `large_documents_are_planned_within_bounds` now asserts the document is valid.
+- Choices where the plan was silent: when the file had every picture (or sound) off, any track the plan leaves automatic counts as made automatic (needed for R5 with `main_video`); the sound pick is the group default, else first in document order, preferring a track without a stored disabled flag; `TurnNotNamed` treats a composition showing the dropped track as the chosen one.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1849, 0 failing (the crate: 293). Linux 1443 / 1841 worked out (macOS minus 8); CI has not run on this branch. Clippy `-D warnings` (all features, and `output-plan` alone) and `cargo fmt` clean.
+- Not done: the generator was not extended with the new facts (a follow-up issue); coverage percentage NOT RUN; no player was tested; first-fragment picture times are not read (an issue).

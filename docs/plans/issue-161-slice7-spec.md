@@ -140,3 +140,5 @@ New `tests/output_plan.rs` (`#![cfg(feature = "output-plan")]`); table-as-argume
 - **Not in this slice:** muxing, encoding, any file (slices 9 and later), storing a layout record (slice 8), choosing codecs or bit rates, splitting, trimming or joining, several source files, chapters, tags and attachments, Blu-ray, HLS and DASH. **Owner decisions needed: none.** The choices follow "never lose anything silently", "never guess", "preferences are settings with the safe default", and the plan's own section 4.
 
 **Closing line (2026-12-29):** shipped on `work/issue-161-multiview` (issue #169, decision D-057); every worked example A to Q is a test, and none disagreed with a correct reading of the rules. Choices where the spec was silent are in `.claude/HISTORY.md`.
+
+**Closing line:** shipped in commit `4ad6309` (slice 7, issue #169); corrected by `docs/plans/issue-161-slice7-fixes.md` (decision D-058) after an independent review; where they differ the fixes plan wins.

@@ -138,3 +138,5 @@ CN, CT, "inset" and the "ordinary" file (example C: one picture, one sound; movi
 3. **Counts.** The documents state macOS 1451 / 1819, Linux 1443 / 1811, this crate 263. Measure again before and after; Linux is macOS **minus 8**, written as "worked out". Only `--all-features` should rise. Then `scripts/check-doc-test-counts.sh <Linux default> <Linux all>` and `scripts/test-check-doc-test-counts.sh`.
 4. **Gate:** as the spec's section 10, item 5. Commit in this order, each passing its tests: reader and facts; rules; `validate_plan`; documents. Every message says "not yet reviewed". Push to `work/issue-161-multiview` only.
 - **Not in this round:** reading fragments, keeping a turn without a composition, a mapping of rotation to Matroska (#192), codecs from `stsd` (#191), sound timing (#183), slice 4's warnings (#179). **Owner decisions needed: none.**
+
+**Closing line:** shipped on `work/issue-161-multiview` (decision D-058, issue #169); built as described, with the deviations listed in `.claude/HISTORY.md` (2026-12-29, slice 7 fixes).
