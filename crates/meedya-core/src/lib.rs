@@ -23,8 +23,10 @@
 //!   (alternates, picture-in-picture, grids); opt-in while its specification
 //!   is unreviewed (issue #161)
 //! - `composition-isobmff` — read-only MP4/MOV layout reader
-//!   (`composition::isobmff`; brand, `mvhd`, `tkhd`, `elst`, `tref`); opt-in,
-//!   part of `full` (issue #161, slice 2)
+//!   (`composition::isobmff`; brand, `mvhd`, `tkhd`, `elst`, `tref`) and the
+//!   exact MP4/MOV position translation both ways
+//!   (`composition::mp4_translate`); opt-in, part of `full` (issue #161,
+//!   slices 2 and 3)
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,

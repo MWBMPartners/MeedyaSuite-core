@@ -1081,3 +1081,14 @@ Built by Sonnet from the plan's slice 2 row. New module `isobmff` in `meedya-com
 - Hostile input: sizes 0 and 1 handled, sizes beyond the buffer, short boxes and every cut-short prefix of a sample refused with typed errors (stable `code()`); public limits on boxes, tracks and list sizes; only `moov/trak/mdia/edts/tref` are entered, so work grows with input size. The nesting ceiling `MAX_NESTING_DEPTH` is a defensive check that real input cannot reach (only tested directly).
 - Limit worth knowing: the buffer must hold the whole box structure, including `mdat`; a moov-only prefix of a bigger file is refused (a box claiming more than the buffer is refused).
 - Measured on macOS, 2026-12-29: `cargo test --workspace` 1399, `--all-features` 1623, 0 failing (the crate: 67 with the feature, 33 without). Linux figures 1391 / 1615, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here).
+
+---
+
+## 2026-12-29 — MP4/MOV position translation and view rotation, slice 3 of issue #161 (issue #165; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice3-spec.md` (specified by Opus). `View` gains `rotation` and `mirrored` (schema version stays 1; defaults are not written, the slice 1 fixed JSON text test passes unchanged). New module `mp4_translate` behind feature `isobmff`: `place_track` (track then movie matrix, exact whole numbers, `i128`, refuses perspective, a missing scale term, zero size, shear or free angles, numbers needing a bottom number above 2^32 and numbers beyond the model's limit), `translate_layout` (one self-contained document per file: native alternates groups, bounding-box canvas with `origin`, layer ties, all-or-nothing) and `plan_headers` (the way back, nearest, with every difference found by reading the plan back). Decision 053.
+
+- Every worked example of the spec (rows 1 to 20, examples A to L) is a test with its exact numbers; none disagreed with the code. The extremes test runs about 600,000 matrix combinations in debug, so an overflow would panic.
+- Deviations / choices where the spec was silent: group warnings (`GroupPlacementsDiffer`) are returned even when no composition is made; layer ties only when a composition is made. A bit-for-bit return was tested for rows 1 to 4 and 6 to 11 through `plan_headers`.
+- Known limit (decision 053): a file setting only flag `0x1` may rely on a rule of ISO 14496-12 that could not be checked; it gives `no_shown_track`.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1402, `--all-features` 1656, 0 failing (the crate: 100 with the feature). Linux figures 1394 / 1648, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not yet independently reviewed (Opus review pending).

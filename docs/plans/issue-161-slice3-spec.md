@@ -138,3 +138,5 @@ Flags are `000007` (shown) and `alternate_group` 0 unless stated. Views in I to 
 4. **Decision 053**, "applied from the plan, not an owner answer", plus its index line: rotation and mirroring on `View` with version 1 kept; canvas is the bounding box; all or nothing; exact or refused on reading, nearest and reported on the way back; nothing named picture-in-picture.
 5. Gate: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --all-features --locked`; the same tests without `--all-features`.
 - **Known limit, to put in the docs and an issue:** some files may set only flag `0x1`. From memory, ISO 14496-12 says that if no track sets "in movie" or "in preview", all count as both. That could not be checked, and the reader does not return sound tracks' flags, so such a file gives `NoShownTrack`, never a guess.
+
+**Closing line (2026-12-29):** shipped on `work/issue-161-multiview` (issue #165, decision D-053); every worked example in sections 7 and 8 is a test, and none disagreed with the code.
