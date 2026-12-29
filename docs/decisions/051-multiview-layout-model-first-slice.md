@@ -9,4 +9,6 @@
   - It reads and writes bytes only: no files, no media, no rotation, opacity, cropping, timing, languages or audio links.
 - **Rules out:** a layer number in the model (MP4 counts the other way and allows ties); deriving a composition from raw header values; putting this in the default feature set before the specification review; copying code from MeedyaMuxer (no licence file, its D-307).
 - **Implemented in:** `crates/meedya-composition/`, `crates/meedya-core/` (feature and re-export), commit named on issue #161.
-- **Supersedes:** nothing. **Issue:** #161
+- **Supersedes:** nothing.
+- **Superseded in part by:** D-055 (its list of dependencies only: `meedya-lang` is added).
+- **Issue:** #161
