@@ -16,6 +16,8 @@
 
 ### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
 
+**2026-12-29 clarification:** disc-authored DVD/Blu-ray PiP/multiscreen versions must survive MP4/MOV lossless remux where representable or independent-track conversion, and play as authored in MeedyaPlayer/NetPLAYERapp. BonusView secondary video/audio and timing, authored visibility/layout, clean vs PiP versions, DVD precomposited/baked-only limits and native/supplemental mappings are covered in §11 of the brief and #161 / Specs #17. Coordinate Muxer #726/#635, Converter #579/#576, Player #49 and NetPLAYERapp #244; no implementation or media testing claimed.
+
 - Full implementation brief: [docs/advanced-multiview-implementation-brief.md](../docs/advanced-multiview-implementation-brief.md), committed on `feature/work-in-progress`; Core tracker [#161](https://github.com/MWBMPartners/MeedyaSuite-core/issues/161), shared Specs tracker [#17](https://github.com/MeedyaSuite/MeedyaSuite-specs/issues/17).
 - Extend the existing shared presentation/preservation contract; native MP4/MOV composition, MKV supplemental mapping only where needed, multi-angle and simultaneous PiP/PbP/grid, preservation-first muxing/conversion, runtime composition and cross-app fixture-based evidence. Keep 3D codec layers separate; follow MWBM-MEDIA-LANG and safe-write policy.
 - This is an intake/documentation commit only, with no implementation, test results, or spec ratification. Next: reconcile reviewed spec requirements and existing work (#112, #137), plan staged Core API/fixtures and coordinate downstream adoption. Continue the existing work queue; no new Core PR.
