@@ -17,9 +17,13 @@
 //! and knows nothing about video, position or layers.
 //!
 //! This crate reads and writes **bytes only**: no files, no media, no
-//! rotation, opacity, cropping or timing. Nothing here creates a composition
-//! from a file; a raw MP4 track header is kept as evidence
-//! ([`Mp4TrackHeader`]) and never interpreted beyond two flag bits.
+//! opacity, cropping or timing. A view may be turned a right angle and
+//! mirrored ([`Rotation`], `View::mirrored`); no other angle exists. A raw MP4
+//! track header is kept as evidence ([`Mp4TrackHeader`]); the model itself
+//! never interprets it beyond two flag bits. With feature `isobmff`, module
+//! `mp4_translate` works out a layout from a header's matrix (and the way
+//! back), by exact whole-number arithmetic; it never claims
+//! "picture-in-picture", because a position does not prove it.
 //!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!
@@ -41,6 +45,8 @@ mod id;
 pub mod isobmff;
 mod json;
 mod model;
+#[cfg(feature = "isobmff")]
+pub mod mp4_translate;
 mod native;
 mod rational;
 mod validate;
@@ -50,8 +56,8 @@ pub use json::{
     from_json, from_json_unchecked, to_json, DocumentError, MAX_DOCUMENT_BYTES, SCHEMA_VERSION,
 };
 pub use model::{
-    AlternateGroup, Asset, Canvas, Composition, Fit, Rect, VideoPresentation, VideoTrack, View,
-    ViewSource,
+    AlternateGroup, Asset, Canvas, Composition, Fit, Rect, Rotation, VideoPresentation, VideoTrack,
+    View, ViewSource,
 };
 pub use native::{Mp4TrackHeader, NativeTrackId, Provenance, RawField};
 pub use rational::{Rational, RationalError};

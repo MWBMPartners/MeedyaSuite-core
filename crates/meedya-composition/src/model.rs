@@ -174,6 +174,34 @@ pub enum Fit {
     Stretch,
 }
 
+/// A clockwise right-angle turn of a picture before it is fitted into its
+/// rectangle. No other angle exists in this model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Rotation {
+    /// Not turned.
+    #[default]
+    Rotate0,
+    /// Turned a quarter, clockwise.
+    Rotate90,
+    /// Turned a half.
+    Rotate180,
+    /// Turned three quarters clockwise (a quarter anticlockwise).
+    Rotate270,
+}
+
+impl Rotation {
+    /// True for [`Rotation::Rotate0`] (the value that is not written to JSON).
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::Rotate0)
+    }
+    /// True for a quarter or three-quarter turn (width and height swap).
+    pub fn swaps_sides(&self) -> bool {
+        matches!(self, Self::Rotate90 | Self::Rotate270)
+    }
+}
+
 /// What a view shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,17 +224,28 @@ pub struct View {
     /// How it fills the rectangle.
     #[serde(default)]
     pub fit: Fit,
+    /// The picture is first flipped left to right (if `mirrored`), then
+    /// turned clockwise by this much, then fitted into `rect`. `rect` is the
+    /// **final** place on the canvas, after turning; `fit` works on the
+    /// turned picture's shape. Not written when `Rotate0`.
+    #[serde(default, skip_serializing_if = "Rotation::is_none")]
+    pub rotation: Rotation,
+    /// Flipped left to right before turning. Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
     #[serde(flatten)]
     extra: Extra,
 }
 
 impl View {
-    /// A view with the default fit (`Contain`).
+    /// A view with the default fit (`Contain`), not turned, not mirrored.
     pub fn new(source: ViewSource, rect: Rect) -> Self {
         Self {
             source,
             rect,
             fit: Fit::Contain,
+            rotation: Rotation::Rotate0,
+            mirrored: false,
             extra: Extra::new(),
         }
     }

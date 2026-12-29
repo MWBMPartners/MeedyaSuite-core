@@ -700,3 +700,78 @@ fn largest_allowed_document_validates() {
     let v = d.validate();
     assert!(v.is_ok(), "{:?}", v.errors);
 }
+
+// ---- Slice 3: rotation and mirroring on a view --------------------------
+
+#[test]
+fn rotation_and_mirroring_defaults_are_not_written() {
+    let v = view_t("v1", full());
+    assert_eq!(v.rotation, Rotation::Rotate0);
+    assert!(!v.mirrored);
+    let text = serde_json::to_string(&v).unwrap();
+    assert!(
+        !text.contains("rotation") && !text.contains("mirrored"),
+        "{text}"
+    );
+    // (The fixed-text test above is unchanged and still passes.)
+}
+
+#[test]
+fn rotation_and_mirroring_round_trip_and_keep_version_one() {
+    let mut d = base(1);
+    let mut v = view_t("v1", rect(0, 0, 1080, 1920));
+    v.rotation = Rotation::Rotate90;
+    v.mirrored = true;
+    d.compositions.push(comp("c", vec![v]));
+    let text = to_json(&d).unwrap();
+    assert!(
+        text.contains(r#""fit":"contain","rotation":"rotate90","mirrored":true"#),
+        "{text}"
+    );
+    assert!(text.starts_with(r#"{"schema_version":1,"#));
+    let (back, _) = from_json(text.as_bytes()).unwrap();
+    assert_eq!(back, d);
+    for (word, rot) in [
+        ("rotate0", Rotation::Rotate0),
+        ("rotate180", Rotation::Rotate180),
+        ("rotate270", Rotation::Rotate270),
+    ] {
+        let t = text.replace("rotate90", word);
+        let (b, _) = from_json(t.as_bytes()).unwrap();
+        assert_eq!(b.compositions[0].views[0].rotation, rot);
+    }
+    // The spelling of a default is accepted when read.
+    let t = text.replace(
+        r#""rotation":"rotate90","mirrored":true"#,
+        r#""rotation":"rotate0","mirrored":false"#,
+    );
+    let (b, _) = from_json(t.as_bytes()).unwrap();
+    assert_eq!(b.compositions[0].views[0].rotation, Rotation::Rotate0);
+    assert!(!b.compositions[0].views[0].mirrored);
+}
+
+#[test]
+fn an_unknown_rotation_word_is_refused() {
+    let mut d = base(1);
+    let mut v = view_t("v1", full());
+    v.rotation = Rotation::Rotate90;
+    d.compositions.push(comp("c", vec![v]));
+    let text = to_json(&d).unwrap().replace("rotate90", "rotate45");
+    assert!(matches!(
+        from_json(text.as_bytes()),
+        Err(DocumentError::Json(_))
+    ));
+    let text = to_json(&d).unwrap().replace("rotate90", "Rotate90");
+    assert!(matches!(
+        from_json(text.as_bytes()),
+        Err(DocumentError::Json(_))
+    ));
+    // A rotated view is still checked like any other (same slot twice).
+    let mut d = base(1);
+    let mut a = view_t("v1", full());
+    a.rotation = Rotation::Rotate180;
+    let mut b = view_t("v1", full());
+    b.mirrored = true;
+    d.compositions.push(comp("c", vec![a, b]));
+    assert_eq!(codes(&d), vec!["same_slot_shown_twice"]);
+}
