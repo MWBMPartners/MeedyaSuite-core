@@ -788,6 +788,7 @@ mod tests {
             extended_language: None,
             edit_list: None,
             references: Vec::new(),
+            picture_times: None,
         }
     }
     fn oth(id: u32, handler: Option<&[u8; 4]>, flags: u32, alt: i16) -> OtherTrackFacts {

@@ -50,6 +50,12 @@ pub struct TrackFacts {
     pub media_end: Option<Rational>,
     /// The ticks per second of its media.
     pub media_timescale: Option<u32>,
+    /// When its first picture starts, in seconds of media time (the start of
+    /// that picture, not of the media). `None`: not known.
+    pub first_picture: Option<Rational>,
+    /// When its last picture starts, in seconds of media time. `None`: not
+    /// known. Set with `first_picture` or not at all.
+    pub last_picture: Option<Rational>,
 }
 
 impl TrackFacts {
@@ -62,6 +68,8 @@ impl TrackFacts {
             eyes_in_stream: None,
             media_end: None,
             media_timescale: None,
+            first_picture: None,
+            last_picture: None,
         }
     }
 }
@@ -150,6 +158,84 @@ pub enum NotExamined {
     SoundAndSubtitleTiming,
 }
 
+/// What a reader found and could **not** turn into the document. Each is an
+/// item of the plan, so "the reader understood nothing here" is never read as
+/// "nothing is here".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NotReadKind {
+    /// A track's timing could not be translated.
+    Timing,
+    /// An edit list ends in a gap that was not kept.
+    TrailingGap,
+    /// A track reference that made no link.
+    Reference,
+    /// A track reference to a track that is not there.
+    DeadReference,
+    /// An alternate-group number shared by tracks of different kinds.
+    SharedNumber,
+    /// A language that could not be read.
+    Language,
+    /// A name that could not be read.
+    Title,
+    /// A 3D mark in its old meaning.
+    StereoMark,
+    /// Links cut short.
+    Links,
+    /// Notes cut short.
+    Notes,
+}
+
+impl NotReadKind {
+    /// A stable code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Timing => "timing",
+            Self::TrailingGap => "trailing_gap",
+            Self::Reference => "reference",
+            Self::DeadReference => "dead_reference",
+            Self::SharedNumber => "shared_number",
+            Self::Language => "language",
+            Self::Title => "title",
+            Self::StereoMark => "stereo_mark",
+            Self::Links => "links",
+            Self::Notes => "notes",
+        }
+    }
+}
+
+/// One thing the reader could not turn into the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NotRead {
+    /// The track it is about, when one.
+    pub track: Option<TrackId>,
+    /// The track it points to, when one is known.
+    pub to: Option<TrackId>,
+    /// What kind.
+    pub what: NotReadKind,
+    /// Short text, at most 256 bytes.
+    pub detail: String,
+}
+
+impl NotRead {
+    /// An entry.
+    pub fn new(
+        track: Option<TrackId>,
+        to: Option<TrackId>,
+        what: NotReadKind,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            track,
+            to,
+            what,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// What is known about the file a document was read from.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -170,6 +256,10 @@ pub struct SourceFacts {
     pub unreadable: Vec<String>,
     /// What the reader did not examine.
     pub not_examined: Vec<NotExamined>,
+    /// What the reader found and could not turn into the document.
+    pub not_read: Vec<NotRead>,
+    /// The movie's timescale (`mvhd`), when known.
+    pub movie_timescale: Option<u32>,
 }
 
 impl SourceFacts {
@@ -183,6 +273,8 @@ impl SourceFacts {
             joined: Vec::new(),
             unreadable: Vec::new(),
             not_examined: Vec::new(),
+            not_read: Vec::new(),
+            movie_timescale: None,
         }
     }
 
@@ -216,6 +308,15 @@ impl SourceFacts {
             let mut f = TrackFacts::new(id);
             f.media_timescale = t.media_timescale.filter(|s| *s != 0);
             f.media_end = media_end(t, layout.fragmented);
+            if !layout.fragmented {
+                if let (Some(pt), Some(ts)) = (t.picture_times, f.media_timescale) {
+                    let at = |n: i64| Rational::new(n, u64::from(ts)).ok().filter(in_range);
+                    if let (Some(a), Some(b)) = (at(pt.first), at(pt.last)) {
+                        f.first_picture = Some(a);
+                        f.last_picture = Some(b);
+                    }
+                }
+            }
             tracks.push(f);
         }
         // Tracks the reader could not put in the document.
@@ -235,12 +336,15 @@ impl SourceFacts {
                 unreadable.push(format!("track {}: number 0 or used twice", o.track_id));
             }
         }
+        let not_read = mp4_not_read(read, doc);
         Self {
             container,
             as_read: Some(Box::new(doc.clone())),
             tracks,
             three_d: Vec::new(),
             joined: Vec::new(),
+            not_read,
+            movie_timescale: Some(layout.movie.timescale).filter(|s| *s != 0),
             unreadable,
             not_examined: vec![
                 NotExamined::Codecs,
@@ -307,12 +411,15 @@ impl SourceFacts {
                 missing: j.parts.iter().filter(|p| p.track.is_none()).count(),
             })
             .collect();
+        let not_read = mkv_not_read(read);
         Self {
             container,
             as_read: Some(Box::new(doc.clone())),
             tracks,
             three_d,
             joined,
+            not_read,
+            movie_timescale: None,
             unreadable: Vec::new(),
             not_examined: vec![
                 NotExamined::ColourAndHdr,
@@ -325,6 +432,176 @@ impl SourceFacts {
         }
     }
 }
+
+const MAX_DETAIL: usize = 256;
+
+fn in_range(r: &Rational) -> bool {
+    let limit = Rational::from_integer(crate::validate::MAX_TIME_SECONDS);
+    *r >= Rational::from_integer(-crate::validate::MAX_TIME_SECONDS) && *r <= limit
+}
+
+/// Cuts text to `max` bytes on a character.
+fn cut(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+fn track_of(n: u32) -> Option<TrackId> {
+    TrackId::new(format!("track-{n}")).ok()
+}
+
+/// What slices 4 and 5 found and could not put in the document, in order:
+/// the timings in file order, then the notes.
+fn mp4_not_read(read: &LinkedTranslation, doc: &VideoPresentation) -> Vec<NotRead> {
+    use crate::mp4_links::{LinkNote, NotLinked};
+    use crate::mp4_timing::TimingWarning;
+    let mut out = Vec::new();
+    for t in &read.timed.timings {
+        match &t.timing {
+            Err(e) => out.push(NotRead::new(
+                Some(t.track.clone()),
+                None,
+                NotReadKind::Timing,
+                e.code(),
+            )),
+            Ok(m) => {
+                if m.warnings
+                    .iter()
+                    .any(|w| matches!(w, TimingWarning::TrailingEmptyEdit))
+                {
+                    out.push(NotRead::new(
+                        Some(t.track.clone()),
+                        None,
+                        NotReadKind::TrailingGap,
+                        "trailing_empty_edit",
+                    ));
+                }
+            }
+        }
+    }
+    let known = |id: &TrackId| {
+        doc.tracks.iter().any(|t| &t.id == id) || doc.companion_tracks.iter().any(|t| &t.id == id)
+    };
+    for n in &read.notes {
+        match n {
+            LinkNote::ReferenceNotLinked {
+                track_id,
+                kind,
+                to,
+                reason,
+            } => {
+                let dead = matches!(
+                    reason,
+                    NotLinked::MissingTrack | NotLinked::ItselfReferenced
+                );
+                let target = track_of(*to).filter(known);
+                let detail = format!(
+                    "{} {}>{} {}",
+                    String::from_utf8_lossy(&kind.0),
+                    track_id,
+                    to,
+                    reason.code()
+                );
+                out.push(NotRead::new(
+                    track_of(*track_id),
+                    if dead { None } else { target },
+                    if dead {
+                        NotReadKind::DeadReference
+                    } else {
+                        NotReadKind::Reference
+                    },
+                    cut(&detail, MAX_DETAIL),
+                ));
+            }
+            LinkNote::MixedAlternateNumber { number } => out.push(NotRead::new(
+                None,
+                None,
+                NotReadKind::SharedNumber,
+                number.to_string(),
+            )),
+            LinkNote::ExtendedLanguageUnreadable { track_id, bytes } => out.push(NotRead::new(
+                track_of(*track_id),
+                None,
+                NotReadKind::Language,
+                format!("{} {bytes}", n.code()),
+            )),
+            LinkNote::LanguageNotRecognised {
+                track_id, value, ..
+            } => out.push(NotRead::new(
+                track_of(*track_id),
+                None,
+                NotReadKind::Language,
+                cut(&format!("{} {}", n.code(), cut(value, 200)), MAX_DETAIL),
+            )),
+            LinkNote::BadPackedLanguage { track_id, code } => out.push(NotRead::new(
+                track_of(*track_id),
+                None,
+                NotReadKind::Language,
+                format!("{} {code}", n.code()),
+            )),
+            LinkNote::MacLanguageCode { track_id, code } if *code != 0 => out.push(NotRead::new(
+                track_of(*track_id),
+                None,
+                NotReadKind::Language,
+                format!("{} {code}", n.code()),
+            )),
+            LinkNote::TooManyLinks { found } => out.push(NotRead::new(
+                None,
+                None,
+                NotReadKind::Links,
+                found.to_string(),
+            )),
+            LinkNote::NotesCut { left_out } => out.push(NotRead::new(
+                None,
+                None,
+                NotReadKind::Notes,
+                left_out.to_string(),
+            )),
+            _ => {}
+        }
+    }
+    out.truncate(MAX_NOT_READ);
+    out
+}
+
+/// What the Matroska reader could not turn into the document. The other
+/// notes are kept as raw fields, or are already in `missing` or `unreadable`.
+#[cfg(feature = "matroska")]
+fn mkv_not_read(read: &crate::mkv_translate::MkvTranslation) -> Vec<NotRead> {
+    use crate::mkv_translate::MkvNote;
+    let mut out = Vec::new();
+    for n in &read.notes {
+        let (what, entry, text) = match n {
+            MkvNote::LanguageUnreadable { entry, bytes, .. } => {
+                (NotReadKind::Language, Some(*entry), format!("{bytes}"))
+            }
+            MkvNote::LanguageNotRecognised { entry, value, .. } => {
+                (NotReadKind::Language, Some(*entry), cut(value, 200))
+            }
+            MkvNote::NameUnreadable { entry, bytes } | MkvNote::NameTooLong { entry, bytes } => {
+                (NotReadKind::Title, Some(*entry), format!("{bytes}"))
+            }
+            MkvNote::StereoModeOldMeaning { entry, value } => {
+                (NotReadKind::StereoMark, Some(*entry), format!("{value}"))
+            }
+            MkvNote::NotesCut { left_out } => (NotReadKind::Notes, None, format!("{left_out}")),
+            _ => continue,
+        };
+        let detail = match entry {
+            Some(e) => format!("entry {e} {text}"),
+            None => text,
+        };
+        out.push(NotRead::new(None, None, what, cut(&detail, MAX_DETAIL)));
+    }
+    out.truncate(MAX_NOT_READ);
+    out
+}
+
+/// The most entries kept in `not_read`.
+pub const MAX_NOT_READ: usize = 2048;
 
 /// The media duration over the media timescale, by slice 4's rule for a
 /// known duration: not 0, not all ones for the `mdhd` version, and not a
@@ -339,5 +616,7 @@ fn media_end(t: &VideoTrackFacts, fragmented: bool) -> Option<Rational> {
         return None;
     }
     let s = t.media_timescale.filter(|s| *s != 0)?;
-    Rational::new(i64::try_from(d).ok()?, u64::from(s)).ok()
+    Rational::new(i64::try_from(d).ok()?, u64::from(s))
+        .ok()
+        .filter(in_range)
 }

@@ -32,6 +32,10 @@
 //! including the media data box. A file cut short is refused with a typed
 //! error.
 //!
+//! For each video track the first and the last picture's start are worked out
+//! from the `stts` and `ctts` runs ([`PictureTimes`]); this never refuses a file
+//! and does not read any sample.
+//!
 //! Where only the first copy is meaningful (`ftyp`, `moov`, and within a
 //! track `tkhd`, `mdhd`, `hdlr`, `elst`), a second copy is ignored.
 
@@ -263,6 +267,30 @@ pub struct VideoTrackFacts {
     pub edit_list: Option<EditList>,
     /// The track references, in order (empty when there is no `tref`).
     pub references: Vec<TrackReference>,
+    /// When the first and the last picture start, from `stts` and `ctts`;
+    /// `None` when not known (no table, an unknown version, a cut or
+    /// disagreeing table, or a damaged box on the way to it).
+    pub picture_times: Option<PictureTimes>,
+}
+
+/// When the first and the last picture of a track **start**, in showing
+/// order, in media-timescale ticks (slice 7 fixes, issue #169). Worked out
+/// from the sample tables' runs only: nothing is decoded and no list of
+/// times is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PictureTimes {
+    /// When the first picture shown starts.
+    pub first: i64,
+    /// When the last picture shown starts.
+    pub last: i64,
+}
+
+impl PictureTimes {
+    /// Builds a value (the type is `#[non_exhaustive]`).
+    pub fn new(first: i64, last: i64) -> Self {
+        Self { first, last }
+    }
 }
 
 /// What was found for one readable track that is not video (sound,
@@ -390,6 +418,7 @@ pub fn read_layout(data: &[u8]) -> Result<Mp4Layout, IsobmffError> {
             extended_language: raw.elng.map(parse_elng),
             edit_list,
             references: raw.references.clone(),
+            picture_times: picture_times(raw.stts, raw.ctts),
         });
     }
     Ok(Mp4Layout {
@@ -421,6 +450,8 @@ struct TrackRaw<'a> {
     mdhd: Option<&'a [u8]>,
     elng: Option<&'a [u8]>,
     elst: Option<&'a [u8]>,
+    stts: Option<&'a [u8]>,
+    ctts: Option<&'a [u8]>,
     references: Vec<TrackReference>,
 }
 
@@ -536,9 +567,12 @@ impl Walker {
             mdhd: None,
             elng: None,
             elst: None,
+            stts: None,
+            ctts: None,
             references: Vec::new(),
         };
         let mut seen_hdlr = false;
+        let mut seen_minf = false;
         let mut pos = 0usize;
         while let Some(b) = self.next_box(data, &mut pos, base)? {
             match &b.kind.0 {
@@ -556,6 +590,13 @@ impl Walker {
                                 t.handler = Some(h);
                             }
                             b"elng" if t.elng.is_none() => t.elng = Some(m.content),
+                            b"minf" if !seen_minf => {
+                                seen_minf = true;
+                                let (stts, ctts) =
+                                    sample_tables(m.content, m.content_at, depth + 2);
+                                t.stts = stts;
+                                t.ctts = ctts;
+                            }
                             _ => {}
                         }
                     }
@@ -587,6 +628,128 @@ impl Walker {
         }
         Ok(t)
     }
+}
+
+/// The first `stts` and the first `ctts` inside `minf` > `stbl`. **Never
+/// refuses a file**: a fault on the way (a bad size, too deep, too many
+/// boxes) stops the walk and gives what was found so far, or nothing.
+fn sample_tables(minf: &[u8], base: u64, depth: usize) -> (Option<&[u8]>, Option<&[u8]>) {
+    if check_depth(depth + 1).is_err() {
+        return (None, None);
+    }
+    let mut w = Walker {
+        boxes_left: 4096,
+        tracks: 0,
+    };
+    let mut pos = 0usize;
+    while let Ok(Some(b)) = w.next_box(minf, &mut pos, base) {
+        if &b.kind.0 == b"stbl" {
+            let (mut stts, mut ctts) = (None, None);
+            let mut spos = 0usize;
+            while let Ok(Some(t)) = w.next_box(b.content, &mut spos, b.content_at) {
+                match &t.kind.0 {
+                    b"stts" if stts.is_none() => stts = Some(t.content),
+                    b"ctts" if ctts.is_none() => ctts = Some(t.content),
+                    _ => {}
+                }
+            }
+            return (stts, ctts);
+        }
+    }
+    (None, None)
+}
+
+/// Runs of (count, value) from a `stts` or `ctts` body; `None` when the
+/// version is not one this reads or the box is shorter than its entries.
+fn sample_runs(body: &[u8], signed: bool, versions: u8) -> Option<Vec<(u32, i64)>> {
+    let mut c = Cursor::new(body);
+    let word = c.u32()?;
+    let version = u8::try_from(word >> 24).ok()?;
+    if version > versions {
+        return None;
+    }
+    let n = usize::try_from(c.u32()?).ok()?;
+    if c.remaining() / 8 < n {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n.min(65_536));
+    for _ in 0..n {
+        let count = c.u32()?;
+        let v = if signed {
+            i64::from(c.i32()?)
+        } else {
+            i64::from(c.u32()?)
+        };
+        out.push((count, v));
+    }
+    Some(out)
+}
+
+/// Works out when the first and the last picture start. The work is bounded
+/// by the number of entries, never by the number of samples.
+fn picture_times(stts: Option<&[u8]>, ctts: Option<&[u8]>) -> Option<PictureTimes> {
+    let times = sample_runs(stts?, false, 0)?;
+    let offsets = match ctts {
+        Some(b) => sample_runs(b, true, 1)?,
+        None => Vec::new(),
+    };
+    let total_t: u128 = times.iter().map(|(c, _)| u128::from(*c)).sum();
+    if total_t == 0 {
+        return None;
+    }
+    if ctts.is_some() {
+        let total_o: u128 = offsets.iter().map(|(c, _)| u128::from(*c)).sum();
+        if total_o != total_t {
+            return None;
+        }
+    }
+    let (mut first, mut last): (Option<i128>, Option<i128>) = (None, None);
+    let mut dts: i128 = 0;
+    let (mut ti, mut oi) = (0usize, 0usize);
+    let mut t_left = times.first().map(|x| i128::from(x.0)).unwrap_or(0);
+    let mut o_left = offsets.first().map(|x| i128::from(x.0)).unwrap_or(0);
+    loop {
+        while ti < times.len() && t_left == 0 {
+            ti += 1;
+            t_left = times.get(ti).map(|x| i128::from(x.0)).unwrap_or(0);
+        }
+        if ti >= times.len() {
+            break;
+        }
+        let delta = i128::from(times[ti].1);
+        let (n, offset) = if ctts.is_some() {
+            while oi < offsets.len() && o_left == 0 {
+                oi += 1;
+                o_left = offsets.get(oi).map(|x| i128::from(x.0)).unwrap_or(0);
+            }
+            if oi >= offsets.len() {
+                return None;
+            }
+            (t_left.min(o_left), i128::from(offsets[oi].1))
+        } else {
+            (t_left, 0)
+        };
+        let start = dts + offset;
+        let end = start + (n - 1) * delta;
+        // Times rise inside a stretch, so only its ends matter; across
+        // stretches keep the least and the greatest.
+        let (lo, hi) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        first = Some(first.map_or(lo, |f| f.min(lo)));
+        last = Some(last.map_or(hi, |l| l.max(hi)));
+        dts += n * delta;
+        t_left -= n;
+        if ctts.is_some() {
+            o_left -= n;
+        }
+    }
+    Some(PictureTimes {
+        first: i64::try_from(first?).ok()?,
+        last: i64::try_from(last?).ok()?,
+    })
 }
 
 // ----------------------------------------------------------- field readers
@@ -869,5 +1032,100 @@ mod tests {
     fn fourcc_display_hides_odd_bytes() {
         assert_eq!(FourCc(*b"qt  ").to_string(), "qt  ");
         assert_eq!(FourCc([0, b'a', 0xFF, b'b']).to_string(), "?a?b");
+    }
+}
+
+#[cfg(test)]
+mod picture_time_tests {
+    use super::*;
+
+    fn table(version: u8, pairs: &[(u32, i64)], signed: bool) -> Vec<u8> {
+        let mut v = vec![version, 0, 0, 0];
+        v.extend_from_slice(&(pairs.len() as u32).to_be_bytes());
+        for (c, x) in pairs {
+            v.extend_from_slice(&c.to_be_bytes());
+            if signed {
+                v.extend_from_slice(&(*x as i32).to_be_bytes());
+            } else {
+                v.extend_from_slice(&(*x as u32).to_be_bytes());
+            }
+        }
+        v
+    }
+    fn stts(pairs: &[(u32, i64)]) -> Vec<u8> {
+        table(0, pairs, false)
+    }
+    fn ctts(version: u8, pairs: &[(u32, i64)]) -> Vec<u8> {
+        table(version, pairs, true)
+    }
+    fn times(s: &[u8], c: Option<&[u8]>) -> Option<(i64, i64)> {
+        picture_times(Some(s), c).map(|t| (t.first, t.last))
+    }
+
+    #[test]
+    fn without_ctts_the_first_is_zero_and_the_last_the_last_sample() {
+        assert_eq!(times(&stts(&[(10, 512)]), None), Some((0, 9 * 512)));
+        assert_eq!(times(&stts(&[(2, 100), (3, 50)]), None), Some((0, 300)));
+    }
+
+    #[test]
+    fn a_negative_offset_in_version_1_and_a_later_smallest_time() {
+        // Version 1 with a negative first offset.
+        let c = ctts(1, &[(1, -512), (3, 1024)]);
+        assert_eq!(
+            times(&stts(&[(4, 512)]), Some(&c)),
+            Some((-512, 1536 + 1024))
+        );
+        // The smallest time is not in the first sample (B-frames).
+        let c = ctts(0, &[(1, 1024), (1, 2048), (1, 0), (1, 1536)]);
+        assert_eq!(times(&stts(&[(4, 512)]), Some(&c)), Some((1024, 3072)));
+    }
+
+    #[test]
+    fn runs_that_split_differently_give_the_same_answer() {
+        let one = times(&stts(&[(6, 100)]), Some(&ctts(0, &[(6, 40)])));
+        let two = times(
+            &stts(&[(2, 100), (4, 100)]),
+            Some(&ctts(0, &[(3, 40), (3, 40)])),
+        );
+        assert_eq!(one, two);
+        assert_eq!(one, Some((40, 540)));
+    }
+
+    #[test]
+    fn a_huge_count_is_worked_out_at_once() {
+        let t = times(&stts(&[(u32::MAX, 1)]), None);
+        assert_eq!(t, Some((0, i64::from(u32::MAX) - 1)));
+    }
+
+    #[test]
+    fn tables_that_cannot_be_trusted_give_nothing() {
+        // Totals that differ.
+        assert_eq!(times(&stts(&[(4, 10)]), Some(&ctts(0, &[(3, 0)]))), None);
+        // An unknown version.
+        let mut bad = stts(&[(1, 10)]);
+        bad[0] = 1;
+        assert_eq!(times(&bad, None), None);
+        assert_eq!(times(&stts(&[(1, 10)]), Some(&ctts(2, &[(1, 0)]))), None);
+        // No samples.
+        assert_eq!(times(&stts(&[]), None), None);
+        assert_eq!(times(&stts(&[(0, 10)]), None), None);
+        // A cut table.
+        let mut cut = stts(&[(1, 10), (1, 10)]);
+        cut.truncate(cut.len() - 4);
+        assert_eq!(times(&cut, None), None);
+        // No stts at all.
+        assert_eq!(picture_times(None, None), None);
+    }
+
+    #[test]
+    fn a_damaged_minf_never_refuses_the_file() {
+        // A minf whose first box claims more than it has: nothing found.
+        let mut minf = vec![0, 0, 0, 200];
+        minf.extend_from_slice(b"stbl");
+        minf.extend_from_slice(&[0; 8]);
+        assert_eq!(sample_tables(&minf, 0, 3), (None, None));
+        assert_eq!(sample_tables(&[], 0, 3), (None, None));
+        assert_eq!(sample_tables(&[1, 2, 3], 0, 3), (None, None));
     }
 }

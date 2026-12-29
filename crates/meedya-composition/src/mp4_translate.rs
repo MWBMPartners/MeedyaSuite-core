@@ -1036,6 +1036,7 @@ mod tests {
             extended_language: None,
             edit_list: None,
             references: Vec::new(),
+            picture_times: None,
         }
     }
     fn lay_m(tracks: Vec<VideoTrackFacts>, movie: [i32; 9]) -> Mp4Layout {

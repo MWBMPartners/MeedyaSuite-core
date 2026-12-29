@@ -5,7 +5,8 @@
 //! Feature `isobmff`.
 //!
 //! Calculation only, from index values the reader already returns: no
-//! decoding, no `stts`/`ctts`, no frame numbers, no sound, no writing of edit
+//! decoding, no frame numbers (the first and last picture start come from the
+//! reader's `PictureTimes`, slice 7 fixes, decision D-058), no sound, no writing of edit
 //! lists, no change of speed, no joining of the clocks of two files.
 //!
 //! One file's composition clock is its **movie** clock (`mvhd` timescale `M`);
@@ -418,6 +419,7 @@ mod tests {
             extended_language: None,
             edit_list: sp.list.clone(),
             references: Vec::new(),
+            picture_times: None,
         }
     }
     fn layout(movie: u32, fragmented: bool, tracks: Vec<VideoTrackFacts>) -> Mp4Layout {
