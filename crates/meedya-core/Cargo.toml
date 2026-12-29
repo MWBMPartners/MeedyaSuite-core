@@ -28,8 +28,11 @@ audio-analysis = ["dep:meedya-audio-analysis"]
 # Deliberately NOT in `default` while its specification (MeedyaSuite-specs #17)
 # is unreviewed; the model is provisional (issue #161).
 composition = ["dep:meedya-composition"]
+# Read-only MP4/MOV layout reader inside `composition` (issue #161, slice 2).
+# Also NOT in `default`; `full` turns it on.
+composition-isobmff = ["composition", "meedya-composition/isobmff"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }

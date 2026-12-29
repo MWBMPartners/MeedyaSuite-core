@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-28 (new provisional crate `meedya-composition`, issue #161 slice 1; counts re-measured on macOS; before it 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked)). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-29 (`meedya-composition` read-only MP4/MOV reader, issue #164, counts re-measured; before it 2026-12-28 (new provisional crate `meedya-composition`, issue #161 slice 1; counts re-measured on macOS; before it 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked)). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -42,7 +42,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 |---|---|---|---|
 | `meedya-analysis-block` | crate root only (`encode_block`, `decode_block`, `canonical_payload`, `check_payload`, `BlockError`, limits) plus the `meedya-analysis-block` helper program | 18 | New; format version 1 |
 | `meedya-codecs` | `audio_codec`, `channel_config`, `classify`, `container`, `ffprobe`, `hdr`, `mediainfo`, `registry`, `spatial`, `spatial_type`, `subtitle_codec`, `tool_path`, `video_codec` | 47 | Stable for partner-app consumption |
-| `meedya-composition` | `id`, `rational`, `native`, `model`, `validate`, `json` (provisional model of several video tracks; opt-in `composition` feature on `meedya-core`) | 33 | Provisional — specification not yet reviewed (#161) |
+| `meedya-composition` | `id`, `rational`, `native`, `model`, `validate`, `json`, `isobmff` (feature-gated) (provisional model of several video tracks; opt-in `composition` feature on `meedya-core`) | 67 | Provisional — specification not yet reviewed (#161) |
 | `meedya-core` | (facade re-exports only — `tags-extended` and `library-import` now included; `composition` opt-in) | 0 | Stable |
 | `meedya-db` | `client`, `export`, `models` | 4 | Foundation stable; specific endpoints may evolve |
 | `meedya-audio-analysis` | `tempo`, `key`, `decode` (feature-gated, default-on) | 68 | Experimental |
@@ -54,13 +54,13 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1391 tests** with default features, **1581** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-28 as the macOS measurement (1399 / 1589, nothing failed) minus the 8 tests that exist only on macOS; the CI job confirms them. Windows: not measured here.
+**Total: 1391 tests** with default features, **1615** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-29 as the macOS measurement (1399 / 1623, nothing failed) minus the 8 tests that exist only on macOS; the CI job confirms them. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 33 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1589 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1391 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 67 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1623 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1391 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -157,7 +157,9 @@ let is_compatible = ContainerFormat::M4a.supports_audio_codec(AudioCodec::Alac);
 - **Checking:** `VideoPresentation::validate() -> Validation { errors: Vec<ModelError>, warnings: Vec<ModelWarning> }`; each has a stable `code()`. Limits are public constants (`MAX_TRACKS` and so on). One slot (a group, or a track outside any group) may be shown once per composition.
 - **JSON:** `from_json`, `from_json_unchecked`, `to_json`, `DocumentError`, `SCHEMA_VERSION` (1), `MAX_DOCUMENT_BYTES` (1 MiB). An unsupported version (including 0) is refused; keep the original bytes.
 - Known limit: an unknown whole number above 2^64-1 in a kept unknown field becomes a decimal in `serde_json`.
-- Plan and rules: `docs/plans/issue-161-multiview-plan.md`. Decision: D-051.
+- **Feature `isobmff`** (off by default; no new dependency; `meedya-core` feature `composition-isobmff`, in `full`): module `isobmff`, `read_layout(&[u8]) -> Result<Mp4Layout, IsobmffError>`. **Read-only, bytes only.** Returns `brand` (`ftyp`: `Brand { major, minor_version, compatible }`, `is_quicktime()`), `movie` (`MovieHeader { version, timescale, matrix: [i32; 9] }`), and for each **video** track (`hdlr` `vide`) a `VideoTrackFacts { track_id, tkhd_version, header: Mp4TrackHeader, width/height: Rational, media_timescale, edit_list: Option<EditList>, references: Vec<TrackReference> }`; `duplicate_track_ids` (reported, not refused) and `track_count`. `EditEntry { segment_duration, media_time, rate_integer, rate_fraction }` for `elst` versions 0 and 1. Every number is exactly as stored; nothing is tidied; no picture-in-picture verdict is drawn from a matrix; `tkhd` flag `0x8` is **not interpreted** (ISO 14496-12 meaning not confirmed: the standard is paid).
+- **Refusals** (`IsobmffError`, each with a stable `code()`): `truncated`, `bad_box_size`, `box_exceeds_input`, `too_deep`, `limit_exceeded`, `missing_box`, `unsupported_version`, `malformed`. Box sizes 0 (to the end) and 1 (64-bit) are handled. The input must hold the whole box structure (a box claiming more than the buffer holds is refused). Public limits: `MAX_NESTING_DEPTH` 8, `MAX_BOXES` 1,000,000, `MAX_TRACKS` 256, `MAX_EDIT_ENTRIES` 4,096, `MAX_REFERENCE_TYPES` 64, `MAX_REFERENCED_IDS` 4,096, `MAX_COMPATIBLE_BRANDS` 1,024. Only `moov`, `trak`, `mdia`, `edts` and `tref` are entered, from their proper parent; all else is skipped by size, so work grows with input size. A second copy of `ftyp`, `moov`, `tkhd`, `mdhd`, `hdlr` or `elst` is ignored.
+- Plan and rules: `docs/plans/issue-161-multiview-plan.md`. Decisions: D-051, D-052.
 
 ### `meedya-core`
 

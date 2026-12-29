@@ -15,7 +15,7 @@ MeedyaSuite-core is the **shared core library** for all MeedyaSuite applications
 
 ## Architecture (high-level)
 
-Rust workspace, 13 crates, 1391 tests (1581 with `--all-features`; Linux CI figures worked out on 2026-12-28 from the macOS measurement, which runs 8 more). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
+Rust workspace, 13 crates, 1391 tests (1615 with `--all-features`; Linux CI figures worked out on 2026-12-29 from the macOS measurement, which runs 8 more). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
 
 ### Consumption paths
 
@@ -232,7 +232,7 @@ Append a dated entry to [HISTORY.md](HISTORY.md) at the end of any substantial s
 ```bash
 cargo build --workspace
 cargo test  --workspace                       # 1391 tests
-cargo test  --workspace --all-features        # 1581 tests (the CI configuration)
+cargo test  --workspace --all-features        # 1615 tests (the CI configuration)
 cargo test  -p meedya-tags-extended           # single crate
 cargo doc   --workspace --no-deps --open      # exhaustive auto-generated docs
 ```

@@ -1071,3 +1071,13 @@ Built from section 3 of `docs/plans/issue-161-multiview-plan.md` (planned by Opu
 - Measured on macOS, 2026-12-28: `cargo test --workspace` 1399, `--all-features` 1589, 0 failing (the new crate: 33). Clippy with `-D warnings` and `cargo fmt` clean.
 - Deferred: everything in slices 2 to 10 of the plan; a Linux count was not measured.
 
+
+---
+
+## 2026-12-29 — read-only MP4/MOV layout reader, slice 2 of issue #161 (issue #164; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from the plan's slice 2 row. New module `isobmff` in `meedya-composition` behind cargo feature `isobmff` (no new dependency; `meedya-core` feature `composition-isobmff`, in `full`, not `default`). `read_layout(&[u8])` returns the brand, movie header and matrix, and for each video track the `tkhd` fields (raw), exact width and height, `mdhd` timescale, `elst` (versions 0 and 1) and `tref`; duplicate track numbers are reported. Raw numbers are never tidied, `tkhd` flag `0x8` is not interpreted (ISO text not available: NOT CONFIRMED, issue #164 stays open for that), and no picture-in-picture verdict is drawn from a matrix. Decision 052.
+
+- Hostile input: sizes 0 and 1 handled, sizes beyond the buffer, short boxes and every cut-short prefix of a sample refused with typed errors (stable `code()`); public limits on boxes, tracks and list sizes; only `moov/trak/mdia/edts/tref` are entered, so work grows with input size. The nesting ceiling `MAX_NESTING_DEPTH` is a defensive check that real input cannot reach (only tested directly).
+- Limit worth knowing: the buffer must hold the whole box structure, including `mdat`; a moov-only prefix of a bigger file is refused (a box claiming more than the buffer is refused).
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1399, `--all-features` 1623, 0 failing (the crate: 67 with the feature, 33 without). Linux figures 1391 / 1615, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here).

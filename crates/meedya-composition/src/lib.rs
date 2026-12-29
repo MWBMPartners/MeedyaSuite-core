@@ -37,6 +37,8 @@
 //! 7. An ordinary MV-HEVC or side-by-side 3D stream is one track.
 
 mod id;
+#[cfg(feature = "isobmff")]
+pub mod isobmff;
 mod json;
 mod model;
 mod native;
