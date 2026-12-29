@@ -23,10 +23,10 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-audio-analysis`](crates/meedya-audio-analysis) | Tempo (BPM) and musical key detection from the audio itself. Refuses to answer rather than guess when it is not sure. | Implemented | 67 |
 | [`meedya-fingerprint`](crates/meedya-fingerprint) | AcoustID fingerprinting + ReplayGain/EBU R128 loudness analysis. | Implemented | 12 (17 with `--all-features`) |
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
-| [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161); a view may be turned a right angle and mirrored; optional read-only MP4/MOV layout reader and position translation both ways (`isobmff` feature; exact numbers only, never claims picture-in-picture). Unrelated to `meedya-lang`'s menu ordering. | Provisional | 100 |
+| [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161); a view may be turned a right angle and mirrored; exact timing (when each track's media plays, when a view is shown; normal speed only); optional read-only MP4/MOV layout reader, position translation both ways and edit-list timing (`isobmff` feature; exact numbers only, never claims picture-in-picture). Unrelated to `meedya-lang`'s menu ordering. | Provisional | 153 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1394 tests passing** (1648 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-29 from the macOS measurement (1402 / 1656; macOS runs 8 more tests that only exist there), workspace builds clean. Windows: not measured here.
+**Total: 1419 tests passing** (1701 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-29 from the macOS measurement (1427 / 1709; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1394 tests; 1648 with --all-features)
+# Run the full test suite (1419 tests; 1701 with --all-features)
 cargo test --workspace
 
 # Build a single crate

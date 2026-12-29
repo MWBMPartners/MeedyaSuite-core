@@ -5,7 +5,7 @@
 > **Update rule**: amend this file *as work lands*, not at the end. If a session is interrupted, this file is the only thing that survives.
 > Codex / other AIs: start at [`../AGENTS.md`](../AGENTS.md), which points here.
 
-**Last updated**: 2026-12-29 (multiview slice 3 added in §0; the language-policy notes in §0.0 are as of 2026-10-05)
+**Last updated**: 2026-12-29 (multiview slice 4 added in §0; the language-policy notes in §0.0 are as of 2026-10-05)
 **Active branch**: `feature/work-in-progress` — the one and only working branch
 **Eventual PR target**: `main` (owner re-confirmed 2026-09-23)
 **Open PR**: none
@@ -22,6 +22,7 @@
 - **Slice 1 landed (2026-12-28, branch `work/issue-161-multiview`, not yet independently reviewed):** new provisional crate `crates/meedya-composition` (plan: [docs/plans/issue-161-multiview-plan.md](../docs/plans/issue-161-multiview-plan.md) section 3; decision D-051). Opt-in `composition` feature on `meedya-core`. Measured on macOS: 1399 / 1589 (`--all-features`), 0 failing. Slice 2 followed (below). Slices 8 and 9 wait for the specification review (Specs #17).
 - **Slice 2 landed (2026-12-29, same branch, not yet independently reviewed):** `isobmff` feature of `meedya-composition` (read-only MP4/MOV reader; issue #164; decision 052; core feature `composition-isobmff`, in `full`). Measured on macOS: 1399 / 1623 (`--all-features`), 0 failing; Linux 1391 / 1615 worked out from macOS minus 8. `tkhd` flag `0x8` meaning still NOT CONFIRMED (issue #164 stays open for that). Next: independent review (Opus) of slices 1 and 2, then slice 3 (below).
 - **Slice 3 landed (2026-12-29, same branch, not yet independently reviewed):** `mp4_translate` in `meedya-composition` (feature `isobmff`; issue #165; decision D-053; spec `docs/plans/issue-161-slice3-spec.md`) plus `View.rotation` / `View.mirrored` (schema still 1). `place_track`, `translate_layout`, `plan_headers`; exact whole numbers, all-or-nothing, never says picture-in-picture. Measured on macOS: 1402 / 1656 (`--all-features`), 0 failing; Linux 1394 / 1648 worked out (macOS minus 8). Known limit: a file with only flag `0x1` set gives `no_shown_track`. Next: Opus review of slice 3, then the later slices (8 and 9 wait for Specs #17).
+- **Slice 4 landed (2026-12-29, same branch, not yet independently reviewed):** exact timing in `meedya-composition` (issue #166; decision D-054; spec `docs/plans/issue-161-slice4-spec.md`): module `time` (always compiled; `TimeMap`, `TimeRange`, the mapping both ways, extents, gaps), `VideoTrack.time_map` and `View.shown` (schema still 1), `mp4_timing` under `isobmff` (`track_time_map`, `translate_layout_with_timing`), and the reader now returns `mdhd_version`, `media_duration` and `fragmented`. Speed is always 1 (follow-up #177); two files' clocks are not lined up (follow-up #178). Measured on macOS: 1427 / 1709 (`--all-features`), 0 failing; Linux 1419 / 1701 worked out (macOS minus 8); CI has not run on this branch. Next: Opus review of slices 3 and 4, then the later slices (8 and 9 wait for Specs #17).
 
 ### 0.0 Separate branch in flight: `feature/bcp47-language-policy` (from 28 Sept 2026)
 

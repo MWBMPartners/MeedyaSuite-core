@@ -1,0 +1,16 @@
+# D-054 · Timing is exact seconds on one shared clock at normal speed; gaps and source ends are worked out, not stored; missing timing is "not stated"; anything but speed 1 is refused
+
+- **Date:** 2026-12-29
+- **Question:** how should the fourth piece of the multiview work (issue #161, slice 4, issue #166) describe when each track's media plays and when a view is shown?
+- **Answer:** applied from the plan and the slice specification (`docs/plans/issue-161-slice4-spec.md`) and the owner's principles, not an owner answer; the owner may overrule.
+  - **One shared clock and exact seconds.** Every time is an exact fraction of a second (`Rational`), never a float. A composition has one clock (for one MP4/MOV file, the movie clock). All ranges are half open: `[start, end)` holds its start, not its end.
+  - **Gaps and source ends are worked out, not stored.** A `TimeSegment` stores `start`, `end` and `source_start`; the source end is `source_start + end - start`, and a gap is any time no segment covers, so the numbers can never disagree and there is one way to say each thing.
+  - **No speed field; speed is always 1.** An edit list that asks for any other speed, a dwell (rate 0), a negative media time other than -1, or a zero-length edit (except the last one of a fragmented file) leaves that track untimed, with the reason; the composition is kept. A later slice that adds a speed changes what a segment means, so it must raise the schema version.
+  - **Missing timing is "not stated", never 0.** A track with no `time_map` has no stated timing, not "starts at 0"; a view with no `shown` is shown whenever its source has a picture; an empty `shown` list is an error so clearing it cannot turn into "always". A view is visible where both `time_map` and `shown` say so.
+  - **Exact or refused.** Arguments beyond ±100,000,000 seconds are refused; an answer needing a bottom number above 2^32 is refused as `not_exact`, never rounded; whether a time is inside a segment is decided before reducing.
+  - **Schema version stays 1** (rule 6): both new fields are optional and left out when absent, so all slice 1 to 3 JSON is unchanged.
+  - **Two files' clocks are not lined up.** Nothing proves two files share a zero; validation only warns (`separate_timelines`).
+- **Rules out:** floating point; rounding; working out sync from a frame rate, a name or a likeness in length; a speed field in this slice (issue #177); joining the clocks of two files (issue #178); decoding, packet or frame times and sound; a new cargo feature or dependency; changing the slice 1 to 3 schema version or behaviour.
+- **Implemented in:** `crates/meedya-composition/src/time.rs`, `src/mp4_timing.rs`, `src/model.rs` (`VideoTrack.time_map`, `View.shown`), `src/validate.rs`, the reader additions in `src/isobmff.rs`; tests in `tests/time.rs`, `tests/isobmff.rs` and the module's unit tests; commit named on issue #166.
+- **Supersedes:** nothing. **Issues:** #161, #166 (follow-ups #177, #178). Follows decisions 051, 052 and 053.
+- **Known limit:** from memory, NOT CONFIRMED (ISO 14496-12 is paid): rate 0 as a dwell, `mvex` marking a fragmented file, a last edit of length 0 meaning "the rest", all ones meaning "not known". No player was tested.

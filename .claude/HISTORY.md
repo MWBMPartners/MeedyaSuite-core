@@ -1092,3 +1092,14 @@ Built by Sonnet from `docs/plans/issue-161-slice3-spec.md` (specified by Opus). 
 - Deviations / choices where the spec was silent: group warnings (`GroupPlacementsDiffer`) are returned even when no composition is made; layer ties only when a composition is made. A bit-for-bit return was tested for rows 1 to 4 and 6 to 11 through `plan_headers`.
 - Known limit (decision 053): a file setting only flag `0x1` may rely on a rule of ISO 14496-12 that could not be checked; it gives `no_shown_track`.
 - Measured on macOS, 2026-12-29: `cargo test --workspace` 1402, `--all-features` 1656, 0 failing (the crate: 100 with the feature). Linux figures 1394 / 1648, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not yet independently reviewed (Opus review pending).
+
+---
+
+## 2026-12-29 — exact timing, slice 4 of issue #161 (issue #166; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice4-spec.md` (specified by Opus). New module `time` (always compiled): `TimeRange`, `TimeSegment`, `TimeMap`, `TimeError`, the mapping both ways (`source_at`, `composition_at`), `extent`, `start_offset`, `covered`, `gaps`, `union_extent`, `common_extent`, `visible_ranges`. `VideoTrack.time_map` and `View.shown` are optional and not written when absent, so the schema stays 1 and slice 1 to 3 JSON is unchanged. Four new errors, two warnings and three public limits in `validate`. With feature `isobmff`: module `mp4_timing` (`track_time_map`, `translate_layout_with_timing`), and the reader now also returns `mdhd_version`, the raw `media_duration` and `fragmented`. Decision D-054; follow-ups #177 (changing speed) and #178 (lining up two files' clocks).
+
+- Every worked example of the spec (section 6 rows 1 to 19, section 7 examples A to I) is a test with its exact numbers; none disagreed with the code. Hand-built maps holding `i64::MIN` and `i64::MAX`, and 4,096 entries of `u64::MAX`, run in debug and give typed results.
+- Deviation / choice where the spec was ambiguous: an edit list with no entries gives `empty_edit_list` before the movie-timescale-0 check. Also: after an open segment only the segment right after it is flagged `invalid_time_segment` (each segment is judged against the one before it).
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1427, `--all-features` 1709, 0 failing (the crate: 153 with the feature). Linux figures 1419 / 1701, worked out from macOS minus 8; CI has not run on this branch. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not yet independently reviewed (Opus review pending).
+- Known limits: speed other than 1, a dwell and an empty edit list leave a track untimed with the reason; the points marked "from memory" in the spec need the ISO text.
