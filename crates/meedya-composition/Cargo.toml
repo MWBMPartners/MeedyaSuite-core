@@ -15,5 +15,6 @@ thiserror = { workspace = true }
 
 [features]
 default = []
-# Read-only MP4/MOV layout reader (issue #161, slice 2). No extra dependency.
+# Read-only MP4/MOV layout reader and its translation to the layout model
+# (issue #161, slices 2 and 3). No extra dependency.
 isobmff = []

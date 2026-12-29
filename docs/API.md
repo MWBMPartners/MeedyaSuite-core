@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-29 (`meedya-composition` MP4/MOV position translation and view rotation, issue #165, counts re-measured; before it 2026-12-29 (read-only MP4/MOV reader, issue #164 2026-12-28 (new provisional crate `meedya-composition`, issue #161 slice 1; counts re-measured on macOS; before it 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked)). See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-29 (`meedya-composition` MP4/MOV position translation and view rotation, issue #165, counts re-measured; before it 2026-12-29 (read-only MP4/MOV reader, issue #164); before that 2026-12-28 (new provisional crate `meedya-composition`, issue #161 slice 1; counts re-measured on macOS; before it 2026-12-21 (0.4.0: one safe route for every writer, new-file publishing, start-up recovery, clean-up; counts measured by hand because the count script stops at the known FFmpeg failure; before it, 2026-11-30, issue #125: new-file checking and replacing a damaged file, 0.3.0; before it #115: master tag list, schema 2, old-name migration; only the `meedya-metadata` and `meedya-core` sections were re-checked)). See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -54,7 +54,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1394 tests** with default features, **1648** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-29 as the macOS measurement (1402 / 1656, nothing failed) minus the 8 tests that exist only on macOS; the CI job confirms them. Windows: not measured here.
+**Total: 1394 tests** with default features, **1648** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-29 as the macOS measurement (1402 / 1656, nothing failed) minus the 8 tests that exist only on macOS; CI has not yet confirmed them. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >

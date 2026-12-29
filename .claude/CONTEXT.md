@@ -6,7 +6,7 @@
 > `publish` area (#125). It is not `main` itself.
 > Last updated: 2026-12-29 (`meedya-composition` gains MP4/MOV position translation and view rotation, issue #165; before it the read-only reader, issue #164; before it 2026-12-28, new provisional crate, issue #161). Test counts measured that day on macOS with
 > `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1402 passing with default
-> features, 1656 with `--all-features` on macOS, which runs 8 more than the Linux CI machine: the Linux CI figures, 1394 / 1648, are worked out from that and confirmed by the CI job. Windows: not measured. Per crate (`--all-features`): see the line under
+> features, 1656 with `--all-features` on macOS, which runs 8 more than the Linux CI machine: the Linux CI figures, 1394 / 1648, are worked out from that and to be confirmed by CI, which has not run on this branch. Windows: not measured. Per crate (`--all-features`): see the line under
 > the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
 > [HISTORY.md](HISTORY.md) for the narrative.
 
@@ -40,7 +40,7 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1394 tests with default features, 1648 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-29 from the macOS measurement (1402 / 1656, 8 more tests exist only on macOS) on `work/issue-161-multiview`; the CI job confirms them. Windows: not measured here.
+**Total: 1394 tests with default features, 1648 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-29 from the macOS measurement (1402 / 1656, 8 more tests exist only on macOS) on `work/issue-161-multiview`; CI has not yet confirmed them. Windows: not measured here.
 
 > **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
