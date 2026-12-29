@@ -3319,14 +3319,78 @@ fn a_view_naming_the_second_angle_keeps_it_playing() {
 }
 
 #[test]
-fn every_picture_off_is_never_a_plan_without_a_word() {
-    // The picture default named in the group is the second angle.
+fn a_picture_default_on_an_off_track_is_not_switched_off_without_a_layout() {
     let (doc0, facts) = two_angles();
     let doc = with_json(&doc0, |v| {
         v["alternate_groups"][0]["default"] = serde_json::json!("track-2");
     });
+    let mut o = opts();
+    o.mode = OutputMode::AlternatesOnly;
+    let p = plan_output(&doc, &facts, &to(Container::Mp4), &o).unwrap();
+    assert!(
+        !p.not_automatic.contains(&tid("track-2")),
+        "{:?}",
+        p.not_automatic
+    );
+    // Not "made" automatic by the safety rule either: it was the stated default.
+    assert!(
+        !p.warnings
+            .iter()
+            .any(|w| matches!(w, PlanWarning::MadeAutomatic { .. })),
+        "{:?}",
+        p.warnings
+    );
+}
+
+fn french_default_with_an_ungrouped_sound() -> (VideoPresentation, SourceFacts) {
+    let mut tracks = vec![pic(1).bytes()];
+    for (id, alt, flags) in [(2u32, 1i16, 3u32), (3, 1, 2), (4, 0, 3)] {
+        let mut s = Tk::new(id, b"soun", "eng");
+        s.alt = alt;
+        s.flags = flags;
+        tracks.push(s.bytes());
+    }
+    let (doc0, facts) = read_mp4(&mp4_file(b"isom", &tracks));
+    let doc = with_json(&doc0, |v| {
+        v["companion_groups"][0]["default"] = serde_json::json!("track-3");
+    });
+    (doc, facts)
+}
+
+#[test]
+fn a_group_default_stays_on_when_an_ungrouped_sound_is_on() {
+    let (doc, facts) = french_default_with_an_ungrouped_sound();
     let p = plan(&doc, &facts, Container::Mp4, &opts());
-    assert!(on(&p, &["track-1", "track-2"]), "{:?}", p.not_automatic);
+    assert!(
+        !p.not_automatic.contains(&tid("track-3")),
+        "{:?}",
+        p.not_automatic
+    );
+}
+
+#[test]
+fn untouched_is_only_true_when_the_file_itself_had_everything_off() {
+    // The plan switches every sound off here: that is a fault, not "unchanged".
+    let (doc, facts) = read_mp4(&sound_group());
+    let doc = with_json(&doc, |v| {
+        v["companion_groups"][0]["default"] = serde_json::json!("track-3");
+    });
+    let good = plan(&doc, &facts, Container::Mp4, &opts());
+    assert!(!has(&doc, &facts, &good, "nothing_automatic"));
+    let mut p = good.clone();
+    p.not_automatic = ids(&["track-2", "track-3", "track-4"]);
+    assert!(has(&doc, &facts, &p, "nothing_automatic"));
+    // A file whose every sound is off already: left alone, no fault.
+    let mut tracks = vec![pic(1).bytes()];
+    for id in [2u32, 3] {
+        let mut s = Tk::new(id, b"soun", "eng");
+        s.flags = 2;
+        tracks.push(s.bytes());
+    }
+    let (doc, facts) = read_mp4(&mp4_file(b"isom", &tracks));
+    let p = plan(&doc, &facts, Container::Mp4, &opts());
+    assert!(!has(&doc, &facts, &p, "nothing_automatic"));
+    assert!(p.not_automatic.contains(&tid("track-2")) && p.not_automatic.contains(&tid("track-3")));
 }
 
 #[cfg(feature = "matroska")]
