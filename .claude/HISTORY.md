@@ -1115,3 +1115,7 @@ Built by Sonnet from `docs/plans/issue-161-slice5-spec.md` (specified by Opus). 
 - Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1750, 0 failing (the crate: 194 with the feature). Linux figures 1443 / 1742, worked out from macOS minus 8; CI has not run on this branch. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not independently reviewed.
 - Known limits: the ISO `subt` reference and Macintosh language codes are not translated; titles, characteristics and `txas` are not read; sound and subtitle timing is not covered; no player was tested.
 
+### 2026-12-29 — slice 5 review fix (not yet re-reviewed)
+
+Opus review found a serious fault: many `forc` references to one forced track piled up role evidence past the 16-entry limit, so `translate_layout_with_links` refused the file (`InvalidResult`). Role evidence now stops at 16 (each link keeps its own); a 256-byte `elng` that grows past 256 bytes when made canonical is unusable (note, falls back to `mdhd`); notes past the cap are counted, not stored; `docs/API.md` model line lists the new fields. Tests: 16, 17 and `clcp` + 16 `forc` references, and the growing `elng`. Follow-up #184 (fallback loop through a composition). Measured on macOS: 1451 / 1752, 0 failing; Linux 1443 / 1744 worked out (minus 8); CI has not run.
+

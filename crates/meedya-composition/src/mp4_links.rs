@@ -302,6 +302,14 @@ fn language_for(
             evidence.push(RawField::new("elng", t.as_str()));
             elng_text = Some(t);
             match from_legacy_three_letter(t) {
+                // Canonical text can be longer than the stored text; one
+                // over the language limit is unusable (the file is kept).
+                Some(tag) if tag.tag.len() > crate::validate::MAX_LANGUAGE_BYTES => {
+                    notes.push(LinkNote::ExtendedLanguageUnreadable {
+                        track_id,
+                        bytes: t.len(),
+                    });
+                }
                 Some(tag) => elng_ok = Some((tag, t)),
                 None => notes.push(LinkNote::LanguageNotRecognised {
                     track_id,
@@ -578,6 +586,7 @@ pub fn translate_layout_with_links(
         .chain(kept.iter().map(|o| (o.track_id, o.references.as_slice())))
         .collect();
     let mut cands: Vec<Cand> = Vec::new();
+    let mut cut = 0usize; // notes not stored once past the cap
     for (a, refs) in holders {
         let a_info = info.get(&a);
         for (kind, targets) in joined(refs) {
@@ -615,12 +624,16 @@ pub fn translate_layout_with_links(
                     None
                 })();
                 if let Some(reason) = reason {
-                    notes.push(LinkNote::ReferenceNotLinked {
-                        track_id: a,
-                        kind,
-                        to: b,
-                        reason,
-                    });
+                    if notes.len() > MAX_LINK_NOTES {
+                        cut += 1;
+                    } else {
+                        notes.push(LinkNote::ReferenceNotLinked {
+                            track_id: a,
+                            kind,
+                            to: b,
+                            reason,
+                        });
+                    }
                     continue;
                 }
                 let (ida, idb) = (mk_id(a)?, mk_id(b)?);
@@ -715,7 +728,11 @@ pub fn translate_layout_with_links(
             if !roles.value.contains(&Role::Forced) {
                 roles.value.push(Role::Forced);
             }
-            roles.evidence.extend(c.link.evidence.iter().cloned());
+            for e in &c.link.evidence {
+                if roles.evidence.len() < crate::validate::MAX_EVIDENCE_FIELDS {
+                    roles.evidence.push(e.clone());
+                }
+            }
         }
     }
 
@@ -727,8 +744,8 @@ pub fn translate_layout_with_links(
     if !v.errors.is_empty() {
         return Err(TranslateError::InvalidResult(v.errors));
     }
-    if notes.len() > MAX_LINK_NOTES {
-        let left_out = notes.len() - MAX_LINK_NOTES;
+    if notes.len() > MAX_LINK_NOTES || cut > 0 {
+        let left_out = notes.len().saturating_sub(MAX_LINK_NOTES) + cut;
         notes.truncate(MAX_LINK_NOTES);
         notes.push(LinkNote::NotesCut { left_out });
     }
@@ -1389,5 +1406,65 @@ mod tests {
                 "cycle"
             ]
         );
+    }
+
+    fn forced_by(n: u32, clcp: bool) -> Mp4Layout {
+        let mut others = vec![oth(1000, Some(if clcp { b"clcp" } else { b"sbtl" }), 3, 0)];
+        for i in 0..n {
+            let mut o = oth(i + 1, Some(b"sbtl"), 3, 0);
+            o.references = refs(&[(b"forc", &[1000])]);
+            others.push(o);
+        }
+        lay(vec![vid(1000 + 1, 0, None)], others)
+    }
+
+    #[test]
+    fn many_forc_references_never_overflow_the_evidence_limit() {
+        for (n, clcp) in [(16, false), (17, false), (16, true), (40, true)] {
+            let t = run(&forced_by(n, clcp));
+            let doc = &t.timed.translation.presentation;
+            assert_eq!(doc.links.len(), n as usize);
+            assert!(doc.links.iter().all(|l| l.evidence.len() == 1));
+            let c = doc
+                .companion_tracks
+                .iter()
+                .find(|c| c.id.as_str() == "track-1000")
+                .unwrap();
+            let r = c.labels.as_ref().unwrap().roles.as_ref().unwrap();
+            assert!(r.value.contains(&Role::Forced));
+            assert!(r.evidence.len() <= 16);
+        }
+    }
+
+    #[test]
+    fn an_elng_that_grows_when_made_canonical_is_unusable() {
+        let mut long = String::from("ja-Latn-heploc-x");
+        while long.len() + 9 <= 256 {
+            long.push_str("-aaaaaaaa");
+        }
+        let pad = 256 - long.len();
+        if pad >= 2 {
+            long.push_str(&format!("-{}", "b".repeat(pad - 1)));
+        }
+        assert_eq!(long.len(), 256);
+        let canon = from_legacy_three_letter(&long).map(|t| t.tag.len());
+        let (s, n) = lang(Some(pack("deu")), text(&long));
+        let s = s.unwrap();
+        assert!(canon.is_some_and(|c| c > 256), "{canon:?}");
+        {
+            assert_eq!(s.0, "de");
+            assert_eq!(
+                n,
+                vec![LinkNote::ExtendedLanguageUnreadable {
+                    track_id: 1,
+                    bytes: 256
+                }]
+            );
+        }
+        // The whole file is never refused for it.
+        let mut v = vid(1, 0, Some(pack("deu")));
+        v.extended_language = text(&long);
+        let t = run(&lay(vec![v], vec![]));
+        assert_eq!(t.timed.translation.presentation.validate().errors, vec![]);
     }
 }
