@@ -46,7 +46,10 @@
 //! every item of the document and facts is kept, translated, kept as a record
 //! or dropped with a stated loss; a plan with a loss nobody allowed is
 //! *blocked*, and the blocked plan is the report; `validate_plan` checks the
-//! accounting).
+//! accounting). Decision D-058 (fixes after an independent review): the
+//! reader works the first and last picture start out of `stts`/`ctts`, facts the
+//! reader could not carry into the document are `not_read` items, and
+//! `validate_plan` refuses seven more kinds of plan that cannot be true.
 //!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!

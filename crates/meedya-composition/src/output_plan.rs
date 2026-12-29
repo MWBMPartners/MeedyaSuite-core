@@ -17,7 +17,13 @@
 //! allow the loss codes, and plan again. The default ([`LossPolicy::Refuse`])
 //! allows nothing.
 //!
-//! See `docs/plans/issue-161-slice7-spec.md` for the rules.
+//! Decision D-058 (the slice 7 fixes): a turn, a speed, a reference the reader
+//! could not turn into the document (`not_read`) and a trim that cannot be
+//! checked are always named; `validate_plan` also refuses plans whose claims,
+//! layout action, automatic choices, new tracks, times or turns cannot be true.
+//!
+//! See `docs/plans/issue-161-slice7-spec.md` and
+//! `docs/plans/issue-161-slice7-fixes.md` for the rules.
 
 use crate::capability::{self, Cell, Container, Feature, Target};
 use crate::id::{CompositionId, GroupId, TrackId};
@@ -256,6 +262,11 @@ pub enum LossCode {
     CanvasChanged,
     /// A time stored to the nearest tick.
     TimeNotExact,
+    /// Whether a trim would hide a picture could not be checked (the file's
+    /// first or last picture time is not known). **The one Minor code whose
+    /// meaning is "could not be checked", not "nothing changes"**: it blocks
+    /// under `Refuse`, and `allow_minor()` lets it pass.
+    TrimNotChecked,
     /// The "original language" mark has no place in the target.
     OriginalFlagLost,
     /// A title with no place in the target.
@@ -264,7 +275,7 @@ pub enum LossCode {
 
 impl LossCode {
     /// Every code, in order.
-    pub const ALL: [LossCode; 41] = [
+    pub const ALL: [LossCode; 42] = [
         LossCode::TargetNotSupported,
         LossCode::TrackNotHeld,
         LossCode::CodecNotKnown,
@@ -304,6 +315,7 @@ impl LossCode {
         LossCode::PlacementRounded,
         LossCode::CanvasChanged,
         LossCode::TimeNotExact,
+        LossCode::TrimNotChecked,
         LossCode::OriginalFlagLost,
         LossCode::TitleLost,
     ];
@@ -350,13 +362,17 @@ impl LossCode {
             Self::PlacementRounded => "placement_rounded",
             Self::CanvasChanged => "canvas_changed",
             Self::TimeNotExact => "time_not_exact",
+            Self::TrimNotChecked => "trim_not_checked",
             Self::OriginalFlagLost => "original_flag_lost",
             Self::TitleLost => "title_lost",
         }
     }
 
     /// `Minor` means no picture, sound, automatic choice or accessibility
-    /// mark changes; everything else is `Major`.
+    /// mark changes; everything else is `Major`. **`TrimNotChecked` is the
+    /// exception in meaning:** it is Minor because a trim that hides nothing
+    /// is the usual case, but it says "could not be checked", not "nothing
+    /// changes".
     pub fn severity(&self) -> Severity {
         match self {
             Self::CompanionGroupLost
@@ -364,6 +380,7 @@ impl LossCode {
             | Self::PlacementRounded
             | Self::CanvasChanged
             | Self::TimeNotExact
+            | Self::TrimNotChecked
             | Self::OriginalFlagLost
             | Self::TitleLost => Severity::Minor,
             _ => Severity::Major,
@@ -509,6 +526,9 @@ pub enum ItemRef {
     RemovedTrack(TrackId),
     /// The nth entry of the facts' `unreadable`.
     Unreadable(usize),
+    /// The nth entry of the facts' `not_read`: something the reader could not
+    /// turn into the document.
+    NotRead(usize),
     /// A group of alternate pictures.
     AlternateGroup(GroupId),
     /// A group of alternate sound or subtitle tracks.
@@ -541,7 +561,9 @@ pub enum Disposition {
     /// bytes may stay.
     CopyNative,
     /// Carried, written in the target's own fields. For a track, its samples
-    /// are still copied bit for bit.
+    /// are copied as they are, except the tracks named in the plan's
+    /// `samples_not_bit_for_bit` warning (a text cue is wrapped differently
+    /// by each container).
     CopyTranslated,
     /// Kept only as our own record.
     KeptAsRecord,
@@ -574,7 +596,9 @@ pub enum LayoutAction {
     /// Leave the stored position, group and on/off values alone.
     KeepFileValues,
     /// Write this composition (ISO: slice 9 calls `plan_headers`; Matroska
-    /// family: set `DisplayWidth` and `DisplayHeight` to the canvas).
+    /// family: set `DisplayWidth` and `DisplayHeight` to the canvas). **In the
+    /// ISO family a picture the composition does not show keeps its stored
+    /// header and is only switched off.**
     Write(CompositionId),
 }
 
@@ -604,8 +628,8 @@ pub enum Blocker {
         /// The codes, in code order.
         codes: Vec<LossCode>,
     },
-    /// Several pictures would play together, on top of each other, and the
-    /// document does not say how they relate.
+    /// Several pictures would play together, on top of each other, or none
+    /// would play by itself, and the document does not say how they relate.
     RelationNotStated {
         /// The pictures.
         tracks: Vec<TrackId>,
@@ -643,6 +667,12 @@ pub enum PlanWarning {
         /// The tracks.
         tracks: Vec<TrackId>,
     },
+    /// The samples of these tracks are re-wrapped by the target, not copied
+    /// bit for bit (a text cue is wrapped differently by each container).
+    SamplesNotBitForBit {
+        /// The tracks.
+        tracks: Vec<TrackId>,
+    },
     /// HDR or 3D facts of these pictures are not known.
     PictureFactsUnknown {
         /// The tracks.
@@ -664,6 +694,12 @@ pub enum PlanWarning {
         kept: Option<TrackId>,
         /// The tracks marked not automatic.
         others: Vec<TrackId>,
+    },
+    /// These tracks were switched on by the plan because nothing else of
+    /// their kind would play by itself (pictures first).
+    MadeAutomatic {
+        /// The tracks.
+        tracks: Vec<TrackId>,
     },
     /// This library cannot encode; someone else must.
     EncodeNeeded,
@@ -704,7 +740,7 @@ pub struct OutputPlan {
     /// ("not usable").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_automatic: Vec<TrackId>,
-    /// The smallest movie timescale that holds every edit exactly.
+    /// The timescale to write; every kept edit list stays exact in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub movie_timescale: Option<u32>,
     /// Pictures someone else must encode.
@@ -943,6 +979,25 @@ pub enum PlanFault {
     RecordNotPossible(ItemRef),
     /// A track named by the plan is not in the document.
     UnknownTrackNamed(TrackId),
+    /// `CopyNative` or `CopyTranslated` claims more than is there: off a kept
+    /// route, or naming something not carried.
+    ClaimNotPossible(ItemRef),
+    /// The layout action cannot be true of the file or the composition.
+    LayoutMismatch,
+    /// Every carried picture (or sound) is marked not automatic.
+    NothingAutomatic {
+        /// True for pictures, false for sound.
+        picture: bool,
+    },
+    /// The plan names a dropped track as not automatic, shown or made
+    /// automatic.
+    DroppedTrackNamed(TrackId),
+    /// A new track shows a composition the plan drops or lacks.
+    NewTrackWithoutLayout(usize),
+    /// A time the target cannot hold is not reported.
+    TimeNotHeld(ItemRef),
+    /// A turned picture is carried without the loss of its turn.
+    TurnNotNamed(TrackId),
 }
 
 impl PlanFault {
@@ -961,6 +1016,13 @@ impl PlanFault {
             Self::BlockerMismatch => "blocker_mismatch",
             Self::RecordNotPossible(_) => "record_not_possible",
             Self::UnknownTrackNamed(_) => "unknown_track_named",
+            Self::ClaimNotPossible(_) => "claim_not_possible",
+            Self::LayoutMismatch => "layout_mismatch",
+            Self::NothingAutomatic { .. } => "nothing_automatic",
+            Self::DroppedTrackNamed(_) => "dropped_track_named",
+            Self::NewTrackWithoutLayout(_) => "new_track_without_layout",
+            Self::TimeNotHeld(_) => "time_not_held",
+            Self::TurnNotNamed(_) => "turn_not_named",
         }
     }
 }
@@ -1140,7 +1202,496 @@ pub(crate) fn validate_with(
             }
         }
     }
+    new_faults(table, doc, facts, plan, &mut faults);
     faults
+}
+
+/// The faults that need the document and facts to judge a claim: copies that
+/// name something not there, a layout that cannot be true, nothing playing
+/// by itself, times the target cannot hold, a turn not named.
+fn new_faults(
+    _table: &[Cell],
+    doc: &VideoPresentation,
+    facts: &SourceFacts,
+    plan: &OutputPlan,
+    faults: &mut Vec<PlanFault>,
+) {
+    use crate::model::ViewSource;
+    let tgt = &plan.target.container;
+    if matches!(tgt, Container::Other(_)) {
+        return;
+    }
+    let src = &plan.source;
+    let kept = kept_route(src, tgt);
+    let disp = |i: &ItemRef| {
+        plan.items
+            .iter()
+            .find(|p| &p.item == i)
+            .map(|p| p.disposition)
+    };
+    let is_copy = |d: Option<Disposition>| {
+        matches!(
+            d,
+            Some(Disposition::CopyNative | Disposition::CopyTranslated)
+        )
+    };
+    let in_doc = |t: &TrackId| {
+        doc.tracks.iter().any(|x| &x.id == t) || doc.companion_tracks.iter().any(|x| &x.id == t)
+    };
+    // "Carried": in the document and not dropped (NotSupported counts as
+    // there, as in the planner's rule 2).
+    let track_carried = |t: &TrackId| {
+        in_doc(t)
+            && !matches!(
+                disp(&ItemRef::Track(t.clone())),
+                Some(Disposition::Dropped(_)) | None
+            )
+    };
+    let left_out = |t: &TrackId| {
+        matches!(
+            disp(&ItemRef::Track(t.clone())),
+            Some(Disposition::Dropped(LossCode::TrackLeftOut))
+        )
+    };
+    let comp_carried = |c: &CompositionId| is_copy(disp(&ItemRef::Composition(c.clone())));
+    let group_carried = |g: &GroupId| {
+        is_copy(disp(&ItemRef::AlternateGroup(g.clone())))
+            || is_copy(disp(&ItemRef::CompanionGroup(g.clone())))
+    };
+    let entries = source_entries(doc, facts);
+
+    // ---- claims
+    for p in &plan.items {
+        if p.disposition == Disposition::CopyNative && !kept {
+            faults.push(PlanFault::ClaimNotPossible(p.item.clone()));
+        }
+    }
+    for (item, owner) in &entries {
+        if let (ItemRef::UnknownFields(_), Owner::Item(o)) = (item, owner) {
+            if is_copy(disp(item)) && !is_copy(disp(o)) {
+                faults.push(PlanFault::ClaimNotPossible(item.clone()));
+            }
+        }
+    }
+    for (i, l) in doc.links.iter().enumerate() {
+        let item = ItemRef::Link(i);
+        if !is_copy(disp(&item)) {
+            continue;
+        }
+        let end_ok = |t: &TrackId| in_doc(t) && !left_out(t) && track_carried(t);
+        let to_ok = match &l.to {
+            crate::links::LinkTarget::Track(t) => end_ok(t),
+            crate::links::LinkTarget::AlternateGroup(g) => group_carried(g),
+            crate::links::LinkTarget::Composition(c) => comp_carried(c),
+            crate::links::LinkTarget::View {
+                composition,
+                source,
+            } => {
+                comp_carried(composition)
+                    && match source {
+                        ViewSource::Track(_) => true,
+                        ViewSource::AlternateGroup(g) => group_carried(g),
+                    }
+            }
+        };
+        if !end_ok(&l.from) || !to_ok {
+            faults.push(PlanFault::ClaimNotPossible(item));
+        }
+    }
+    for (i, t) in facts.three_d.iter().enumerate() {
+        let item = ItemRef::ThreeD(i);
+        if !is_copy(disp(&item)) {
+            continue;
+        }
+        let mut named = vec![&t.track];
+        if let crate::source_facts::ThreeDKind::Planes { tracks, .. } = &t.kind {
+            named.extend(tracks.iter());
+        }
+        if named.iter().any(|x| !track_carried(x)) {
+            faults.push(PlanFault::ClaimNotPossible(item));
+        }
+    }
+    for (i, j) in facts.joined.iter().enumerate() {
+        let item = ItemRef::Joined(i);
+        if !is_copy(disp(&item)) {
+            continue;
+        }
+        if !track_carried(&j.track) || j.parts.iter().any(|x| !track_carried(x)) {
+            faults.push(PlanFault::ClaimNotPossible(item));
+        }
+    }
+    for c in &doc.compositions {
+        for (i, v) in c.views.iter().enumerate() {
+            if v.shown.is_none() {
+                continue;
+            }
+            let item = ItemRef::Schedule {
+                composition: c.id.clone(),
+                view: i,
+            };
+            if is_copy(disp(&item)) && !comp_carried(&c.id) {
+                faults.push(PlanFault::ClaimNotPossible(item));
+            }
+        }
+    }
+
+    // ---- the layout action
+    let read = facts.as_read.as_deref();
+    let file_off_of = |t: &TrackId| -> Option<bool> {
+        let r = read?;
+        r.tracks
+            .iter()
+            .find(|x| &x.id == t)
+            .map(file_off_video)
+            .or_else(|| {
+                r.companion_tracks
+                    .iter()
+                    .find(|x| &x.id == t)
+                    .map(file_off_companion)
+            })
+    };
+    match &plan.layout {
+        LayoutAction::KeepFileValues => {
+            let mut bad = !kept || read.is_none();
+            if !bad {
+                for t in doc
+                    .tracks
+                    .iter()
+                    .map(|t| &t.id)
+                    .chain(doc.companion_tracks.iter().map(|t| &t.id))
+                    .filter(|t| track_carried(t))
+                {
+                    if file_off_of(t) != Some(plan.not_automatic.contains(t)) {
+                        bad = true;
+                    }
+                }
+            }
+            if bad {
+                faults.push(PlanFault::LayoutMismatch);
+            }
+        }
+        LayoutAction::Write(c) => {
+            if !comp_carried(c) {
+                faults.push(PlanFault::LayoutMismatch);
+            }
+        }
+        LayoutAction::None => {}
+    }
+
+    // ---- something plays by itself
+    let flatten = matches!(plan.mode, OutputMode::Flatten(_));
+    let left = |t: &TrackId| left_out(t);
+    let relation_blocked = plan
+        .blockers
+        .iter()
+        .any(|b| matches!(b, Blocker::RelationNotStated { .. }));
+    let pictures: Vec<&TrackId> = doc
+        .tracks
+        .iter()
+        .map(|t| &t.id)
+        .filter(|t| track_carried(t))
+        .collect();
+    if !pictures.is_empty()
+        && !flatten
+        && pictures.iter().all(|t| plan.not_automatic.contains(t))
+        && !untouched(doc, read, kept, flatten, &left, Kind::Picture)
+        && !plan.new_tracks.iter().any(|n| n.automatic)
+        && !relation_blocked
+    {
+        faults.push(PlanFault::NothingAutomatic { picture: true });
+    }
+    let sounds: Vec<&TrackId> = doc
+        .companion_tracks
+        .iter()
+        .filter(|t| t.kind == CompanionKind::Audio)
+        .map(|t| &t.id)
+        .filter(|t| track_carried(t))
+        .collect();
+    if !sounds.is_empty()
+        && sounds.iter().all(|t| plan.not_automatic.contains(t))
+        && !untouched(
+            doc,
+            read,
+            kept,
+            flatten,
+            &left,
+            Kind::Companion(CompanionKind::Audio),
+        )
+    {
+        faults.push(PlanFault::NothingAutomatic { picture: false });
+    }
+
+    // ---- named tracks that are dropped
+    let dropped = |t: &TrackId| {
+        matches!(
+            disp(&ItemRef::Track(t.clone())),
+            Some(Disposition::Dropped(_))
+        )
+    };
+    for t in &plan.not_automatic {
+        if dropped(t) {
+            faults.push(PlanFault::DroppedTrackNamed(t.clone()));
+        }
+    }
+    for (i, n) in plan.new_tracks.iter().enumerate() {
+        for t in &n.shows {
+            if dropped(t) {
+                faults.push(PlanFault::DroppedTrackNamed(t.clone()));
+            }
+        }
+        let c = ItemRef::Composition(n.composition.clone());
+        let bad = matches!(
+            disp(&c),
+            None | Some(Disposition::Dropped(
+                LossCode::NamesMissingTrack | LossCode::CompositionLeftOut
+            ))
+        );
+        if bad {
+            faults.push(PlanFault::NewTrackWithoutLayout(i));
+        }
+    }
+    for w in &plan.warnings {
+        if let PlanWarning::MadeAutomatic { tracks } = w {
+            for t in tracks {
+                if dropped(t) || plan.not_automatic.contains(t) {
+                    faults.push(PlanFault::DroppedTrackNamed(t.clone()));
+                }
+            }
+        }
+    }
+
+    // ---- times the target cannot hold
+    for t in &doc.tracks {
+        let Some(map) = &t.time_map else { continue };
+        let item = ItemRef::TimeMap(t.id.clone());
+        if disp(&item) != Some(Disposition::CopyTranslated) {
+            continue;
+        }
+        let has = |code: LossCode| plan.losses.iter().any(|l| l.item == item && l.code == code);
+        let f = facts.tracks.iter().find(|x| x.track == t.id);
+        if tgt.is_iso() {
+            if map_is_whole(map, f.and_then(|f| f.media_end.as_ref())) {
+                continue;
+            }
+            let held = plan.movie_timescale.is_some_and(|ts| {
+                map.segments.iter().all(|s| {
+                    let whole = |r: &Rational| {
+                        i128::from(r.numerator()) * i128::from(ts) % i128::from(r.denominator())
+                            == 0
+                    };
+                    whole(&s.start) && s.end.as_ref().is_none_or(whole)
+                })
+            });
+            if !held && !has(LossCode::TimeNotExact) {
+                faults.push(PlanFault::TimeNotHeld(item.clone()));
+            }
+        } else if tgt.is_matroska_family() {
+            let Some(sg) = map.segments.first() else {
+                continue;
+            };
+            let first = f.and_then(|f| f.first_picture.as_ref());
+            let zero = Rational::from_integer(0);
+            let bad = match first {
+                Some(fp) => *fp < sg.source_start,
+                None => sg.source_start > zero && !has(LossCode::TrimNotChecked),
+            };
+            if bad {
+                faults.push(PlanFault::TimeNotHeld(item.clone()));
+            }
+        }
+    }
+    if tgt.is_iso() && kept {
+        if let (Some(ts), Some(source_ts)) = (plan.movie_timescale, facts.movie_timescale) {
+            if source_ts != 0 && ts % source_ts != 0 {
+                if let Some(p) = plan
+                    .items
+                    .iter()
+                    .find(|p| matches!(p.item, ItemRef::TimeMap(_)))
+                {
+                    faults.push(PlanFault::TimeNotHeld(p.item.clone()));
+                }
+            }
+        }
+    }
+
+    // ---- a turn is never lost without a name
+    if src.is_iso() {
+        for t in &doc.tracks {
+            let item = ItemRef::Track(t.id.clone());
+            if !is_copy(disp(&item)) || !turned(doc, read, &t.id) {
+                continue;
+            }
+            let shows = |c: &crate::model::Composition| {
+                c.views.iter().any(|v| match &v.source {
+                    ViewSource::Track(x) => x == &t.id,
+                    ViewSource::AlternateGroup(g) => doc
+                        .alternate_groups
+                        .iter()
+                        .find(|x| &x.id == g)
+                        .is_some_and(|g| g.members.contains(&t.id)),
+                })
+            };
+            let ok = match &plan.layout {
+                LayoutAction::KeepFileValues => true,
+                LayoutAction::Write(c) => {
+                    tgt.is_iso()
+                        || doc
+                            .compositions
+                            .iter()
+                            .find(|x| &x.id == c)
+                            .is_some_and(shows)
+                }
+                LayoutAction::None => doc.compositions.iter().any(|c| {
+                    shows(c)
+                        && matches!(
+                            disp(&ItemRef::Composition(c.id.clone())),
+                            Some(Disposition::Dropped(code)) if !code.is_request_only()
+                        )
+                }),
+            };
+            let named = plan.losses.iter().any(|l| {
+                l.item == item
+                    && l.code == LossCode::TrackFieldLost
+                    && l.detail.iter().any(|d| d == "matrix")
+            });
+            if !ok && !named {
+                faults.push(PlanFault::TurnNotNamed(t.id.clone()));
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------- shared small checks
+
+/// The file's own "not chosen by itself" mark for a picture track: header
+/// flag `0x1` off, a stored `FlagEnabled` of 0, or a stated `default` of
+/// false.
+pub(crate) fn file_off_video(t: &crate::model::VideoTrack) -> bool {
+    t.mp4_header.as_ref().is_some_and(|h| !h.is_enabled())
+        || t.raw
+            .iter()
+            .any(|r| r.name == "FlagEnabled" && r.value == "0")
+        || stated_default_false(t.labels.as_ref())
+}
+
+/// [`file_off_video`] for a companion track.
+pub(crate) fn file_off_companion(t: &crate::labels::CompanionTrack) -> bool {
+    t.mp4_header.as_ref().is_some_and(|h| !h.is_enabled())
+        || t.raw
+            .iter()
+            .any(|r| r.name == "FlagEnabled" && r.value == "0")
+        || stated_default_false(t.labels.as_ref())
+}
+
+fn stated_default_false(l: Option<&TrackLabels>) -> bool {
+    l.and_then(|l| l.default.as_ref())
+        .filter(|d| d.provenance.is_actionable())
+        .is_some_and(|d| !d.value)
+}
+
+/// Both ISO; or the same container; or WebM to Matroska.
+pub(crate) fn kept_route(src: &Container, tgt: &Container) -> bool {
+    (src.is_iso() && tgt.is_iso())
+        || src == tgt
+        || (*src == Container::WebM && *tgt == Container::Matroska)
+}
+
+/// A track is *turned* when its stored matrix is not upright and unmirrored,
+/// or a view that shows it (directly or through its group), in the document
+/// or in `as_read`, is turned or mirrored.
+pub(crate) fn turned(
+    doc: &VideoPresentation,
+    read: Option<&VideoPresentation>,
+    track: &TrackId,
+) -> bool {
+    let stored = doc
+        .tracks
+        .iter()
+        .find(|t| &t.id == track)
+        .and_then(|t| t.mp4_header.as_ref())
+        .is_some_and(|h| {
+            let m = &h.matrix;
+            !(m[1] == 0 && m[3] == 0 && m[0] > 0 && m[4] > 0)
+        });
+    if stored {
+        return true;
+    }
+    let by_view = |d: &VideoPresentation| {
+        d.compositions.iter().any(|c| {
+            c.views.iter().any(|v| {
+                (!v.rotation.is_none() || v.mirrored)
+                    && match &v.source {
+                        crate::model::ViewSource::Track(t) => t == track,
+                        crate::model::ViewSource::AlternateGroup(g) => d
+                            .alternate_groups
+                            .iter()
+                            .find(|x| &x.id == g)
+                            .is_some_and(|g| g.members.contains(track)),
+                    }
+            })
+        })
+    };
+    by_view(doc) || read.is_some_and(by_view)
+}
+
+/// A map the ISO family holds with no edit list: one segment from 0 of the
+/// media from 0, open or ending at the media's own end.
+pub(crate) fn map_is_whole(map: &crate::time::TimeMap, media_end: Option<&Rational>) -> bool {
+    map.segments.len() == 1 && {
+        let s = &map.segments[0];
+        s.start == Rational::from_integer(0)
+            && s.source_start == Rational::from_integer(0)
+            && match (&s.end, media_end) {
+                (None, _) => true,
+                (Some(e), Some(m)) => e == m,
+                _ => false,
+            }
+    }
+}
+
+/// Which kind of track an "untouched" question is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Picture,
+    Companion(CompanionKind),
+}
+
+/// A kind is *untouched* when the route is kept, `as_read` is given, both
+/// documents have the same tracks of that kind with the same
+/// [`file_off_video`] / [`file_off_companion`], none is left out, and the
+/// mode is not `Flatten`.
+pub(crate) fn untouched(
+    doc: &VideoPresentation,
+    read: Option<&VideoPresentation>,
+    kept: bool,
+    flatten: bool,
+    left: &dyn Fn(&TrackId) -> bool,
+    kind: Kind,
+) -> bool {
+    let Some(r) = read else { return false };
+    if !kept || flatten {
+        return false;
+    }
+    match kind {
+        Kind::Picture => {
+            doc.tracks.len() == r.tracks.len()
+                && doc.tracks.iter().zip(&r.tracks).all(|(a, b)| {
+                    a.id == b.id && file_off_video(a) == file_off_video(b) && !left(&a.id)
+                })
+        }
+        Kind::Companion(k) => {
+            let a: Vec<_> = doc
+                .companion_tracks
+                .iter()
+                .filter(|t| t.kind == k)
+                .collect();
+            let b: Vec<_> = r.companion_tracks.iter().filter(|t| t.kind == k).collect();
+            a.len() == b.len()
+                && a.iter().zip(&b).all(|(x, y)| {
+                    x.id == y.id && file_off_companion(x) == file_off_companion(y) && !left(&x.id)
+                })
+        }
+    }
 }
 
 // ------------------------------------------------------------- source items
@@ -1265,11 +1816,65 @@ pub(crate) fn stated_labels(labels: &TrackLabels) -> Vec<LabelField> {
     v
 }
 
+/// Whether a `not_read` entry is an item: always, except when its track is no
+/// longer in the document (`RemovedTrack` covers it), or the document now
+/// states what the reader could not (a time map, a language): the person has
+/// then stated it themselves.
+pub(crate) fn not_read_is_item(
+    doc: &VideoPresentation,
+    facts: &SourceFacts,
+    n: &crate::source_facts::NotRead,
+) -> bool {
+    use crate::source_facts::NotReadKind;
+    let Some(t) = &n.track else { return true };
+    let in_video = doc.tracks.iter().find(|x| &x.id == t);
+    let in_comp = doc.companion_tracks.iter().find(|x| &x.id == t);
+    if in_video.is_none() && in_comp.is_none() {
+        return false;
+    }
+    let Some(read) = &facts.as_read else {
+        return true;
+    };
+    match n.what {
+        NotReadKind::Timing | NotReadKind::TrailingGap => {
+            let now = in_video.is_some_and(|v| v.time_map.is_some());
+            let was = read
+                .tracks
+                .iter()
+                .find(|x| &x.id == t)
+                .is_some_and(|v| v.time_map.is_some());
+            !(now && !was)
+        }
+        NotReadKind::Language => {
+            let lang = |l: Option<&TrackLabels>| l.and_then(|l| l.language.clone());
+            let now = lang(
+                in_video
+                    .and_then(|v| v.labels.as_ref())
+                    .or_else(|| in_comp.and_then(|c| c.labels.as_ref())),
+            );
+            let was = lang(
+                read.tracks
+                    .iter()
+                    .find(|x| &x.id == t)
+                    .and_then(|v| v.labels.as_ref())
+                    .or_else(|| {
+                        read.companion_tracks
+                            .iter()
+                            .find(|x| &x.id == t)
+                            .and_then(|c| c.labels.as_ref())
+                    }),
+            );
+            now == was
+        }
+        _ => true,
+    }
+}
+
 /// Every thing a plan must account for, in order, each once: unknown fields
 /// of the document and assets; each video track then each companion track
 /// (`Track`, `TimeMap`, `Label`s, each followed by its unknown fields);
 /// `RemovedTrack` for each track of `as_read` the document no longer has;
-/// `Unreadable`; video groups; companion groups; compositions, each followed
+/// `Unreadable`; `NotRead`; video groups; companion groups; compositions, each followed
 /// by its `Schedule`s; links; `three_d`; `joined`.
 ///
 /// Not items: raw fields and `mp4_header` (evidence), a `default` label that
@@ -1346,6 +1951,11 @@ pub(crate) fn source_entries(
     }
     for i in 0..facts.unreadable.len() {
         out.push((ItemRef::Unreadable(i), Owner::None));
+    }
+    for (i, n) in facts.not_read.iter().enumerate() {
+        if not_read_is_item(doc, facts, n) {
+            out.push((ItemRef::NotRead(i), Owner::None));
+        }
     }
     for g in &doc.alternate_groups {
         out.push((ItemRef::AlternateGroup(g.id.clone()), Owner::None));

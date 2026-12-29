@@ -20,14 +20,14 @@ use crate::model::{Composition, VideoPresentation, VideoTrack, ViewSource};
 use crate::mp4_translate::{plan_headers, Difference, PlanError};
 use crate::native::Provenance;
 use crate::output_plan::{
-    source_entries, stated_labels, unknown_places, validate_with, AllowedBy, Blocker, Disposition,
-    FlattenRequest, HybridFallback, ItemRef, LabelField, LayoutAction, Loss, LossCode, NewTrack,
-    OutputMode, OutputOptions, OutputPlan, OutputPlanError, Owner, PlanWarning, PlannedItem,
-    MAX_FRAME_RATE, MAX_JOINED, MAX_PLAN_TEXT_BYTES, MAX_THREE_D, MAX_UNREADABLE,
-    PLAN_SCHEMA_VERSION,
+    file_off_companion, file_off_video, kept_route, source_entries, stated_labels, turned,
+    unknown_places, untouched, validate_with, AllowedBy, Blocker, Disposition, FlattenRequest,
+    HybridFallback, ItemRef, Kind, LabelField, LayoutAction, Loss, LossCode, NewTrack, OutputMode,
+    OutputOptions, OutputPlan, OutputPlanError, Owner, PlanWarning, PlannedItem, MAX_FRAME_RATE,
+    MAX_JOINED, MAX_PLAN_TEXT_BYTES, MAX_THREE_D, MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
 };
 use crate::rational::Rational;
-use crate::source_facts::{Hdr, SourceFacts, ThreeDKind, TrackFacts};
+use crate::source_facts::{Hdr, NotReadKind, SourceFacts, ThreeDKind, TrackFacts, MAX_NOT_READ};
 use crate::validate::MAX_CANVAS_SIDE;
 use meedya_lang::{from_legacy_three_letter, Role};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -105,13 +105,6 @@ impl Dec {
     }
 }
 
-/// Both ISO; or the same container; or WebM to Matroska.
-fn kept_route(src: &Container, tgt: &Container) -> bool {
-    (src.is_iso() && tgt.is_iso())
-        || src == tgt
-        || (*src == Container::WebM && *tgt == Container::Matroska)
-}
-
 fn between_families(src: &Container, tgt: &Container) -> bool {
     (src.is_iso() && tgt.is_matroska_family()) || (src.is_matroska_family() && tgt.is_iso())
 }
@@ -139,16 +132,40 @@ fn norm((n, d): Frac) -> Frac {
     (n / g, d / g)
 }
 
-fn fadd(a: Frac, b: Frac) -> Frac {
-    norm((a.0 * b.1 + b.0 * a.1, a.1 * b.1))
+/// Checked arithmetic: `None` means "does not fit", treated by callers as
+/// "not exact" or "lost", never a panic.
+fn fadd(a: Frac, b: Frac) -> Option<Frac> {
+    let n = a.0.checked_mul(b.1)?.checked_add(b.0.checked_mul(a.1)?)?;
+    let d = a.1.checked_mul(b.1)?;
+    Some(norm((n, d)))
 }
 
-fn fneg(a: Frac) -> Frac {
-    (-a.0, a.1)
+fn fneg(a: Frac) -> Option<Frac> {
+    Some((a.0.checked_neg()?, a.1))
+}
+
+fn fsub(a: Frac, b: Frac) -> Option<Frac> {
+    fadd(a, fneg(b)?)
+}
+
+fn fcmp(a: Frac, b: Frac) -> Option<std::cmp::Ordering> {
+    Some(a.0.checked_mul(b.1)?.cmp(&b.0.checked_mul(a.1)?))
 }
 
 fn feq(a: Frac, b: Frac) -> bool {
-    a.0 * b.1 == b.0 * a.1
+    fcmp(a, b) == Some(std::cmp::Ordering::Equal)
+}
+
+/// True when `a` is a whole number of `1 / ticks` seconds.
+fn whole_ticks(a: Frac, ticks: u128) -> bool {
+    match i128::try_from(ticks).ok().and_then(|t| a.0.checked_mul(t)) {
+        Some(n) => a.1 != 0 && n % a.1 == 0,
+        None => false,
+    }
+}
+
+fn limit_i() -> i64 {
+    crate::validate::MAX_TIME_SECONDS
 }
 
 fn names(ts: &[TrackId]) -> Vec<String> {
@@ -277,6 +294,40 @@ fn check_inputs(
         if !seen.insert(&t.track) {
             return bad("a track of the facts is repeated");
         }
+        let limit = Rational::from_integer(crate::validate::MAX_TIME_SECONDS);
+        let beyond = |r: &Rational| *r > limit || *r < Rational::from_integer(-limit_i());
+        if t.media_end
+            .as_ref()
+            .is_some_and(|r| beyond(r) || *r <= zero())
+            || t.first_picture.as_ref().is_some_and(beyond)
+            || t.last_picture.as_ref().is_some_and(beyond)
+        {
+            return bad("a media end or picture time is beyond the limit or not above 0");
+        }
+        if let (Some(a), Some(b)) = (&t.first_picture, &t.last_picture) {
+            if a > b {
+                return bad("the first picture is after the last");
+            }
+        }
+        if t.media_timescale == Some(0) {
+            return bad("a media timescale of 0");
+        }
+    }
+    if facts.movie_timescale == Some(0) {
+        return bad("a movie timescale of 0");
+    }
+    if facts.not_read.len() > MAX_NOT_READ {
+        return bad("more than 2,048 not_read entries");
+    }
+    for n in &facts.not_read {
+        if n.detail.len() > MAX_PLAN_TEXT_BYTES {
+            return bad("a not_read text is over 256 bytes");
+        }
+        if n.track.as_ref().is_some_and(|t| !known.contains(t))
+            || n.to.as_ref().is_some_and(|t| !known.contains(t))
+        {
+            return bad("a not_read track is not in the document");
+        }
     }
     for t in &facts.three_d {
         if !known.contains(&t.track) {
@@ -373,6 +424,7 @@ struct Planner<'a> {
     step_unchecked: Vec<TrackId>,
     choices: Vec<PlanWarning>,
     group_missing: HashSet<GroupId>,
+    made_automatic: Vec<TrackId>,
 }
 
 pub(crate) fn plan(
@@ -448,6 +500,7 @@ pub(crate) fn plan(
         step_unchecked: Vec::new(),
         choices: Vec::new(),
         group_missing: HashSet::new(),
+        made_automatic: Vec::new(),
     };
     p.run()
 }
@@ -610,8 +663,26 @@ impl<'a> Planner<'a> {
         self.decide_tracks(&shown);
         self.decide_groups();
         self.decide_compositions(&shown);
-        self.decide_layout();
+        let drawn = self.flatten()
+            || matches!(
+                self.opts.mode,
+                OutputMode::Hybrid(HybridFallback::Render(_))
+            );
+        if drawn
+            && self.chosen.is_some_and(|c| {
+                self.dec
+                    .get(&ItemRef::Composition(c.id.clone()))
+                    .is_some_and(|d| d.disp == Disposition::Dropped(LossCode::NamesMissingTrack))
+            })
+        {
+            return Err(OutputPlanError::InvalidRequest {
+                what: "a track the drawn picture needs is left out",
+            });
+        }
         self.decide_not_automatic(&shown);
+        self.decide_layout();
+        self.decide_turns();
+        self.decide_not_read(&shown);
         self.decide_time_maps(&shown);
         self.decide_labels(&shown);
         self.decide_links();
@@ -659,7 +730,14 @@ impl<'a> Planner<'a> {
                             }
                         }
                         None => {
-                            if !not_chosen.contains(g) {
+                            let left_over: Vec<&TrackId> = group
+                                .map(|x| x.members.iter().filter(|m| !self.left(m)).collect())
+                                .unwrap_or_default();
+                            if self.flatten() && left_over.len() == 1 {
+                                if !shown.contains(left_over[0]) {
+                                    shown.push(left_over[0].clone());
+                                }
+                            } else if !not_chosen.contains(g) {
                                 not_chosen.push(g.clone());
                             }
                         }
@@ -720,15 +798,6 @@ impl<'a> Planner<'a> {
             }
             if raw("Projection").is_some() {
                 out.push("Projection".to_string());
-            }
-        } else if self.src.is_iso() && self.tgt.is_matroska_family() {
-            if let Some(h) = &t.mp4_header {
-                let m = &h.matrix;
-                let upright = m[1] == 0 && m[3] == 0 && m[0] > 0 && m[4] > 0;
-                let shown = self.chosen.is_some_and(|c| self.shown_by(c, &t.id));
-                if !upright && !shown {
-                    out.push("matrix".to_string());
-                }
             }
         }
         out
@@ -969,6 +1038,88 @@ impl<'a> Planner<'a> {
         true
     }
 
+    /// The tracks a composition shows that are turned or mirrored, in view
+    /// order.
+    fn turned_in(&self, c: &Composition) -> Vec<String> {
+        let mut out: Vec<TrackId> = Vec::new();
+        for v in &c.views {
+            let members: Vec<&TrackId> = match &v.source {
+                ViewSource::Track(t) => vec![t],
+                ViewSource::AlternateGroup(g) => self
+                    .doc
+                    .alternate_groups
+                    .iter()
+                    .find(|x| &x.id == g)
+                    .map(|x| x.members.iter().collect())
+                    .unwrap_or_default(),
+            };
+            for t in members {
+                if !out.contains(t) && turned(self.doc, self.read(), t) {
+                    out.push(t.clone());
+                }
+            }
+        }
+        names(&out)
+    }
+
+    /// A turned picture is never lost without a name: when the layout that
+    /// would carry the turn is not carried, the track says so.
+    fn decide_turns(&mut self) {
+        if !self.src.is_iso() {
+            return;
+        }
+        let doc = self.doc;
+        for t in &doc.tracks {
+            let item = ItemRef::Track(t.id.clone());
+            if !self.dec.get(&item).is_some_and(Dec::carried) {
+                continue;
+            }
+            if !turned(doc, self.read(), &t.id) {
+                continue;
+            }
+            let shown_by_chosen = self.chosen.is_some_and(|c| self.shown_by(c, &t.id));
+            let ok = match &self.layout {
+                LayoutAction::KeepFileValues => true,
+                LayoutAction::Write(c) => {
+                    self.tgt.is_iso()
+                        || doc
+                            .compositions
+                            .iter()
+                            .find(|x| &x.id == c)
+                            .is_some_and(|x| self.shown_by(x, &t.id))
+                }
+                LayoutAction::None => {
+                    shown_by_chosen
+                        && self
+                            .chosen
+                            .and_then(|c| self.dec.get(&ItemRef::Composition(c.id.clone())))
+                            .is_some_and(|d| match d.disp {
+                                Disposition::Dropped(code) => !code.is_request_only(),
+                                _ => false,
+                            })
+                }
+            };
+            if ok {
+                continue;
+            }
+            if let Some(d) = self.dec.get_mut(&item) {
+                d.disp = Disposition::CopyTranslated;
+                match d
+                    .losses
+                    .iter_mut()
+                    .find(|l| l.code == LossCode::TrackFieldLost)
+                {
+                    Some(l) => l.detail.push("matrix".to_string()),
+                    None => d.losses.push(Spec {
+                        code: LossCode::TrackFieldLost,
+                        request: false,
+                        detail: vec!["matrix".to_string()],
+                    }),
+                }
+            }
+        }
+    }
+
     fn decide_compositions(&mut self, _shown: &[TrackId]) {
         let doc = self.doc;
         for c in &doc.compositions {
@@ -1026,9 +1177,12 @@ impl<'a> Planner<'a> {
         for v in &c.views {
             match &v.source {
                 ViewSource::Track(t) if self.left(t) => missing.push(t.clone()),
-                ViewSource::AlternateGroup(g) if self.group_missing.contains(g) => {
+                ViewSource::AlternateGroup(g) => {
                     if let Some(x) = self.doc.alternate_groups.iter().find(|x| &x.id == g) {
-                        missing.extend(x.members.iter().filter(|m| self.left(m)).cloned());
+                        if self.group_missing.contains(g) || x.members.iter().all(|m| self.left(m))
+                        {
+                            missing.extend(x.members.iter().filter(|m| self.left(m)).cloned());
+                        }
                     }
                 }
                 _ => {}
@@ -1045,7 +1199,7 @@ impl<'a> Planner<'a> {
         }
         let plain = self.is_plain(c);
         if self.tgt.is_matroska_family() && !plain {
-            return Dec::dropped(LossCode::CompositionLost, false);
+            return Dec::dropped_with(LossCode::CompositionLost, false, self.turned_in(c));
         }
         let plan = plan_headers(self.doc, &c.id);
         let not_left = |t: &TrackId| !self.left(t);
@@ -1095,9 +1249,12 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn decide_layout(&mut self) {
+    /// The pictures of the document are those the file had, none is left out,
+    /// and the route and mode keep the file's own values: the video part of
+    /// the "keep the file's values" test.
+    fn pictures_as_read(&self) -> bool {
         let doc = self.doc;
-        let keep = self.kept
+        self.kept
             && !matches!(
                 self.opts.mode,
                 OutputMode::Flatten(_) | OutputMode::AlternatesOnly
@@ -1112,7 +1269,53 @@ impl<'a> Planner<'a> {
                     && doc.alternate_groups == r.alternate_groups
                     && doc.compositions == r.compositions
                     && !doc.tracks.iter().any(|t| self.left(&t.id))
-            });
+            })
+    }
+
+    /// The composition chosen is the one the file's own reader made default
+    /// (or neither has one).
+    fn same_default_composition(&self) -> bool {
+        let Some(r) = self.read() else { return false };
+        let read_default = r.default_composition.clone().or_else(|| {
+            if r.compositions.len() == 1 {
+                Some(r.compositions[0].id.clone())
+            } else {
+                None
+            }
+        });
+        self.chosen.map(|c| c.id.clone()) == read_default
+    }
+
+    /// Every carried track's on/off value is the file's own.
+    fn on_off_as_read(&self) -> bool {
+        let Some(r) = self.read() else { return false };
+        for t in self.doc.tracks.iter().filter(|t| !self.left(&t.id)) {
+            let was = r.tracks.iter().find(|x| x.id == t.id).map(file_off_video);
+            if was != Some(self.not_automatic.contains(&t.id)) {
+                return false;
+            }
+        }
+        for t in self
+            .doc
+            .companion_tracks
+            .iter()
+            .filter(|t| !self.left(&t.id))
+        {
+            let was = r
+                .companion_tracks
+                .iter()
+                .find(|x| x.id == t.id)
+                .map(file_off_companion);
+            if was != Some(self.not_automatic.contains(&t.id)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn decide_layout(&mut self) {
+        let keep =
+            self.pictures_as_read() && self.on_off_as_read() && self.same_default_composition();
         self.layout = if keep {
             LayoutAction::KeepFileValues
         } else if let (true, Some(c)) = (self.layout_carried(), self.chosen) {
@@ -1125,24 +1328,28 @@ impl<'a> Planner<'a> {
     // ------------------------------------------- rule 9: not chosen by itself
 
     fn marked_off_video(&self, t: &VideoTrack) -> bool {
-        t.mp4_header.as_ref().is_some_and(|h| !h.is_enabled())
-            || t.raw
-                .iter()
-                .any(|r| r.name == "FlagEnabled" && r.value == "0")
-            || stated_default(t.labels.as_ref()) == Some(false)
+        file_off_video(t)
     }
 
     fn marked_off_companion(&self, t: &CompanionTrack) -> bool {
-        t.mp4_header.as_ref().is_some_and(|h| !h.is_enabled())
-            || t.raw
-                .iter()
-                .any(|r| r.name == "FlagEnabled" && r.value == "0")
-            || stated_default(t.labels.as_ref()) == Some(false)
+        file_off_companion(t)
     }
 
-    fn decide_not_automatic(&mut self, _shown: &[TrackId]) {
+    fn untouched_kind(&self, kind: Kind) -> bool {
+        untouched(
+            self.doc,
+            self.read(),
+            self.kept,
+            self.flatten(),
+            &|t| self.left(t),
+            kind,
+        )
+    }
+
+    fn decide_not_automatic(&mut self, shown: &[TrackId]) {
         let doc = self.doc;
         let mut out: Vec<TrackId> = Vec::new();
+        let mut made: Vec<TrackId> = Vec::new();
         let fallback = match &self.opts.mode {
             OutputMode::Hybrid(HybridFallback::Existing(t)) => Some(t.clone()),
             _ => None,
@@ -1153,33 +1360,83 @@ impl<'a> Planner<'a> {
         );
         let hybrid = fallback.is_some() || render;
         let carried = self.layout_carried();
+        // A group's default that was left out is ignored.
+        let opts = self.opts;
+        let nondefault_in = |groups: &[crate::model::AlternateGroup], t: &TrackId| {
+            groups.iter().any(|g| {
+                g.provenance.is_actionable()
+                    && g.members.contains(t)
+                    && g.default
+                        .as_ref()
+                        .is_some_and(|d| d != t && !opts.leave_out.contains(d))
+            })
+        };
         // Video.
+        let mut candidates: Vec<TrackId> = Vec::new();
         if !self.flatten() {
-            let nondefault_member = |t: &TrackId| {
-                doc.alternate_groups.iter().any(|g| {
-                    g.provenance.is_actionable()
-                        && g.members.contains(t)
-                        && g.default.as_ref().is_some_and(|d| d != t)
-                })
-            };
+            let unchanged_layout =
+                !hybrid && self.pictures_as_read() && (carried || self.opts.main_video.is_none());
             for v in doc.tracks.iter().filter(|v| !self.left(&v.id)) {
                 let id = &v.id;
-                let na = if hybrid && !carried {
+                candidates.push(id.clone());
+                let na = if unchanged_layout {
+                    self.marked_off_video(v)
+                } else if hybrid && !carried {
                     // The fallback is the automatic one; every other picture is not.
                     fallback.as_ref() != Some(id)
                 } else if hybrid && fallback.as_ref() == Some(id) {
                     true
                 } else if carried {
                     let c = self.chosen;
-                    !c.is_some_and(|c| self.shown_by(c, id)) || nondefault_member(id)
+                    !c.is_some_and(|c| self.shown_by(c, id))
+                        || nondefault_in(&doc.alternate_groups, id)
                 } else if let Some(m) = &self.opts.main_video {
                     m != id
                 } else {
-                    nondefault_member(id) || self.marked_off_video(v)
+                    nondefault_in(&doc.alternate_groups, id) || self.marked_off_video(v)
                 };
                 if na {
                     out.push(id.clone());
                 }
+            }
+        }
+        // Never every picture switched off.
+        let render_automatic = render && !carried && !shown.is_empty();
+        if !candidates.is_empty()
+            && candidates.iter().all(|c| out.contains(c))
+            && !self.untouched_kind(Kind::Picture)
+            && !self.flatten()
+            && !render_automatic
+        {
+            let pick: Option<TrackId> = if candidates.len() == 1 {
+                Some(candidates[0].clone())
+            } else {
+                let groups: Vec<&crate::model::AlternateGroup> = doc
+                    .alternate_groups
+                    .iter()
+                    .filter(|g| g.provenance.is_actionable())
+                    .collect();
+                let one = groups
+                    .iter()
+                    .find(|g| candidates.iter().all(|c| g.members.contains(c)));
+                match one {
+                    Some(g) => g
+                        .default
+                        .as_ref()
+                        .filter(|d| candidates.contains(d))
+                        .cloned()
+                        .or_else(|| g.members.iter().find(|m| candidates.contains(m)).cloned()),
+                    None => None,
+                }
+            };
+            match pick {
+                Some(t) => {
+                    out.retain(|x| x != &t);
+                    made.push(t);
+                }
+                None => self.blockers_extra.push(Blocker::RelationNotStated {
+                    tracks: candidates.clone(),
+                }),
             }
         }
         // Sound, subtitles, others.
@@ -1224,6 +1481,15 @@ impl<'a> Planner<'a> {
                     .filter(|t| Some(&t.id) != kept)
                     .map(|t| t.id.clone())
                     .collect();
+                if let Some(k) = kept {
+                    if cands
+                        .iter()
+                        .find(|t| &t.id == k)
+                        .is_some_and(|t| self.marked_off_companion(t))
+                    {
+                        made.push(k.clone());
+                    }
+                }
                 for t in &cands {
                     special.insert(&t.id);
                 }
@@ -1236,24 +1502,214 @@ impl<'a> Planner<'a> {
                     });
                 }
             }
+            let mut kind_out: Vec<TrackId> = Vec::new();
             for t in &tracks {
                 let special_na = others_of_kind.contains(&t.id);
-                let non_default = doc.companion_groups.iter().any(|g| {
-                    g.provenance.is_actionable()
-                        && g.members.contains(&t.id)
-                        && g.default.as_ref().is_some_and(|d| d != &t.id)
-                });
+                let non_default = nondefault_in(&doc.companion_groups, &t.id);
                 let ordinary =
                     !special.contains(&t.id) && (non_default || self.marked_off_companion(t));
                 if special_na || ordinary {
-                    out.push(t.id.clone());
+                    kind_out.push(t.id.clone());
+                }
+            }
+            // Never every sound switched off (also when flattening).
+            if kind == CompanionKind::Audio
+                && !tracks.is_empty()
+                && tracks.iter().all(|t| kind_out.contains(&t.id))
+                && !self.untouched_kind(Kind::Companion(kind))
+            {
+                let off_raw = |t: &CompanionTrack| {
+                    t.raw
+                        .iter()
+                        .any(|r| r.name == "FlagEnabled" && r.value == "0")
+                };
+                let mut order: Vec<&CompanionTrack> = Vec::new();
+                for g in doc
+                    .companion_groups
+                    .iter()
+                    .filter(|g| g.provenance.is_actionable())
+                {
+                    if let Some(d) = g.default.as_ref().filter(|d| !self.left(d)) {
+                        if let Some(t) = tracks.iter().find(|t| &t.id == d) {
+                            order.push(t);
+                        }
+                    }
+                }
+                order.extend(tracks.iter().copied());
+                let pick = order
+                    .iter()
+                    .find(|t| !off_raw(t))
+                    .or_else(|| order.first())
+                    .map(|t| t.id.clone());
+                if let Some(p) = pick {
+                    kind_out.retain(|x| x != &p);
+                    made.push(p);
+                }
+            }
+            out.extend(kind_out);
+        }
+        // When the file itself had nothing of a kind playing by itself, the
+        // one the plan (or the request's `main_video`) switches on is still
+        // a track the plan made automatic: say so.
+        if let Some(r) = self.read() {
+            let pics_all_off = !r.tracks.is_empty() && r.tracks.iter().all(file_off_video);
+            if pics_all_off {
+                for v in doc.tracks.iter().filter(|v| !self.left(&v.id)) {
+                    if !out.contains(&v.id)
+                        && !made.contains(&v.id)
+                        && file_off_video(v)
+                        && !self.flatten()
+                    {
+                        made.push(v.id.clone());
+                    }
+                }
+            }
+            let sounds: Vec<&CompanionTrack> = r
+                .companion_tracks
+                .iter()
+                .filter(|t| t.kind == CompanionKind::Audio)
+                .collect();
+            if !sounds.is_empty() && sounds.iter().all(|t| file_off_companion(t)) {
+                for t in doc
+                    .companion_tracks
+                    .iter()
+                    .filter(|t| t.kind == CompanionKind::Audio && !self.left(&t.id))
+                {
+                    if !out.contains(&t.id) && !made.contains(&t.id) && file_off_companion(t) {
+                        made.push(t.id.clone());
+                    }
                 }
             }
         }
+        // Pictures first in the list of tracks made automatic.
+        let mut pictures: Vec<TrackId> = Vec::new();
+        let mut others: Vec<TrackId> = Vec::new();
+        for t in made {
+            if self.is_video(&t) {
+                pictures.push(t);
+            } else {
+                others.push(t);
+            }
+        }
+        pictures.append(&mut others);
+        self.made_automatic = pictures;
         self.not_automatic = out;
     }
 
+    // ------------------------------------- what the reader could not read
+
+    fn in_document(&self, t: &TrackId) -> bool {
+        self.is_video(t) || self.companion(t).is_some()
+    }
+
+    fn decide_not_read(&mut self, shown: &[TrackId]) {
+        let facts = self.facts;
+        for (i, n) in facts.not_read.iter().enumerate() {
+            let item = ItemRef::NotRead(i);
+            if !crate::output_plan::not_read_is_item(self.doc, facts, n) {
+                continue;
+            }
+            let own = match n.what {
+                NotReadKind::Timing => LossCode::TimeMapLost,
+                NotReadKind::TrailingGap => LossCode::TimeNotExact,
+                NotReadKind::DeadReference => LossCode::RecordLost,
+                NotReadKind::Reference | NotReadKind::Links | NotReadKind::Notes => {
+                    LossCode::LinkLost
+                }
+                NotReadKind::SharedNumber => LossCode::CompanionGroupLost,
+                NotReadKind::Language => LossCode::LanguageLost,
+                NotReadKind::Title => LossCode::TitleLost,
+                NotReadKind::StereoMark => LossCode::StereoMarkLost,
+            };
+            let detail = vec![n.detail.clone()];
+            let picture = |t: &Option<TrackId>| t.as_ref().is_some_and(|t| self.is_video(t));
+            let d = if n.track.as_ref().is_some_and(|t| self.left(t)) {
+                Dec::dropped_with(LossCode::TrackLeftOut, true, detail)
+            } else if n.to.as_ref().is_some_and(|t| self.left(t)) {
+                Dec::dropped_with(LossCode::NamesMissingTrack, true, detail)
+            } else if self.flatten() && picture(&n.track) && {
+                let t = n.track.as_ref().unwrap();
+                !shown.contains(t)
+            } {
+                Dec::dropped_with(LossCode::VideoNotInFlatten, false, detail)
+            } else if self.flatten() && picture(&n.track) && n.what == NotReadKind::Language {
+                Dec::dropped_with(LossCode::OriginalReplaced, true, detail)
+            } else if self.flatten() && (picture(&n.track) || picture(&n.to)) {
+                Dec::dropped_with(own, false, detail)
+            } else if self.kept && n.to.as_ref().is_none_or(|t| self.in_document(t)) {
+                Dec::cn()
+            } else {
+                Dec::dropped_with(own, false, detail)
+            };
+            self.dec.insert(item, d);
+        }
+    }
+
     // ---------------------------------------------------- rule 5: time maps
+
+    /// Matroska family: a map is held only as one segment starting at 0 or
+    /// later. The front is lost when the first picture is before the source
+    /// start (a hidden picture would appear); the back when the last picture
+    /// would be cut. What cannot be checked is `trim_not_checked`.
+    fn matroska_map(&self, id: &TrackId, map: &crate::time::TimeMap) -> Dec {
+        let lost = || Dec::dropped(LossCode::TimeMapLost, false);
+        if map.segments.len() != 1 {
+            return lost();
+        }
+        let sg = &map.segments[0];
+        if sg.start < zero() {
+            return lost();
+        }
+        let f = self.facts_of(id);
+        let first = f.and_then(|f| f.first_picture);
+        let last = f.and_then(|f| f.last_picture);
+        let media_end = f.and_then(|f| f.media_end);
+        let src = frac(&sg.source_start);
+        // Front.
+        let mut unchecked = false;
+        match first {
+            Some(fp) => {
+                if fcmp(frac(&fp), src) != Some(std::cmp::Ordering::Greater) && !feq(frac(&fp), src)
+                {
+                    return lost();
+                }
+            }
+            None => {
+                if sg.source_start < zero() {
+                    return lost();
+                }
+                if sg.source_start != zero() {
+                    unchecked = true;
+                }
+            }
+        }
+        // Back.
+        if let Some(end) = &sg.end {
+            let played_to = fsub(frac(end), frac(&sg.start)).and_then(|l| fadd(src, l));
+            let at_or_past = |x: Frac, strict: bool| match played_to.and_then(|p| fcmp(p, x)) {
+                Some(std::cmp::Ordering::Greater) => true,
+                Some(std::cmp::Ordering::Equal) => !strict,
+                _ => false,
+            };
+            let fine = media_end.is_some_and(|m| at_or_past(frac(&m), false))
+                || last.is_some_and(|l| at_or_past(frac(&l), true));
+            if !fine {
+                if last.is_some() || media_end.is_some() {
+                    return lost();
+                }
+                unchecked = true;
+            }
+        }
+        let mut d = Dec::ct();
+        let (n, dd) = frac(&sg.start);
+        if (n * 1_000_000_000) % dd != 0 {
+            d = d.lose(LossCode::TimeNotExact, false, vec![id.to_string()]);
+        }
+        if unchecked {
+            d = d.lose(LossCode::TrimNotChecked, false, vec![id.to_string()]);
+        }
+        d
+    }
 
     fn decide_time_maps(&mut self, shown: &[TrackId]) {
         let doc = self.doc;
@@ -1262,9 +1718,14 @@ impl<'a> Planner<'a> {
         struct Edit {
             item: ItemRef,
             dens: Vec<u128>,
+            times: Vec<Frac>,
             inexact: bool,
         }
         let mut edits: Vec<Edit> = Vec::new();
+        // Kept (copied as they are) maps that are not whole: their bottom
+        // numbers count in the movie timescale already in the file.
+        let mut kept_dens: Vec<u128> = Vec::new();
+        let mut kept_items: Vec<ItemRef> = Vec::new();
         for t in &doc.tracks {
             let Some(map) = &t.time_map else { continue };
             let item = ItemRef::TimeMap(t.id.clone());
@@ -1287,6 +1748,8 @@ impl<'a> Planner<'a> {
                 self.dec.insert(item, d);
                 continue;
             }
+            let segs = &map.segments;
+            let whole = crate::output_plan::map_is_whole(map, media_end.as_ref());
             let unchanged = self.unchanged_ok()
                 && self.read().is_some_and(|r| {
                     r.tracks
@@ -1295,6 +1758,23 @@ impl<'a> Planner<'a> {
                         .is_some_and(|x| x.time_map.as_ref() == Some(map))
                 });
             if unchanged {
+                if self.tgt.is_iso() && !whole {
+                    for s in segs {
+                        kept_dens.push(u128::from(s.start.denominator()));
+                        match &s.end {
+                            Some(e) => kept_dens.push(u128::from(e.denominator())),
+                            None => {
+                                let e = media_end.and_then(|m| {
+                                    fsub(fadd(frac(&s.start), frac(&m))?, frac(&s.source_start))
+                                });
+                                if let Some(e) = e {
+                                    kept_dens.push(e.1.unsigned_abs());
+                                }
+                            }
+                        }
+                    }
+                    kept_items.push(item.clone());
+                }
                 self.dec.insert(item, Dec::cn());
                 continue;
             }
@@ -1303,87 +1783,72 @@ impl<'a> Planner<'a> {
                     .insert(item, Dec::dropped(LossCode::RecordLost, false));
                 continue;
             }
-            let segs = &map.segments;
             if self.tgt.is_matroska_family() {
-                let held = segs.len() == 1 && {
-                    let s = &segs[0];
-                    s.source_start == zero()
-                        && s.start >= zero()
-                        && match (&s.end, media_end) {
-                            (None, _) => true,
-                            (Some(e), Some(m)) => feq(frac(e), fadd(frac(&s.start), frac(&m))),
-                            _ => false,
-                        }
-                };
-                let d = if !held {
-                    Dec::dropped(LossCode::TimeMapLost, false)
-                } else {
-                    let (n, dd) = frac(&segs[0].start);
-                    if (n * 1_000_000_000) % dd != 0 {
-                        Dec::ct().lose(LossCode::TimeNotExact, false, vec![t.id.to_string()])
-                    } else {
-                        Dec::ct()
-                    }
-                };
+                let d = self.matroska_map(&t.id, map);
                 self.dec.insert(item, d);
                 continue;
             }
             // ISO.
-            let whole = segs.len() == 1 && {
-                let s = &segs[0];
-                s.start == zero()
-                    && s.source_start == zero()
-                    && match (&s.end, media_end) {
-                        (None, _) => true,
-                        (Some(e), Some(m)) => e == &m,
-                        _ => false,
-                    }
-            };
             if whole {
                 self.dec.insert(item, Dec::ct());
                 continue;
             }
-            let lost = segs
+            let neg = segs
                 .iter()
-                .any(|s| s.start < zero() || s.source_start < zero())
-                || segs.iter().any(|s| {
-                    s.end.is_none()
-                        && match media_end {
-                            None => true,
-                            Some(m) => m <= s.source_start,
+                .any(|s| s.start < zero() || s.source_start < zero());
+            let open_bad = segs.iter().any(|s| {
+                s.end.is_none()
+                    && match media_end {
+                        None => true,
+                        Some(m) => m <= s.source_start,
+                    }
+            });
+            let mut dens: Vec<u128> = Vec::new();
+            let mut times: Vec<Frac> = Vec::new();
+            let mut inexact = false;
+            let mut unchecked = false;
+            let mut overflow = false;
+            if !neg && !open_bad {
+                for s in segs {
+                    dens.push(u128::from(s.start.denominator()));
+                    times.push(frac(&s.start));
+                    match &s.end {
+                        Some(e) => {
+                            dens.push(u128::from(e.denominator()));
+                            times.push(frac(e));
                         }
-                });
-            if lost {
+                        None => {
+                            let m = media_end.map(|m| frac(&m)).unwrap_or((0, 1));
+                            match fadd(frac(&s.start), m)
+                                .and_then(|x| fsub(x, frac(&s.source_start)))
+                            {
+                                Some(e) => {
+                                    dens.push(e.1.unsigned_abs());
+                                    times.push(e);
+                                }
+                                None => overflow = true,
+                            }
+                        }
+                    }
+                    match media_ts {
+                        Some(ts) => {
+                            let (n, d) = frac(&s.source_start);
+                            if n.checked_mul(i128::from(ts)).is_none_or(|x| x % d != 0) {
+                                inexact = true;
+                            }
+                        }
+                        None => {
+                            if s.source_start != zero() {
+                                unchecked = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if neg || open_bad || overflow {
                 self.dec
                     .insert(item, Dec::dropped(LossCode::TimeMapLost, false));
                 continue;
-            }
-            let mut dens: Vec<u128> = Vec::new();
-            let mut inexact = false;
-            let mut unchecked = false;
-            for s in segs {
-                dens.push(s.start.denominator() as u128);
-                match &s.end {
-                    Some(e) => dens.push(e.denominator() as u128),
-                    None => {
-                        let m = media_end.map(|m| frac(&m)).unwrap_or((0, 1));
-                        let e = fadd(fadd(frac(&s.start), m), fneg(frac(&s.source_start)));
-                        dens.push(e.1.unsigned_abs());
-                    }
-                }
-                match media_ts {
-                    Some(ts) => {
-                        let (n, d) = frac(&s.source_start);
-                        if (n * i128::from(ts)) % d != 0 {
-                            inexact = true;
-                        }
-                    }
-                    None => {
-                        if s.source_start != zero() {
-                            unchecked = true;
-                        }
-                    }
-                }
             }
             if unchecked && !self.step_unchecked.contains(&t.id) {
                 self.step_unchecked.push(t.id.clone());
@@ -1391,45 +1856,138 @@ impl<'a> Planner<'a> {
             edits.push(Edit {
                 item: item.clone(),
                 dens,
+                times,
                 inexact,
             });
             self.dec.insert(item, Dec::ct());
         }
-        // The movie timescale: the least common multiple of all the bottom
-        // numbers, or none when it passes 4,294,967,295.
+        if edits.is_empty() {
+            self.movie_timescale = None;
+            return;
+        }
+        // The movie timescale (spec: one timescale for everything in the
+        // file). A kept file's own timescale and kept edit lists still count
+        // in the old one.
         let limit = u128::from(u32::MAX);
-        let mut lcm: u128 = 1;
-        let mut overflow = false;
-        'all: for e in &edits {
-            for d in &e.dens {
-                let d = (*d).max(1);
-                lcm = lcm / gcd(lcm, d) * d;
-                if lcm > limit {
-                    overflow = true;
-                    break 'all;
-                }
+        let mut not_exact: Vec<ItemRef> = Vec::new();
+        let mark = |v: &mut Vec<ItemRef>, i: &ItemRef| {
+            if !v.contains(i) {
+                v.push(i.clone());
             }
-        }
-        for e in &edits {
-            if overflow || e.inexact {
-                let track = match &e.item {
-                    ItemRef::TimeMap(t) => t.to_string(),
-                    _ => String::new(),
-                };
-                if let Some(d) = self.dec.get_mut(&e.item) {
-                    d.losses.push(Spec {
-                        code: LossCode::TimeNotExact,
-                        request: false,
-                        detail: vec![track],
-                    });
-                }
-            }
-        }
-        self.movie_timescale = if edits.is_empty() || overflow {
-            None
-        } else {
-            u32::try_from(lcm).ok()
         };
+        for e in &edits {
+            if e.inexact {
+                mark(&mut not_exact, &e.item);
+            }
+        }
+        {
+            // Base B.
+            let mut base: u128 = 1;
+            let mut base_overflow = false;
+            let mut base_kept = false;
+            if self.kept {
+                if let Some(ts) = self.facts.movie_timescale {
+                    base = u128::from(ts);
+                    base_kept = true;
+                } else if !kept_dens.is_empty() {
+                    base_kept = true;
+                    for d in &kept_dens {
+                        let d = (*d).max(1);
+                        base = base / gcd(base, d) * d;
+                        if base > limit {
+                            base_overflow = true;
+                            break;
+                        }
+                    }
+                }
+                if self.facts.movie_timescale.is_none() {
+                    // What was not examined may still count in the old step.
+                    let mut list: Vec<TrackId> = Vec::new();
+                    let unread = |id: &TrackId| {
+                        self.facts.not_read.iter().enumerate().any(|(i, n)| {
+                            n.what == NotReadKind::Timing
+                                && n.track.as_ref() == Some(id)
+                                && self
+                                    .dec
+                                    .get(&ItemRef::NotRead(i))
+                                    .is_some_and(|d| d.disp == Disposition::CopyNative)
+                        })
+                    };
+                    for t in &doc.tracks {
+                        if unread(&t.id) {
+                            list.push(t.id.clone());
+                        }
+                    }
+                    for t in &doc.companion_tracks {
+                        if self
+                            .dec
+                            .get(&ItemRef::Track(t.id.clone()))
+                            .is_some_and(Dec::carried)
+                        {
+                            list.push(t.id.clone());
+                        }
+                    }
+                    for id in list {
+                        if !self.step_unchecked.contains(&id) {
+                            self.step_unchecked.push(id);
+                        }
+                    }
+                }
+            }
+            if base_overflow {
+                self.movie_timescale = None;
+                for e in &edits {
+                    mark(&mut not_exact, &e.item);
+                }
+                for i in &kept_items {
+                    if let Some(d) = self.dec.get_mut(i) {
+                        d.disp = Disposition::CopyTranslated;
+                    }
+                    mark(&mut not_exact, i);
+                }
+            } else {
+                let mut l = base;
+                let mut fits = true;
+                'all: for e in &edits {
+                    for d in &e.dens {
+                        let d = (*d).max(1);
+                        l = l / gcd(l, d) * d;
+                        if l > limit {
+                            fits = false;
+                            break 'all;
+                        }
+                    }
+                }
+                if fits {
+                    self.movie_timescale = u32::try_from(l).ok();
+                } else if base_kept {
+                    self.movie_timescale = u32::try_from(base).ok();
+                    for e in &edits {
+                        if e.times.iter().any(|t| !whole_ticks(*t, base)) {
+                            mark(&mut not_exact, &e.item);
+                        }
+                    }
+                } else {
+                    self.movie_timescale = None;
+                    for e in &edits {
+                        mark(&mut not_exact, &e.item);
+                    }
+                }
+            }
+        }
+        for item in not_exact {
+            let track = match &item {
+                ItemRef::TimeMap(t) => t.to_string(),
+                _ => String::new(),
+            };
+            if let Some(d) = self.dec.get_mut(&item) {
+                d.losses.push(Spec {
+                    code: LossCode::TimeNotExact,
+                    request: false,
+                    detail: vec![track],
+                });
+            }
+        }
     }
 
     // -------------------------------------------------------- rule 6: labels
@@ -1517,7 +2075,23 @@ impl<'a> Planner<'a> {
                 rl.is_some_and(|rl| match field {
                     LabelField::Language => rl.language == labels.language,
                     LabelField::Original => rl.original == labels.original,
-                    LabelField::Default => rl.default == labels.default,
+                    LabelField::Default => {
+                        rl.default == labels.default && {
+                            // The track must also be on or off as the file had it.
+                            let was_off = r
+                                .tracks
+                                .iter()
+                                .find(|x| &x.id == id)
+                                .map(file_off_video)
+                                .or_else(|| {
+                                    r.companion_tracks
+                                        .iter()
+                                        .find(|x| &x.id == id)
+                                        .map(file_off_companion)
+                                });
+                            was_off == Some(self.not_automatic.contains(id))
+                        }
+                    }
                     LabelField::Roles => rl.roles == labels.roles,
                     LabelField::Title => rl.title == labels.title,
                 })
@@ -1563,7 +2137,13 @@ impl<'a> Planner<'a> {
                 let stated = labels.default.as_ref().map(|s| s.value).unwrap_or(false);
                 let automatic = !self.not_automatic.contains(id);
                 if stated != automatic {
-                    Dec::dropped(LossCode::DefaultFlagLost, false)
+                    if !stated && self.made_automatic.contains(id) {
+                        // Nothing else of its kind would play by itself; the
+                        // warning says so.
+                        Dec::ct()
+                    } else {
+                        Dec::dropped(LossCode::DefaultFlagLost, false)
+                    }
                 } else {
                     Dec::ct()
                 }
@@ -1668,7 +2248,7 @@ impl<'a> Planner<'a> {
                 .is_some_and(Dec::carried)
         };
         match &l.to {
-            LinkTarget::Track(_) => false,
+            LinkTarget::Track(t) => !(self.in_document(t) && !self.left(t)),
             LinkTarget::AlternateGroup(g) => !group_carried(g),
             LinkTarget::Composition(c) => !comp_carried(c),
             LinkTarget::View {
@@ -1696,7 +2276,10 @@ impl<'a> Planner<'a> {
                 Dec::dropped(LossCode::NamesMissingTrack, true)
             } else if self.flatten() && self.is_picture_ref(l) {
                 Dec::dropped(LossCode::LinkLost, false)
-            } else if self.unchanged_ok() && self.read().is_some_and(|r| r.links.contains(l)) {
+            } else if self.unchanged_ok()
+                && self.read().is_some_and(|r| r.links.contains(l))
+                && !self.target_dropped(l)
+            {
                 Dec::cn()
             } else if !l.provenance.is_actionable() {
                 Dec::dropped(LossCode::RecordLost, false)
@@ -1727,11 +2310,11 @@ impl<'a> Planner<'a> {
             if let ThreeDKind::Planes { tracks, .. } = &t.kind {
                 involved.extend(tracks.iter());
             }
-            let holder_in_doc = self.is_video(&t.track) || self.companion(&t.track).is_some();
-            let d = if !holder_in_doc {
-                Dec::dropped(lost_code, false)
-            } else if involved.iter().any(|x| self.left(x)) {
+            let all_in_doc = involved.iter().all(|x| self.in_document(x));
+            let d = if involved.iter().any(|x| self.left(x)) {
                 Dec::dropped(LossCode::NamesMissingTrack, true)
+            } else if !all_in_doc {
+                Dec::dropped(lost_code, false)
             } else if self.flatten() {
                 Dec::dropped(LossCode::StereoLost, false)
             } else if self.kept {
@@ -1753,12 +2336,11 @@ impl<'a> Planner<'a> {
             self.dec.insert(ItemRef::ThreeD(i), d);
         }
         for (i, j) in facts.joined.iter().enumerate() {
-            let holder_in_doc = self.is_video(&j.track) || self.companion(&j.track).is_some();
-            let d = if !holder_in_doc {
-                Dec::dropped(LossCode::JoinedPartsLost, false)
-            } else if self.left(&j.track) || j.parts.iter().any(|x| self.left(x)) {
+            let all_in_doc =
+                self.in_document(&j.track) && j.parts.iter().all(|x| self.in_document(x));
+            let d = if self.left(&j.track) || j.parts.iter().any(|x| self.left(x)) {
                 Dec::dropped(LossCode::NamesMissingTrack, true)
-            } else if self.flatten() {
+            } else if !all_in_doc || self.flatten() {
                 Dec::dropped(LossCode::JoinedPartsLost, false)
             } else if self.kept {
                 Dec::cn()
@@ -1793,8 +2375,13 @@ impl<'a> Planner<'a> {
                 }),
                 Owner::None => None,
             };
+            let owner_gone = match owner {
+                Owner::Item(o) => self.dec.get(o).is_some_and(|d| !d.carried()),
+                Owner::None => false,
+            };
             let d = match inherited {
                 Some(d) => d,
+                None if owner_gone => Dec::dropped(LossCode::UnknownFieldLost, false),
                 None => {
                     let mine = unknown_places(self.doc)
                         .into_iter()
@@ -2079,6 +2666,26 @@ impl<'a> Planner<'a> {
                 w.push(PlanWarning::StreamExtrasNotChecked { tracks });
             }
         }
+        if self.src != self.tgt && !(self.src.is_iso() && self.tgt.is_iso()) {
+            let tracks: Vec<TrackId> = self
+                .doc
+                .tracks
+                .iter()
+                .map(|t| &t.id)
+                .chain(self.doc.companion_tracks.iter().map(|t| &t.id))
+                .filter(|id| {
+                    self.dec_of(&ItemRef::Track((*id).clone()))
+                        .is_some_and(Dec::carried)
+                        && self
+                            .facts_of(id)
+                            .is_some_and(|f| f.codec == Some(crate::capability::Codec::WebVtt))
+                })
+                .cloned()
+                .collect();
+            if !tracks.is_empty() {
+                w.push(PlanWarning::SamplesNotBitForBit { tracks });
+            }
+        }
         if self.flatten() {
             let tracks: Vec<TrackId> = shown
                 .iter()
@@ -2101,6 +2708,11 @@ impl<'a> Planner<'a> {
             w.push(PlanWarning::NativeIdsChange);
         }
         w.extend(self.choices.iter().cloned());
+        if !self.made_automatic.is_empty() {
+            w.push(PlanWarning::MadeAutomatic {
+                tracks: self.made_automatic.clone(),
+            });
+        }
         if !self.new_tracks.is_empty() {
             w.push(PlanWarning::EncodeNeeded);
         }
@@ -2108,9 +2720,7 @@ impl<'a> Planner<'a> {
             (&self.opts.mode, self.chosen)
         {
             if let Some(asked) = &r.canvas {
-                let (a, b) = (frac(&asked.width), frac(&asked.height));
-                let (x, y) = (frac(&c.canvas.width), frac(&c.canvas.height));
-                if a.0 * b.1 * x.1 * y.0 != x.0 * y.1 * a.1 * b.0 {
+                if ratio(&asked.width, &asked.height) != ratio(&c.canvas.width, &c.canvas.height) {
                     w.push(PlanWarning::CanvasShapeDiffers);
                 }
             }
@@ -2125,10 +2735,12 @@ impl<'a> Planner<'a> {
     }
 }
 
-fn stated_default(l: Option<&TrackLabels>) -> Option<bool> {
-    l.and_then(|l| l.default.as_ref())
-        .filter(|d| d.provenance.is_actionable())
-        .map(|d| d.value)
+/// `width / height` in lowest terms (no wide product).
+fn ratio(w: &Rational, h: &Rational) -> (i128, i128) {
+    let (a, b) = (frac(w), frac(h));
+    // (a.0 / a.1) / (b.0 / b.1) = (a.0 * b.1) / (a.1 * b.0); each product is
+    // below 2^96.
+    norm((a.0 * b.1, a.1 * b.0))
 }
 
 /// A `default` that the file stored (not the format's filler).
