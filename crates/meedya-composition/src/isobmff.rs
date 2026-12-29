@@ -646,11 +646,16 @@ fn sample_tables(minf: &[u8], base: u64, depth: usize) -> (Option<&[u8]>, Option
         if &b.kind.0 == b"stbl" {
             let (mut stts, mut ctts) = (None, None);
             let mut spos = 0usize;
-            while let Ok(Some(t)) = w.next_box(b.content, &mut spos, b.content_at) {
-                match &t.kind.0 {
-                    b"stts" if stts.is_none() => stts = Some(t.content),
-                    b"ctts" if ctts.is_none() => ctts = Some(t.content),
-                    _ => {}
+            loop {
+                match w.next_box(b.content, &mut spos, b.content_at) {
+                    Ok(Some(t)) => match &t.kind.0 {
+                        b"stts" if stts.is_none() => stts = Some(t.content),
+                        b"ctts" if ctts.is_none() => ctts = Some(t.content),
+                        _ => {}
+                    },
+                    Ok(None) => break,
+                    // A damaged box: the tables cannot be trusted as a pair.
+                    Err(_) => return (None, None),
                 }
             }
             return (stts, ctts);
@@ -1127,5 +1132,19 @@ mod picture_time_tests {
         assert_eq!(sample_tables(&minf, 0, 3), (None, None));
         assert_eq!(sample_tables(&[], 0, 3), (None, None));
         assert_eq!(sample_tables(&[1, 2, 3], 0, 3), (None, None));
+        // A damaged box after `stts` and before `ctts`: nothing, never a pair
+        // with `ctts` missing.
+        let mut stbl = Vec::new();
+        let body = stts(&[(1, 10)]);
+        stbl.extend_from_slice(&(8 + body.len() as u32).to_be_bytes());
+        stbl.extend_from_slice(b"stts");
+        stbl.extend_from_slice(&body);
+        stbl.extend_from_slice(&[0, 0, 0, 200]);
+        stbl.extend_from_slice(b"junk");
+        let mut minf = Vec::new();
+        minf.extend_from_slice(&(8 + stbl.len() as u32).to_be_bytes());
+        minf.extend_from_slice(b"stbl");
+        minf.extend_from_slice(&stbl);
+        assert_eq!(sample_tables(&minf, 0, 3), (None, None));
     }
 }

@@ -1371,6 +1371,13 @@ impl<'a> Planner<'a> {
                         .is_some_and(|d| d != t && !opts.leave_out.contains(d))
             })
         };
+        // A track an actionable group states as its default: the old header
+        // mark on it is not a reason to switch it off.
+        let is_default_in = |groups: &[crate::model::AlternateGroup], t: &TrackId| {
+            groups
+                .iter()
+                .any(|g| g.provenance.is_actionable() && g.default.as_ref() == Some(t))
+        };
         // Video.
         let mut candidates: Vec<TrackId> = Vec::new();
         if !self.flatten() {
@@ -1388,12 +1395,19 @@ impl<'a> Planner<'a> {
                     true
                 } else if carried {
                     let c = self.chosen;
+                    // A track a view names directly is never "not the default".
+                    let direct = c.is_some_and(|c| {
+                        c.views
+                            .iter()
+                            .any(|v| matches!(&v.source, ViewSource::Track(x) if x == id))
+                    });
                     !c.is_some_and(|c| self.shown_by(c, id))
-                        || nondefault_in(&doc.alternate_groups, id)
+                        || (nondefault_in(&doc.alternate_groups, id) && !direct)
                 } else if let Some(m) = &self.opts.main_video {
                     m != id
                 } else {
-                    nondefault_in(&doc.alternate_groups, id) || self.marked_off_video(v)
+                    nondefault_in(&doc.alternate_groups, id)
+                        || (self.marked_off_video(v) && !is_default_in(&doc.alternate_groups, id))
                 };
                 if na {
                     out.push(id.clone());
@@ -1506,8 +1520,10 @@ impl<'a> Planner<'a> {
             for t in &tracks {
                 let special_na = others_of_kind.contains(&t.id);
                 let non_default = nondefault_in(&doc.companion_groups, &t.id);
-                let ordinary =
-                    !special.contains(&t.id) && (non_default || self.marked_off_companion(t));
+                let ordinary = !special.contains(&t.id)
+                    && (non_default
+                        || (self.marked_off_companion(t)
+                            && !is_default_in(&doc.companion_groups, &t.id)));
                 if special_na || ordinary {
                     kind_out.push(t.id.clone());
                 }

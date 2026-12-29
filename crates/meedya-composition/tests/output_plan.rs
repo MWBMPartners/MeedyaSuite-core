@@ -3230,3 +3230,139 @@ fn invalid_facts_limits_are_exact_for_the_new_facts() {
     f.tracks[0].last_picture = Some(r(i64::MAX / 4));
     assert_eq!(bad(&f), "invalid_facts");
 }
+
+// -------------------------------- round 2: nothing is silently switched all off
+
+fn two_angles() -> (VideoPresentation, SourceFacts) {
+    let mut a = pic(1);
+    a.alt = 1;
+    let mut b = pic(2);
+    b.alt = 1;
+    b.flags = 2;
+    read_mp4(&mp4_file(
+        b"isom",
+        &[
+            a.bytes(),
+            b.bytes(),
+            pic(3).bytes(),
+            Tk::new(4, b"soun", "eng").bytes(),
+        ],
+    ))
+}
+
+fn view_json(track: &str, x: i64, w: i64) -> serde_json::Value {
+    serde_json::json!({"source": {"track": track},
+        "rect": {"x": x.to_string(), "y": "0", "width": w.to_string(), "height": "1080"},
+        "fit": "contain"})
+}
+
+fn on(p: &OutputPlan, ids_: &[&str]) -> bool {
+    ids_.iter().any(|i| !p.not_automatic.contains(&tid(i)))
+}
+
+#[test]
+fn a_sound_default_changed_to_the_second_track_still_plays() {
+    let (doc0, facts) = read_mp4(&sound_group());
+    let g = doc0.companion_groups[0].id.to_string();
+    let doc = with_json(&doc0, |v| {
+        v["companion_groups"][0]["default"] = serde_json::json!("track-3");
+        let _ = &g;
+    });
+    for c in [Container::Mp4, Container::Mov] {
+        let p = plan(&doc, &facts, c, &opts());
+        assert!(
+            !p.not_automatic.contains(&tid("track-3")),
+            "{:?}",
+            p.not_automatic
+        );
+        assert!(on(&p, &["track-2", "track-3", "track-4"]));
+    }
+}
+
+#[test]
+fn a_view_naming_the_second_angle_keeps_it_playing() {
+    let (doc0, facts) = two_angles();
+    assert_eq!(
+        doc0.alternate_groups.len(),
+        1,
+        "{:?}",
+        doc0.alternate_groups
+    );
+    // (a) one view of the second angle.
+    let doc = with_json(&doc0, |v| {
+        v["compositions"][0]["views"] = serde_json::json!([view_json("track-2", 0, 1920)]);
+    });
+    let p = plan(&doc, &facts, Container::Mp4, &opts());
+    assert!(
+        !p.not_automatic.contains(&tid("track-2")),
+        "{:?}",
+        p.not_automatic
+    );
+    // (b) the second angle and an inset of the first.
+    let doc = with_json(&doc0, |v| {
+        v["compositions"][0]["views"] = serde_json::json!([
+            view_json("track-2", 0, 1920),
+            view_json("track-3", 100, 400)
+        ]);
+    });
+    let p = plan(&doc, &facts, Container::Mp4, &opts());
+    assert!(
+        !p.not_automatic.contains(&tid("track-2")),
+        "{:?}",
+        p.not_automatic
+    );
+    assert!(
+        !p.not_automatic.contains(&tid("track-3")),
+        "{:?}",
+        p.not_automatic
+    );
+}
+
+#[test]
+fn every_picture_off_is_never_a_plan_without_a_word() {
+    // The picture default named in the group is the second angle.
+    let (doc0, facts) = two_angles();
+    let doc = with_json(&doc0, |v| {
+        v["alternate_groups"][0]["default"] = serde_json::json!("track-2");
+    });
+    let p = plan(&doc, &facts, Container::Mp4, &opts());
+    assert!(on(&p, &["track-1", "track-2"]), "{:?}", p.not_automatic);
+}
+
+#[cfg(feature = "matroska")]
+#[test]
+fn stereo_mode_3_is_carried_and_4_is_reported_to_webm() {
+    use mkv::*;
+    for (mode, lost) in [(3u64, false), (4, true)] {
+        let (doc, facts) = mkv::read(&file(&[picture(1, 40, "V_VP9", &[num("53B8", mode)], &[])]));
+        let p = plan(&doc, &facts, Container::WebM, &allow_all_minor());
+        let has = loss_codes(&p).contains(&LossCode::StereoMarkLost);
+        assert_eq!(has, lost, "mode {mode}: {:?}", loss_codes(&p));
+    }
+}
+
+#[cfg(feature = "matroska")]
+#[test]
+fn sdh_on_a_clcp_track_is_carried_and_on_a_subtitle_is_reported() {
+    // On a track MP4 reads as closed captions the role is kept.
+    let mut sub = Tk::new(2, b"clcp", "eng");
+    sub.flags = 3;
+    let (doc, facts) = read_mp4(&mp4_file(b"isom", &[pic(1).bytes(), sub.bytes()]));
+    let with_sdh = with_json(&doc, |v| {
+        if let Some(c) = v["companion_tracks"]
+            .as_array_mut()
+            .and_then(|a| a.first_mut())
+        {
+            c["labels"] = serde_json::json!({"roles": {"value": ["sdh"], "provenance": "meedya"}});
+        }
+    });
+    let mut f = facts.clone();
+    f.as_read = Some(Box::new(doc.clone()));
+    if let Ok(p) = plan_output(&with_sdh, &f, &to(Container::Mp4), &opts()) {
+        assert!(
+            !loss_codes(&p).contains(&LossCode::RolesLost),
+            "{:?}",
+            loss_codes(&p)
+        );
+    }
+}

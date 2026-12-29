@@ -1674,7 +1674,8 @@ pub(crate) fn untouched(
     }
     match kind {
         Kind::Picture => {
-            doc.tracks.len() == r.tracks.len()
+            doc.tracks.iter().all(file_off_video)
+                && doc.tracks.len() == r.tracks.len()
                 && doc.tracks.iter().zip(&r.tracks).all(|(a, b)| {
                     a.id == b.id && file_off_video(a) == file_off_video(b) && !left(&a.id)
                 })
@@ -1686,7 +1687,8 @@ pub(crate) fn untouched(
                 .filter(|t| t.kind == k)
                 .collect();
             let b: Vec<_> = r.companion_tracks.iter().filter(|t| t.kind == k).collect();
-            a.len() == b.len()
+            a.iter().all(|x| file_off_companion(x))
+                && a.len() == b.len()
                 && a.iter().zip(&b).all(|(x, y)| {
                     x.id == y.id && file_off_companion(x) == file_off_companion(y) && !left(&x.id)
                 })
