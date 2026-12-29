@@ -33,8 +33,12 @@ composition = ["dep:meedya-composition"]
 # track-reference links, inside `composition` (issue #161, slices 2 to 5).
 # Also NOT in `default`; `full` turns it on.
 composition-isobmff = ["composition", "meedya-composition/isobmff"]
+# Read-only Matroska/WebM track facts and their translation to the layout
+# model, inside `composition` (issue #161, slice 6). Also NOT in `default`;
+# `full` turns it on.
+composition-matroska = ["composition", "meedya-composition/matroska"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }

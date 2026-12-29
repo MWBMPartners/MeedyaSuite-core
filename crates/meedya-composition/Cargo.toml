@@ -20,3 +20,6 @@ default = []
 # edit-list timing and its sound and subtitle tracks, languages and
 # track-reference links (issue #161, slices 2 to 5). No extra dependency.
 isobmff = []
+# Read-only Matroska/WebM track-fact reader and its translation to the layout
+# model (issue #161, slice 6). No extra dependency; does not need `isobmff`.
+matroska = []

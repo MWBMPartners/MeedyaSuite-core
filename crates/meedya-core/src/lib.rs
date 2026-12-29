@@ -32,6 +32,11 @@
 //!   (`composition::mp4_timing`), and the sound and subtitle tracks, languages
 //!   and track-reference links of a file (`composition::mp4_links`); opt-in,
 //!   part of `full` (issue #161, slices 2 to 5)
+//! - `composition-matroska` — read-only Matroska/WebM track facts
+//!   (`composition::matroska`: identity, kind, flags, language, name, picture
+//!   size, 3D) and their translation to the layout model
+//!   (`composition::mkv_translate`); never a layout, group or link; opt-in,
+//!   part of `full` (issue #161, slice 6)
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,

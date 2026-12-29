@@ -61,6 +61,10 @@ pub mod isobmff;
 mod json;
 mod labels;
 mod links;
+#[cfg(feature = "matroska")]
+pub mod matroska;
+#[cfg(feature = "matroska")]
+pub mod mkv_translate;
 mod model;
 #[cfg(feature = "isobmff")]
 pub mod mp4_links;
