@@ -28,6 +28,9 @@
 //   honored by MeedyaSuite tools only.
 // - identifier_types — cross-repo identifier-type registry (identifier_types.toml, #65).
 //
+// **Companion files:** `companion` reads and safely writes a small file beside
+// a media file, on the same saving and publishing as everything else.
+//
 // **Checking new files:** `check` holds the results and retry rule every app
 // shares; with the `ffmpeg` feature it also checks files by running the app's
 // FFmpeg (see `docs/checking.md`).
@@ -44,6 +47,7 @@ mod audio_check;
 pub mod check;
 pub mod codec_tags;
 pub mod common_tags;
+pub mod companion;
 mod error;
 mod fault;
 mod fsx;

@@ -21,6 +21,9 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
   reviewed. See `.claude/HANDOFF.md` §0.0.
 - Full status board and open questions: `.claude/HANDOFF.md` §0.
 
+- Issue #140 step 6 (2026-12-30, branch `work/140-lane-companion`): new `meedya-metadata::companion`,
+  safe reading and writing of the file beside a media file. Built, not yet reviewed (data-loss risk).
+
 ## Languages, tracks, subtitles and lyrics (mandatory)
 
 Work touching language tags, translations, audio or subtitle tracks, lyrics, track order or

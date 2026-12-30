@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Issue #140 step 6: companion files (2026-12-30; built, not yet reviewed)
+
+`meedya-metadata` has a new module `companion` (`read_companion`, `write_companion`, `check_writable`), branch `work/140-lane-companion`, from [the plan](../docs/plans/issue-140-170-171-plan.md). Data-loss risk: it **needs its own Opus review** (and the other AI system's) before landing. Decision D-060 is written in step 7, not yet. Open: clean-up keeps a killed write's temporary while the companion exists (it can only prove audio files whole); Windows refuses every reparse point, OneDrive placeholders included; Windows and Linux tests have not run.
+
 ### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
 
 **2026-12-29 .meedyameta decision:** §12 of the verified [multiview brief](../docs/advanced-multiview-implementation-brief.md) makes the existing .meedyameta format the single canonical companion for unsupported/extended presentation instructions across MKV, MP4/MOV and other containers. Native first; full independent per-file entry, validated identity and exact IDs/timeline remapping, original/native vs residual semantics, preserve sibling and unknown data, restore representable native fields on MKV + .meedyameta → MP4/MOV, keep residual in output entry. Core #161/#140 and Specs #17/#15 coordinate canonical versioned schema, APIs and round-trip fixtures; Muxer/Converter/Player/NetPLAYER and other relevant issues updated. Documentation/intake only; no application implementation or tests claimed.

@@ -1160,3 +1160,10 @@ Opus found two serious faults left in finding 3 (every sound or picture switched
 ### 2026-12-29 — slice 7 fixes, review round 3 (tests only; not yet re-reviewed)
 
 Round 3 found no serious fault; the round 2 tests only partly guarded the fixes. Added: a group default stays on with an ungrouped sound on; a picture default on an off track with no layout carried (replaces a test that passed on the parent code); a direct `untouched` / `nothing_automatic` test (tampered plan, and a file with every sound off left alone); the `clcp` test now unwraps its plan. Each of the four fixes (`untouched`, picture `is_default_in`, sound `is_default_in`, direct naming) was reverted one at a time in a scratch copy with its own target directory, and a new or round 2 test failed each time. Measured on macOS: `--all-features` 1856 (crate 300), 0 failing; Linux 1848 worked out (macOS minus 8); CI has not run on this branch.
+
+### 2026-12-30 — issue #140 step 6: `meedya-metadata::companion` (not yet reviewed)
+
+- New module for the file beside a media file. It adds no second safe write: replacing goes through `safe_save::save` (same lock, copy, checks, swap, hard-link handling), making through `publish::publish_one`. `safe_save.rs` changed only in that `may_write` is now visible in the crate.
+- Changed-file protection: the change time is noted before the content is compared, so any later change is seen by the save's last check. A link put at the name after the first look is caught by file identity.
+- Differences from the plan: the tests that need the fault hooks are in `src/companion_tests.rs` (the hooks are not visible to `tests/`); clean-up finds but keeps a killed write's temporary while the companion exists; a re-read after writing compares length and SHA-256.
+- Measured counts are in `docs/API.md`. NOT RUN: Windows and Linux tests (Windows: compile check of the library and the integration test only), coverage, the other system's review.
