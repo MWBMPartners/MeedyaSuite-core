@@ -44,6 +44,9 @@
 //!   kept as a record, lost, or needing an encode). Calculation only; no file
 //!   is read or written; never says a player works; opt-in, part of `full`
 //!   (issue #161, slice 7)
+//! - `sidecar` — PROVISIONAL `.meedyameta` companion file (issue #140). So far
+//!   only the strict JSON scanner, its ordered value and the reason codes;
+//!   opt-in while the format is an unreviewed draft, part of `full`
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,
@@ -72,6 +75,9 @@ pub use meedya_audio_analysis as audio_analysis;
 
 #[cfg(feature = "composition")]
 pub use meedya_composition as composition;
+
+#[cfg(feature = "sidecar")]
+pub use meedya_sidecar as sidecar;
 
 #[cfg(feature = "lyrics")]
 pub use meedya_lyrics as lyrics;

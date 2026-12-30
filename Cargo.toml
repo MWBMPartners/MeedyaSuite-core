@@ -13,6 +13,7 @@ members = [
     "crates/meedya-lyrics",
     "crates/meedya-metadata",
     "crates/meedya-providers",
+    "crates/meedya-sidecar",
     "crates/meedya-tags-extended",
 ]
 
@@ -104,6 +105,7 @@ meedya-library-import = { path = "crates/meedya-library-import", version = "0.4.
 meedya-lyrics = { path = "crates/meedya-lyrics", version = "0.4.0" }
 meedya-metadata = { path = "crates/meedya-metadata", version = "0.4.0" }
 meedya-providers = { path = "crates/meedya-providers", version = "0.4.0" }
+meedya-sidecar = { path = "crates/meedya-sidecar", version = "0.4.0" }
 meedya-tags-extended = { path = "crates/meedya-tags-extended", version = "0.4.0" }
 
 # Size-optimised build for the small `meedya-analysis-block` helper program

@@ -1160,3 +1160,12 @@ Opus found two serious faults left in finding 3 (every sound or picture switched
 ### 2026-12-29 — slice 7 fixes, review round 3 (tests only; not yet re-reviewed)
 
 Round 3 found no serious fault; the round 2 tests only partly guarded the fixes. Added: a group default stays on with an ungrouped sound on; a picture default on an off track with no layout carried (replaces a test that passed on the parent code); a direct `untouched` / `nothing_automatic` test (tampered plan, and a file with every sound off left alone); the `clcp` test now unwraps its plan. Each of the four fixes (`untouched`, picture `is_default_in`, sound `is_default_in`, direct naming) was reverted one at a time in a scratch copy with its own target directory, and a new or round 2 test failed each time. Measured on macOS: `--all-features` 1856 (crate 300), 0 failing; Linux 1848 worked out (macOS minus 8); CI has not run on this branch.
+
+---
+
+## 2026-12-30 — `meedya-sidecar`, step 2 of the `.meedyameta` plan (issue #140; decision D-059; branch `work/140-lane-sidecar`, not yet reviewed)
+
+Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and step 2) and the draft spec at MeedyaMuxer commit `243079a5`; no code copied. New crate with `scan` (one pass, no recursion), `Tree` and `Reason` (the 31 codes of section 21), 22 tests; `meedya-core` feature `sidecar`; CI `--each-feature` now covers it and `meedya-composition`.
+
+- Choices beyond the plan: `Tree::Data(Span)` stands for a skipped asset `data` string; the scanner applies the fixed count limits (it is where `too-many` can be refused before anything large is kept) but no text length limits; `-0` reads as 0; a separate enum for our own reason codes waits for the first such code.
+- Measured on macOS: `cargo test --workspace` 1473, `--all-features` 1878, 0 failing. Linux 1465 / 1870 worked out (macOS minus 8); CI has not run on this branch. `cargo hack` is not installed here (feature builds checked one by one with `cargo check`); coverage percentage NOT RUN.

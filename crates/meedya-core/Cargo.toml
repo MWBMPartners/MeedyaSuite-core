@@ -42,8 +42,11 @@ composition-matroska = ["composition", "meedya-composition/matroska"]
 # written to a given container. Calculation only; no file is touched. Needs the
 # MP4/MOV part; NOT in `default`; `full` turns it on.
 composition-output = ["composition-isobmff", "meedya-composition/output-plan"]
+# The `.meedyameta` companion file (issue #140). Deliberately NOT in `default`
+# while the format is an unreviewed draft; `full` turns it on.
+sidecar = ["dep:meedya-sidecar"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output", "sidecar"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }
@@ -56,3 +59,4 @@ meedya-providers = { workspace = true, optional = true }
 meedya-db = { workspace = true, optional = true }
 meedya-tags-extended = { workspace = true, optional = true }
 meedya-library-import = { workspace = true, optional = true }
+meedya-sidecar = { workspace = true, optional = true }

@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### `.meedyameta` reader and writer (issues #140, #170, #171; 2026-12-30)
+
+Plan: [docs/plans/issue-140-170-171-plan.md](../docs/plans/issue-140-170-171-plan.md). **Step 2 landed on branch `work/140-lane-sidecar`, not yet reviewed:** new crate `crates/meedya-sidecar` (strict scanner, `Tree`, reason codes; decision D-059), `meedya-core` feature `sidecar` (in `full`), and `meedya-composition` plus the new crate added to CI's `--each-feature` line. Measured on macOS: 1473 / 1878 (`--all-features`), 0 failing; Linux 1465 / 1870 worked out. **To do at landing:** the totals and crate count in `.claude/CLAUDE.md` were left unchanged, so `scripts/check-doc-test-counts.sh` fails on that file until they are updated. Next: review of step 2, then step 3 (manifest, versions, assets). Step 3 must settle the reader's whole-file default (the plan says 512 MiB; the draft spec 15.1 says readers enforce the 1 GiB ceiling, which the scanner does).
+
 ### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
 
 **2026-12-29 .meedyameta decision:** §12 of the verified [multiview brief](../docs/advanced-multiview-implementation-brief.md) makes the existing .meedyameta format the single canonical companion for unsupported/extended presentation instructions across MKV, MP4/MOV and other containers. Native first; full independent per-file entry, validated identity and exact IDs/timeline remapping, original/native vs residual semantics, preserve sibling and unknown data, restore representable native fields on MKV + .meedyameta → MP4/MOV, keep residual in output entry. Core #161/#140 and Specs #17/#15 coordinate canonical versioned schema, APIs and round-trip fixtures; Muxer/Converter/Player/NetPLAYER and other relevant issues updated. Documentation/intake only; no application implementation or tests claimed.

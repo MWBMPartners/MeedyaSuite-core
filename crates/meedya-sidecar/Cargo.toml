@@ -1,0 +1,15 @@
+[package]
+name = "meedya-sidecar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MeedyaSuite Core — provisional reader and writer for the draft .meedyameta companion file"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[features]
+default = []
