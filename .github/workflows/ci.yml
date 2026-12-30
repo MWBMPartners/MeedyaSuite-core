@@ -103,6 +103,11 @@ jobs:
       - name: cargo test --workspace (default features)
         run: cargo test --workspace --locked
 
+      # A facade feature whose functions take types from another crate must
+      # bring that crate with it; only running it alone shows that.
+      - name: cargo test meedya-core (composition-mp4-save alone)
+        run: cargo test -p meedya-core --no-default-features --features composition-mp4-save --locked
+
       # --each-feature compiles each feature on its own (plus none and all),
       # which is what catches a module that only compiles when a sibling
       # feature happens to be on. Scoped to the crates with a real

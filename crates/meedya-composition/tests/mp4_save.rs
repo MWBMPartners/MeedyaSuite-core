@@ -80,10 +80,14 @@ fn make(path: &Path, codec: &str, extra: &[&str]) -> Option<()> {
 }
 
 /// Every packet of every stream: its times and the hash of its bytes. Side
-/// data is left out on purpose: it repeats the matrix.
-fn packets(path: &Path) -> String {
+/// data is left out on purpose: it repeats the matrix. `None`: skipped.
+fn packets(path: &Path) -> Option<String> {
+    packets_with("ffprobe", path)
+}
+
+fn packets_with(tool: &str, path: &Path) -> Option<String> {
     run(
-        "ffprobe",
+        tool,
         &[
             "-v",
             "error",
@@ -104,7 +108,11 @@ fn packets(path: &Path) -> String {
             .map(|l| format!("{l}\n"))
             .collect()
     })
-    .unwrap_or_default()
+}
+
+#[test]
+fn without_ffprobe_the_packet_comparison_is_skipped() {
+    assert_eq!(packets_with("no-such-ffprobe", Path::new("x")), None);
 }
 
 fn id(n: u32) -> TrackId {
@@ -277,7 +285,7 @@ fn saving_changes_only_the_planned_bytes_and_other_readers_agree() {
         let new = std::fs::read(&path).unwrap();
         assert_only_these_changed(&old, &new, &changes);
         assert_eq!(packets(&path), before, "{name}");
-        assert!(!before.is_empty(), "{name}");
+        assert!(before.as_ref().is_none_or(|b| !b.is_empty()), "{name}");
         assert_eq!(files_in(dir.path()), vec![path.clone()], "{name}");
         // Our own reader: both pictures, the inset turned and in front.
         let (after, facts) = read(&path);
@@ -523,4 +531,172 @@ fn the_codes_are_fixed() {
     assert_eq!(Mp4SaveOutcome::Unchanged.code(), "unchanged");
     let e = Mp4SaveError::from(Mp4WriteError::PlanBlocked);
     assert_eq!(e.code(), "refused");
+}
+
+// ------------------------------------------------------------------- groups
+
+/// Where the `n`th `tkhd` box starts (from 0).
+fn track_header(bytes: &[u8], n: usize) -> usize {
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"tkhd")
+        .nth(n)
+        .unwrap()
+        .0
+        - 4
+}
+
+/// A main picture and two others in one alternates group, the second of them
+/// on only when `both`. Then the group is put at 640x360 in the top right
+/// corner. `None`: skipped.
+fn group_inset(
+    path: &Path,
+    sizes: [&str; 2],
+    both: bool,
+) -> Option<(VideoPresentation, OutputPlan)> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error"])
+        .args(["-f", "lavfi", "-i", "testsrc=s=1280x720:r=5:d=0.4"])
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=s={}:r=5:d=0.4", sizes[0]))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=s={}:r=5:d=0.4", sizes[1]))
+        .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4"])
+        .arg(path)
+        .output();
+    match out {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => panic!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("SKIPPED: ffmpeg is not installed");
+            return None;
+        }
+        Err(e) => panic!("ffmpeg: {e}"),
+    }
+    // ffmpeg puts no video in a group: put the last two in group 1.
+    let mut bytes = std::fs::read(path).unwrap();
+    for (n, flags) in [(0, 3), (1, 3), (2, if both { 3 } else { 2 })] {
+        let at = track_header(&bytes, n);
+        bytes[at + 11] = flags;
+        bytes[at + 43] = u8::from(n > 0);
+    }
+    std::fs::write(path, &bytes).unwrap();
+
+    let (mut doc, facts) = read(path);
+    let group = doc.alternate_groups[0].id.clone();
+    let r = Rational::from_integer;
+    let view = |source, x, y, w, h| {
+        let mut v = View::new(source, Rect::new(r(x), r(y), r(w), r(h)));
+        v.fit = Fit::Stretch;
+        v
+    };
+    let views = vec![
+        view(ViewSource::Track(id(1)), 0, 0, 1280, 720),
+        view(ViewSource::AlternateGroup(group), 640, 0, 640, 360),
+    ];
+    // With both on and placed differently, the file gives no layout.
+    assert_eq!(doc.compositions.is_empty(), both);
+    if both {
+        let c = Composition::new(
+            CompositionId::new("inset").unwrap(),
+            Provenance::Meedya,
+            Canvas::new(r(1280), r(720)),
+            views,
+        );
+        doc.default_composition = Some(c.id.clone());
+        doc.compositions.push(c);
+    } else {
+        doc.compositions[0].views = views;
+    }
+    let p = plan(&doc, &facts);
+    Some((doc, p))
+}
+
+#[test]
+fn a_group_of_two_sizes_is_saved_and_read_back() {
+    for both in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp4");
+        // Scaled alone, 1920 and 3840 wide do not round to the same 640.
+        let Some((doc, p)) = group_inset(&path, ["1920x1080", "3840x2160"], both) else {
+            return;
+        };
+        changes_of(save(&path, &doc, &p).unwrap());
+        let (after, _) = read(&path);
+        let views = &after.compositions[0].views;
+        assert_eq!(views.len(), 2, "both on: {both}");
+        assert_eq!(
+            views[1].source,
+            ViewSource::AlternateGroup(after.alternate_groups[0].id.clone())
+        );
+        assert_eq!(after.alternate_groups[0].members, vec![id(2), id(3)]);
+        // Within one scale step of the larger picture of what was asked.
+        let near = |got: Rational, want: i64| {
+            let off = got.numerator() as f64 / got.denominator() as f64 - want as f64;
+            assert!(off.abs() <= 3840.0 / 65536.0, "{got} for {want}");
+        };
+        near(views[1].rect.width, 640);
+        near(views[1].rect.height, 360);
+    }
+}
+
+#[test]
+fn a_group_that_cannot_be_placed_alike_is_not_saved() {
+    for both in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp4");
+        // 854 and 1920 wide can only share steps of 12.5 pixels.
+        let Some((doc, p)) = group_inset(&path, ["854x480", "1920x1080"], both) else {
+            return;
+        };
+        let old = std::fs::read(&path).unwrap();
+        let e = save(&path, &doc, &p).unwrap_err();
+        assert!(
+            matches!(&e, Mp4SaveError::NotSaved(f)
+                if matches!(f.error(), Some(SaveError::NotConfirmed { .. }))),
+            "both on: {both}: {e}"
+        );
+        assert!(std::fs::read(&path).unwrap() == old);
+        assert_eq!(files_in(dir.path()), vec![path]);
+    }
+}
+
+// ------------------------------------------------------------------ aliases
+
+/// The reason given is about the file the alias points to, not about the
+/// alias file itself (which has no file type box).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refusal_through_a_mac_alias_is_about_the_target() {
+    use objc2_foundation::{NSString, NSURLBookmarkCreationOptions, NSURL};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mp4");
+    if make(&path, "mpeg4", &[]).is_none() {
+        return;
+    }
+    let (doc, p) = planned(&path);
+    // A chunk position far past the end: the media cannot be verified.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let stco = find(&bytes, b"stco");
+    bytes[stco + 16..stco + 20].copy_from_slice(&u32::MAX.to_be_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+
+    let url = |p: &Path| NSURL::fileURLWithPath(&NSString::from_str(p.to_str().unwrap()));
+    let alias = dir.path().join("alias.mp4");
+    let data = url(&path)
+        .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+            NSURLBookmarkCreationOptions::SuitableForBookmarkFile,
+            None,
+            None,
+        )
+        .expect("bookmark data");
+    NSURL::writeBookmarkData_toURL_options_error(&data, &url(&alias), 0).expect("alias");
+
+    let e = save(&alias, &doc, &p).unwrap_err();
+    assert!(
+        matches!(&e, Mp4SaveError::NotSaved(f) if f.to_string().contains("cannot be verified")),
+        "{e}"
+    );
+    assert!(std::fs::read(&path).unwrap() == bytes);
 }

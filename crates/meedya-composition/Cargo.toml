@@ -42,3 +42,7 @@ mp4-save = ["mp4-write", "dep:meedya-metadata", "dep:sha2"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# The save test that makes a real macOS alias file, as in `meedya-metadata`.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSError", "NSString", "NSData", "NSArray"] }

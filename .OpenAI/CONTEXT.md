@@ -19,7 +19,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
   language policy MWBM-MEDIA-LANG (issue #99). Its latest round is revision 12, acting on
   Codex's review of revision 11 (`cd3ca07..0e43b14`); commits after `0e43b14` are not yet
   reviewed. See `.claude/HANDOFF.md` §0.0.
-- 2026-12-30, branch `work/140-lane-mp4-save`: step 10 (saving an MP4/MOV layout, `mp4_save`, D-066) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
+- 2026-12-30, branch `work/140-lane-mp4-save`: step 10 (saving an MP4/MOV layout, `mp4_save`, D-066) is built; findings of a Codex review fixed, not yet re-reviewed. See `.claude/HANDOFF.md` §0.
 - 2026-12-30, branch `work/140-lane-policy`: the MP4/MOV reader reads files that mark no track (D-071, issue #203), not yet reviewed.
 - 2026-12-30, branch `work/140-lane-policy`: the conflict-order part of plan step 9 is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
 - 2026-12-30, branch `work/140-lane-model`: step 1 of `docs/plans/issue-140-170-171-plan.md` (model fixes in `meedya-composition`) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.

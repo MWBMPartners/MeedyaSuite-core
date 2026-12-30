@@ -5,7 +5,7 @@
 //! D-066). Feature `mp4-save`.
 //!
 //! **No file is edited in place** (D-015). The save goes through
-//! [`meedya_metadata::save_with_change`], the shared safe save: a temporary
+//! [`meedya_metadata::save_with_typed_change`], the shared safe save: a temporary
 //! copy is changed and checked, and only then takes the file's place. Hard
 //! links, permissions, retries and every other saving rule are the safe
 //! save's, set by the [`SaveSettings`] given.
@@ -18,11 +18,14 @@
 //! **What must hold before the copy replaces the file:**
 //!
 //! - every byte to be replaced was what the calculation expected;
-//! - the copy has the same length, and the same SHA-256 with the planned
-//!   ranges treated as zeros: **every other byte is identical**;
+//! - the changed copy has the same length as the copy had before the change,
+//!   and the same SHA-256 with the planned ranges treated as zeros: **outside
+//!   those ranges the changed copy is the same as the unchanged copy**;
 //! - the planned bytes are there;
-//! - this crate's reader reads the copy, and finds the planned picture
-//!   headers in it;
+//! - this crate's reader reads the copy, finds the planned picture headers in
+//!   it and, when a layout is written, **makes a layout from them** with the
+//!   planned views: same sources and group members, order, turn, mirroring and
+//!   places (the planned places, whose rounding the plan accepted);
 //! - the safe save's own proof that the media and chunk positions did not
 //!   change.
 //!
@@ -32,15 +35,18 @@
 
 use crate::id::AssetId;
 use crate::isobmff::{read_layout, Mp4Layout, MAX_BOXES, MAX_COMPATIBLE_BRANDS};
-use crate::model::VideoPresentation;
+use crate::model::{Composition, VideoPresentation, ViewSource};
 use crate::mp4_links::translate_layout_with_links;
-use crate::mp4_translate::plan_headers;
+use crate::mp4_translate::{fixed32, place_track, plan_headers, Mp4Translation, PlannedHeader};
 use crate::mp4_write::{plan_mp4_changes, ByteChange, Mp4WriteError, MAX_MOVIE_BOX_BYTES};
 use crate::native::Mp4TrackHeader;
 use crate::output_plan::{LayoutAction, OutputPlan};
-use meedya_metadata::{save_with_change, PendingRetry, SaveError, SaveFailure, SaveSettings};
+use meedya_metadata::{
+    save_with_typed_change, ChangeError, PendingRetry, SaveError, SaveFailure, SaveSettings,
+};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -111,6 +117,15 @@ impl Parts {
 enum PartsError {
     Io(io::Error),
     Refused(Mp4WriteError),
+}
+
+impl From<PartsError> for ChangeError {
+    fn from(e: PartsError) -> Self {
+        match e {
+            PartsError::Io(e) => Self::Io(e),
+            PartsError::Refused(e) => Self::Failed(e.to_string()),
+        }
+    }
 }
 
 impl From<io::Error> for PartsError {
@@ -236,8 +251,6 @@ fn holds(file: &mut File, at: u64, want: &[u8]) -> io::Result<bool> {
 /// What the change step did, for the check step and the result.
 #[derive(Default)]
 struct Work {
-    /// The change step ran in some attempt.
-    reached: bool,
     nothing_to_change: bool,
     refused: Option<Mp4WriteError>,
     changes: Vec<ByteChange>,
@@ -250,43 +263,36 @@ fn change_copy(
     doc: &VideoPresentation,
     plan: &OutputPlan,
     work: &mut Work,
-) -> Result<(), String> {
-    *work = Work {
-        reached: true,
-        ..Work::default()
-    };
+) -> Result<(), ChangeError> {
+    let failed = |why: &str| ChangeError::Failed(why.into());
+    *work = Work::default();
     let calculated = read_parts(copy).and_then(|p| {
         plan_mp4_changes(&p.ftyp, &p.moov, p.moov_offset, doc, plan).map_err(PartsError::from)
     });
     let changes = match calculated {
         Ok(changes) => changes,
-        Err(PartsError::Io(e)) => return Err(e.to_string()),
-        Err(PartsError::Refused(e)) => {
-            let reason = e.to_string();
-            work.refused = Some(e);
-            return Err(reason);
+        Err(e) => {
+            if let PartsError::Refused(refused) = &e {
+                work.refused = Some(refused.clone());
+            }
+            return Err(e.into());
         }
     };
     if changes.is_empty() {
         work.nothing_to_change = true;
-        return Err("nothing needs to change".into());
+        return Err(failed("nothing needs to change"));
     }
-    let io = |e: io::Error| e.to_string();
-    work.before = masked_digest(copy, &changes).map_err(io)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(copy)
-        .map_err(io)?;
+    work.before = masked_digest(copy, &changes)?;
+    let mut file = OpenOptions::new().read(true).write(true).open(copy)?;
     // Every old byte first, so that nothing is written on a mismatch.
     for c in &changes {
-        if !holds(&mut file, c.file_offset, &c.old_bytes).map_err(io)? {
-            return Err("the bytes to be replaced are not the ones expected".into());
+        if !holds(&mut file, c.file_offset, &c.old_bytes)? {
+            return Err(failed("the bytes to be replaced are not the ones expected"));
         }
     }
     for c in &changes {
-        file.seek(SeekFrom::Start(c.file_offset)).map_err(io)?;
-        file.write_all(&c.new_bytes).map_err(io)?;
+        file.seek(SeekFrom::Start(c.file_offset))?;
+        file.write_all(&c.new_bytes)?;
     }
     work.changes = changes;
     Ok(())
@@ -298,23 +304,21 @@ fn check_copy(
     doc: &VideoPresentation,
     plan: &OutputPlan,
     work: &Work,
-) -> Result<(), String> {
-    let io = |e: io::Error| e.to_string();
-    if masked_digest(copy, &work.changes).map_err(io)? != work.before {
-        return Err("bytes outside the planned ones changed".into());
+) -> Result<(), ChangeError> {
+    let failed = |why: &str| ChangeError::Failed(why.into());
+    if masked_digest(copy, &work.changes)? != work.before {
+        return Err(failed("bytes outside the planned ones changed"));
     }
-    let mut file = File::open(copy).map_err(io)?;
+    let mut file = File::open(copy)?;
     for c in &work.changes {
-        if !holds(&mut file, c.file_offset, &c.new_bytes).map_err(io)? {
-            return Err("a planned byte was not written".into());
+        if !holds(&mut file, c.file_offset, &c.new_bytes)? {
+            return Err(failed("a planned byte was not written"));
         }
     }
-    let parts = read_parts(copy).map_err(|e| match e {
-        PartsError::Io(e) => e.to_string(),
-        PartsError::Refused(e) => e.to_string(),
-    })?;
-    let layout = parts.layout().map_err(|e| e.to_string())?;
-    check_layout(&layout, doc, plan, &work.changes)
+    let layout = read_parts(copy)?
+        .layout()
+        .map_err(|e| ChangeError::Failed(e.to_string()))?;
+    check_layout(&layout, doc, plan, &work.changes).map_err(ChangeError::Failed)
 }
 
 /// The crate's reader, which did not take part in the calculation of the
@@ -339,17 +343,24 @@ fn check_layout(
     if !changed_picture {
         return Ok(());
     }
-    let planned = match &plan.layout {
-        LayoutAction::Write(c) => Some(plan_headers(doc, c).map_err(|e| e.to_string())?.headers),
+    let written = match &plan.layout {
+        LayoutAction::Write(c) => Some((
+            doc.compositions
+                .iter()
+                .find(|x| &x.id == c)
+                .ok_or("the planned layout is not in the document")?,
+            plan_headers(doc, c).map_err(|e| e.to_string())?.headers,
+        )),
         _ => None,
     };
+    let planned = written.as_ref().map(|(_, headers)| headers);
     for t in tracks {
         let header: &Mp4TrackHeader = t
             .mp4_header
             .as_ref()
             .ok_or("a picture has no header when read back")?;
         let off = plan.not_automatic.contains(&t.id);
-        let (place_ok, on) = match &planned {
+        let (place_ok, on) = match planned {
             Some(headers) => match headers.iter().find(|h| h.track == t.id) {
                 Some(h) => (
                     header.matrix == h.matrix
@@ -372,6 +383,103 @@ fn check_layout(
             ));
         }
     }
+    match &written {
+        Some((wanted, headers)) => check_composition(&read.timed.translation, doc, wanted, headers),
+        None => Ok(()),
+    }
+}
+
+/// Right headers are not enough: the reader must make from them the layout
+/// that was asked for. It makes none, for example, when the members of a
+/// group that are on are not placed alike.
+fn check_composition(
+    read: &Mp4Translation,
+    doc: &VideoPresentation,
+    wanted: &Composition,
+    headers: &[PlannedHeader],
+) -> Result<(), String> {
+    let got = match (&read.no_composition, read.presentation.compositions.first()) {
+        (None, Some(got)) => got,
+        (Some(why), _) => {
+            return Err(format!(
+                "reading the new file back gives no layout ({why}), so the planned one \
+                 cannot be stored"
+            ))
+        }
+        (None, None) => return Err("reading the new file back gives no layout".into()),
+    };
+    let differs = |view: usize, what: &str| {
+        Err(format!(
+            "reading the new file back does not give the planned layout (view {view}: {what})"
+        ))
+    };
+    if got.views.len() != wanted.views.len() {
+        return differs(got.views.len(), "another number of views");
+    }
+    let group = |d: &VideoPresentation, id| -> Option<BTreeSet<_>> {
+        d.alternate_groups
+            .iter()
+            .find(|g| &g.id == id)
+            .map(|g| g.members.iter().cloned().collect())
+    };
+    // Where each planned view lies, in units of 2^-32 pixel.
+    let mut places = Vec::with_capacity(wanted.views.len());
+    for (i, view) in wanted.views.iter().enumerate() {
+        let members: Vec<_> = match &view.source {
+            ViewSource::Track(t) => std::iter::once(t.clone()).collect(),
+            ViewSource::AlternateGroup(g) => group(doc, g)
+                .ok_or("a group of the layout is not in the document")?
+                .into_iter()
+                .collect(),
+        };
+        let mut place = None;
+        for header in headers.iter().filter(|h| members.contains(&h.track)) {
+            let stored = read
+                .presentation
+                .tracks
+                .iter()
+                .find(|t| t.id == header.track)
+                .and_then(|t| t.mp4_header.as_ref())
+                .ok_or("a picture has no header when read back")?;
+            let p =
+                place_track(stored, &Mp4TrackHeader::IDENTITY_MATRIX).map_err(|e| e.to_string())?;
+            let r = p.rect;
+            let at = [r.x, r.y, r.width, r.height].map(|n| fixed32(&n));
+            if place.replace(at).is_some_and(|other| other != at) {
+                return differs(i, "the members of its group are not placed alike");
+            }
+        }
+        places.push(place.ok_or("a view of the layout has no planned picture")?);
+    }
+    let left = places.iter().map(|p| p[0]).min().unwrap_or(0);
+    let top = places.iter().map(|p| p[1]).min().unwrap_or(0);
+    for (i, ((want, got), place)) in wanted.views.iter().zip(&got.views).zip(places).enumerate() {
+        let same_source = match (&want.source, &got.source) {
+            (ViewSource::Track(a), ViewSource::Track(b)) => a == b,
+            // The reader shows a group as one view; that is the track asked
+            // for when it is the only member that is on.
+            (ViewSource::Track(a), ViewSource::AlternateGroup(g)) => read
+                .presentation
+                .alternate_groups
+                .iter()
+                .any(|x| &x.id == g && x.default.as_ref() == Some(a)),
+            (ViewSource::AlternateGroup(a), ViewSource::AlternateGroup(b)) => {
+                group(doc, a) == group(&read.presentation, b)
+            }
+            (ViewSource::AlternateGroup(_), ViewSource::Track(_)) => false,
+        };
+        if !same_source {
+            return differs(i, "another picture or group, or another order");
+        }
+        if got.rotation != want.rotation || got.mirrored != want.mirrored {
+            return differs(i, "another turn or mirroring");
+        }
+        let r = got.rect;
+        let got_at = [r.x, r.y, r.width, r.height].map(|n| fixed32(&n));
+        if got_at != [place[0] - left, place[1] - top, place[2], place[3]] {
+            return differs(i, "another place");
+        }
+    }
     Ok(())
 }
 
@@ -382,7 +490,7 @@ fn check_layout(
 /// [`translate_layout_with_links`](crate::mp4_links::translate_layout_with_links),
 /// then edited) and `plan` was made from it for the same container.
 /// `settings` and `previous` are the safe save's: see
-/// [`meedya_metadata::save_with_change`].
+/// [`meedya_metadata::save_with_typed_change`].
 ///
 /// To find out that nothing needs to change, the temporary copy has to be
 /// made, so a file that cannot be copied (read-only, no space) is reported as
@@ -412,12 +520,20 @@ pub fn save_mp4_layout(
         let (work, doc, plan) = (Rc::clone(&work), doc.clone(), plan.clone());
         move |copy: &Path| check_copy(copy, &doc, &plan, &work.borrow())
     };
-    let result = save_with_change(
+    // What is wrong with a file the safe save cannot verify, in this module's
+    // terms. Read from the file the save works on, while it holds it.
+    let mut unverifiable = None;
+    let result = save_with_typed_change(
         path,
         settings,
         previous,
         &mut |copy| change_copy(copy, doc, plan, &mut work.borrow_mut()),
         Some(&confirm),
+        &mut |file| {
+            if let Err(PartsError::Refused(refused)) = read_parts(file) {
+                unverifiable = Some(refused);
+            }
+        },
     );
     let work = work.take();
     match result {
@@ -433,14 +549,10 @@ pub fn save_mp4_layout(
                     return Err(refused.into());
                 }
             }
-            // The safe save refuses a file it cannot verify before this
-            // module sees it; say which rule of ours it breaks, if one. The
-            // save has already opened the file, so reading it again cannot
-            // fetch a file that is only online.
-            if !work.reached && matches!(failure.error(), Some(SaveError::NotConfirmed { .. })) {
-                if let Err(PartsError::Refused(refused)) = read_parts(path) {
-                    return Err(refused.into());
-                }
+            if let (Some(refused), Some(SaveError::NotConfirmed { .. })) =
+                (unverifiable, failure.error())
+            {
+                return Err(refused.into());
             }
             Err(Mp4SaveError::NotSaved(Box::new(failure)))
         }
@@ -529,6 +641,36 @@ mod tests {
         assert_ne!(masked_digest(&path, &changes).unwrap(), before);
     }
 
+    fn why(result: Result<(), ChangeError>) -> String {
+        match result.unwrap_err() {
+            ChangeError::Failed(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A file that cannot be read stays an input or output error, so that the
+    /// safe save can try again.
+    #[test]
+    fn input_and_output_errors_keep_their_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-there.mp4");
+        let doc = VideoPresentation::new();
+        let facts = crate::capability::Container::Mp4;
+        let plan = plan_output(
+            &doc,
+            &SourceFacts::new(facts.clone()),
+            &Target::new(facts),
+            &OutputOptions::default(),
+        )
+        .unwrap();
+        let gone = |e: Result<(), ChangeError>| match e {
+            Err(ChangeError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
+            other => panic!("{other:?}"),
+        };
+        gone(change_copy(&path, &doc, &plan, &mut Work::default()));
+        gone(check_copy(&path, &doc, &plan, &Work::default()));
+    }
+
     /// The check of the copy refuses each way the copy could be wrong.
     #[test]
     fn a_wrong_copy_is_refused_by_the_check() {
@@ -578,8 +720,8 @@ mod tests {
         let mdat = bad.windows(4).position(|w| w == b"mdat").unwrap();
         bad[mdat + 20] ^= 1;
         std::fs::write(&path, &bad).unwrap();
-        let why = check_copy(&path, &doc, &plan, &work).unwrap_err();
-        assert!(why.contains("outside"), "{why}");
+        let said = why(check_copy(&path, &doc, &plan, &work));
+        assert!(said.contains("outside"), "{said}");
 
         // A planned byte put back.
         let mut bad = good.clone();
@@ -587,14 +729,14 @@ mod tests {
         let at = c.file_offset as usize;
         bad[at..at + c.old_bytes.len()].copy_from_slice(&c.old_bytes);
         std::fs::write(&path, &bad).unwrap();
-        let why = check_copy(&path, &doc, &plan, &work).unwrap_err();
-        assert!(why.contains("not written"), "{why}");
+        let said = why(check_copy(&path, &doc, &plan, &work));
+        assert!(said.contains("not written"), "{said}");
 
         // Right bytes, but not the layout that was asked for.
         std::fs::write(&path, &good).unwrap();
         let mut other = doc.clone();
         other.compositions[0].views[1].rect = Rect::new(r(8), r(8), r(160), r(120));
-        let why = check_copy(&path, &other, &plan, &work).unwrap_err();
-        assert!(why.contains("planned layout"), "{why}");
+        let said = why(check_copy(&path, &other, &plan, &work));
+        assert!(said.contains("planned layout"), "{said}");
     }
 }

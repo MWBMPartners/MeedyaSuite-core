@@ -44,7 +44,8 @@ composition-matroska = ["composition", "meedya-composition/matroska"]
 composition-output = ["composition-isobmff", "meedya-composition/output-plan"]
 # Storing a planned layout in an MP4/MOV file through the shared safe save
 # (`composition::mp4_save`, issue #171). NOT in `default`; `full` turns it on.
-composition-mp4-save = ["composition-output", "meedya-composition/mp4-save"]
+# Turns `metadata` on: the save takes its settings from there.
+composition-mp4-save = ["composition-output", "meedya-composition/mp4-save", "metadata"]
 # The `.meedyameta` companion file (issue #140). Deliberately NOT in `default`
 # while the format is an unreviewed draft; `full` turns it on.
 sidecar = ["dep:meedya-sidecar"]

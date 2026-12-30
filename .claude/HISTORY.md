@@ -1262,3 +1262,13 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - The calculation runs inside the safe save, on the copy, so stale values cannot be written; a plan that changes nothing saves nothing (the copy is still made to find that out).
 - Independent readers (`ffprobe`, `MP4Box`, `mediainfo`, `exiftool`) read the same position, turn and order. Packet hashes compared without side data, which repeats the matrix. No player tried.
 - Measured on macOS: 1531 default, 1989 `--all-features`, 0 failing. Linux 1523 / 1981 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — MP4/MOV layout saving: fixes from Codex's review (not yet re-reviewed)
+
+- The save could report success while the reader made no layout from the file. It now reads the layout back and compares it with the one asked for.
+- `plan_headers` gives group members of different sizes one length (at most one scale step of the largest from the view's); unrelated sizes (854 and 1920 wide) are refused by the save.
+- New `meedya_metadata::save_with_typed_change` keeps I/O errors (retries, D-016) and hands the resolved file to the caller when it cannot be verified.
+- `composition-mp4-save` turns `metadata` on; CI runs the facade with that feature alone. Tests no longer fail without `ffprobe`.
+- Measured on macOS: 1534 default, 1999 `--all-features`, 0 failing. Linux 1526 / 1990 worked out; CI has not run.

@@ -54,8 +54,10 @@
 //! With feature `mp4-write` (issue #171; decision D-066), `mp4_write` works out
 //! which fixed-size header bytes of an MP4/MOV file must change to store a
 //! plan. It is calculation only. With feature `mp4-save`, `mp4_save` stores
-//! the result through the shared safe save (`meedya-metadata`): a changed copy
-//! is proved identical outside the planned bytes before it replaces the file.
+//! the result through the shared safe save (`meedya-metadata`): before the
+//! changed copy replaces the file, it is compared with the same copy as it was
+//! before the change (the same outside the planned bytes), and the layout this
+//! crate reads back from it is compared with the one asked for.
 //!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!

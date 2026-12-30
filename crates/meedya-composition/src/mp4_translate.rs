@@ -771,7 +771,7 @@ fn round_div(n: i128, d: i128) -> i128 {
 
 /// A fraction in units of 2^-32 (its bottom number always divides 2^32 for
 /// values made by [`place_track`]).
-fn fixed32(r: &Rational) -> i128 {
+pub(crate) fn fixed32(r: &Rational) -> i128 {
     i128::from(r.numerator()) * ((1i128 << 32) / i128::from(r.denominator()))
 }
 
@@ -779,9 +779,36 @@ fn from_fixed32(n: i128) -> Option<Rational> {
     Rational::new(i64::try_from(n).ok()?, 1 << 32).ok()
 }
 
+/// One length for all members of a group, in units of 2^-32 pixel. `steps`
+/// are what each member's length is a whole number of. The length nearest to
+/// `target` that all of them can hold, unless it is further from it than one
+/// step of the coarsest member (then `None`).
+fn common_extent(target: Rational, steps: &[i128]) -> Option<i128> {
+    let gcd = crate::rational::gcd;
+    let mut all = 1i128;
+    for &step in steps {
+        let shared = gcd(all.unsigned_abs(), step.unsigned_abs()) as i128;
+        all = (all / shared.max(1)).checked_mul(step)?;
+    }
+    let (num, den) = (
+        i128::from(target.numerator()) << 32,
+        i128::from(target.denominator()),
+    );
+    let extent = round_div(num, den.checked_mul(all)?).checked_mul(all)?;
+    let off = extent.checked_mul(den)?.checked_sub(num)?.checked_abs()?;
+    let coarsest = steps.iter().copied().max()?;
+    (extent > 0 && off <= coarsest.checked_mul(den)?).then_some(extent)
+}
+
 /// Works out the track header values for a composition, with an identity
 /// movie matrix. Writes nothing. It plans **position only**: it never reads
 /// or plans a view's `shown` list or a track's `time_map`.
+///
+/// The members of a group view must lie in exactly the same place. When
+/// their stored sizes would round differently, a length all of them can hold
+/// is taken instead, never further from the view's than one scale step of the
+/// largest member. Where there is none (unrelated sizes such as 854 and 1920
+/// wide) each keeps its own rounding, and the save refuses the layout.
 ///
 /// # Errors
 ///
@@ -818,24 +845,46 @@ pub fn plan_headers(
                 .unwrap_or_default(),
         };
         let layer = i16::try_from(n - 1 - i).unwrap_or(i16::MAX);
-        for tid in members {
+        let stored_header = |tid: &TrackId| {
+            doc.tracks
+                .iter()
+                .find(|t| &t.id == tid)
+                .and_then(|t| t.mp4_header.as_ref())
+                .filter(|h| h.width > 0 && h.height > 0)
+        };
+        let swap = view.rotation.swaps_sides();
+        let (tw, th) = if swap {
+            (view.rect.height, view.rect.width)
+        } else {
+            (view.rect.width, view.rect.height)
+        };
+        // The length each member would get alone; when they differ, one that
+        // all of them can hold, if there is one close enough.
+        let shared = |target: Rational, side: fn(&Mp4TrackHeader) -> u32| {
+            let steps: Vec<i128> = members
+                .iter()
+                .map(|t| stored_header(t).map_or(UNIT, |h| i128::from(side(h))))
+                .collect();
+            let (num, den) = (
+                i128::from(target.numerator()) << 32,
+                i128::from(target.denominator()),
+            );
+            let alone: Vec<i128> = steps.iter().map(|&s| round_div(num, den * s) * s).collect();
+            if alone.windows(2).all(|p| p[0] == p[1]) {
+                None
+            } else {
+                common_extent(target, &steps)
+            }
+        };
+        let shared_w = shared(tw, |h| h.width);
+        let shared_h = shared(th, |h| h.height);
+        for &tid in &members {
             let fail = || PlanError::DoesNotFit {
                 view: i,
                 track: tid.clone(),
             };
-            let stored = doc
-                .tracks
-                .iter()
-                .find(|t| &t.id == tid)
-                .and_then(|t| t.mp4_header.as_ref())
-                .filter(|h| h.width > 0 && h.height > 0);
+            let stored = stored_header(tid);
             let rc = &view.rect;
-            let swap = view.rotation.swaps_sides();
-            let (tw, th) = if swap {
-                (rc.height, rc.width)
-            } else {
-                (rc.width, rc.height)
-            };
             let (w, h, sw, sh) = match stored {
                 Some(hd) => {
                     let (w, h) = (i128::from(hd.width), i128::from(hd.height));
@@ -861,6 +910,13 @@ pub fn plan_headers(
                     (w, h, UNIT, UNIT)
                 }
             };
+            let fit_to = |shared: Option<i128>, size: i128, scale: i128| match shared {
+                None => (size, scale),
+                Some(e) if stored.is_some() => (size, e / size),
+                Some(e) => (e / UNIT, scale),
+            };
+            let (w, sw) = fit_to(shared_w, w, sw);
+            let (h, sh) = fit_to(shared_h, h, sh);
             if !(1..=i128::from(i32::MAX)).contains(&sw)
                 || !(1..=i128::from(i32::MAX)).contains(&sh)
                 || !(1..=i128::from(u32::MAX)).contains(&w)
@@ -1312,6 +1368,46 @@ mod tests {
         );
         assert_eq!(p.headers[1].layer, 0);
         assert!(p.differences.is_empty(), "{:?}", p.differences);
+    }
+
+    /// Members of different sizes are given one length, so that the group is
+    /// read back as one view; sizes with no common length close enough are not.
+    #[test]
+    fn a_group_of_different_sizes_is_planned_into_one_place() {
+        let back = |widths: [u32; 2]| {
+            let file = lay(widths
+                .iter()
+                .enumerate()
+                .map(|(i, w)| tk_sized(i as u32 + 1, 7, 0, 1, m1(), w << 16, 90 << 16))
+                .collect());
+            let mut doc = go(&file).presentation;
+            let group = doc.alternate_groups[0].id.clone();
+            let mut view = View::new(ViewSource::AlternateGroup(group), rc(0, 0, 102, 90));
+            view.fit = Fit::Stretch;
+            let comp = Composition::new(
+                CompositionId::new("c").unwrap(),
+                Provenance::Meedya,
+                Canvas::new(r(102), r(90)),
+                vec![view],
+            );
+            let id = comp.id.clone();
+            doc.compositions.push(comp);
+            let plan = plan_headers(&doc, &id).unwrap();
+            plan.headers
+                .iter()
+                .map(|h| {
+                    let hdr = Mp4TrackHeader::new(3, h.layer, 1, h.matrix, h.width, h.height);
+                    place_track(&hdr, &IDENT).unwrap().rect
+                })
+                .collect::<Vec<_>>()
+        };
+        let pair = back([320, 160]);
+        assert_eq!(pair[0], pair[1]);
+        let off = fixed32(&pair[0].width) - (102i128 << 32);
+        assert!(off.abs() <= 320 << 16, "{off}");
+        // 854 and 1920 only share steps of 12.5 pixels: each keeps its own.
+        let pair = back([854, 1920]);
+        assert_ne!(pair[0], pair[1]);
     }
 
     #[test]
