@@ -12,6 +12,8 @@ description = "MeedyaSuite Core — provisional reader and writer for the draft 
 base64 = { workspace = true }
 sha2 = "0.10"
 thiserror = { workspace = true }
+# File names are compared in normalisation form C (specification section 3).
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 # Already dependencies; named again so the integration tests can use them.

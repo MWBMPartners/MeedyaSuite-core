@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (`meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-30 (`meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -53,16 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 742 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
-| `meedya-sidecar` | `asset`, `manifest`, `reason`, `scan`, `tree` (reading the draft `.meedyameta` file; no disk; opt-in `sidecar` feature on `meedya-core`) | 37 | Provisional — format not yet reviewed (#140) |
+| `meedya-sidecar` | `asset`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree` (reading and matching the draft `.meedyameta` file; no disk; opt-in `sidecar` feature on `meedya-core`) | 44 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1530 tests** with default features, **1972** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1538 / 1980, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
+**Total: 1537 tests** with default features, **1979** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1545 / 1987, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 37 · `meedya-tags-extended` 183 (add up to 1980 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1530 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 44 · `meedya-tags-extended` 183 (add up to 1987 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1537 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -1448,7 +1448,7 @@ pub fn deduplicate(arts: &[CoverArtInfo]) -> Vec<CoverArtInfo>;
 
 **PROVISIONAL.** The `.meedyameta` file beside a media file (issue #140; decision D-059). The format is a draft and unreviewed (MeedyaSuite-specs #15 and #17); the crate follows MeedyaMuxer's `docs/specs/meedyameta.md` at commit `243079a5`. Opt-in `sidecar` feature of `meedya-core` (in `full`, not `default`); no features of its own yet.
 
-**So far:** the scanner, reading a manifest and checking assets. Nothing here matches, edits, writes or opens a file: the caller does that. The list of reason codes and the scanner are below, after the manifest.
+**So far:** the scanner, reading a manifest and checking assets. Nothing here edits, writes or opens a file: the caller does that. The list of reason codes and the scanner are below, after the manifest.
 
 ```rust
 impl Manifest {
@@ -1470,6 +1470,30 @@ pub enum AssetError { Refused(Reason), Io(std::io::Error) }    // reason()
 pub struct Asset { pub media_type: String, pub bytes: Vec<u8>, pub size: Option<(u64, u64)> }
 pub struct ReadLimits;           // default = the specification's ceilings; with_max_*(n) lower only
 ```
+
+Identity and matching:
+
+```rust
+pub const HT4M: &str = "sha256-ht4m";
+pub fn fingerprint_ht4m<R: Read + Seek>(r: &mut R, size: u64) -> io::Result<[u8; 32]>;
+pub fn sidecar_name_for(media_file_name: &OsStr) -> Option<OsString>;  // Concert.2024.mkv -> Concert.2024.meedyameta
+pub struct Fingerprint { pub algorithm: String, pub value: String }     // ht4m([u8; 32])
+pub struct MediaIdentity { file_name, container, size_bytes, duration_ns, fingerprint,
+                           sha256, segment_uid, content_digest, streams }  // new(the first five)
+
+impl Manifest {
+    pub fn match_entry(&self, file: &MediaIdentity) -> MatchReport;     // { result, notes }
+    pub fn differences_from(&self, used: &SameFile, present: &[&str]) -> Vec<Difference>;
+}
+pub enum Match { SameFile(SameFile), SameContent(EntryId), Stale(EntryId), None, Conflict(Vec<EntryId>) }
+pub enum Difference { Tag(String), Chapters, FrontCover }
+```
+
+- `EntryRef::media()` gives an entry's identity. `SameFile` (id(), media()) is made only by `match_entry`.
+- **Same file** = container, size and fingerprint equal, durations both unknown or within 1,000,000 ns, and `sha256` equal when both have it. The name is not part of it (`name-differs` is noted); names are compared in normalisation form C. Two such entries are a `Conflict` (`entries-conflict`).
+- **Same content** = equal `contentDigest` under the same algorithm name. Core never computes one. **Stale** = same name and container, other bytes.
+- `differences_from` is section 6.5: with the other media files actually in the folder, file-level tags both entries have, the default edition's chapter starts and first names, and the front covers. Anything returned is the note `entries-differ`.
+- A read-only manifest matches nothing.
 
 - Reading order: length against the file limit, the scan, `format`, `schemaVersion`, `mustUnderstand`, then the structure. A higher major version or any `mustUnderstand` name gives `ReadOnly`; such a file's structure is not judged and none of its assets is handed out.
 - The structural check follows the draft's JSON schema, plus the UID value, path forms in names, and the text length limits. Unknown members, roles and kinds are accepted and kept.

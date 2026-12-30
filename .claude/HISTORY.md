@@ -1246,3 +1246,10 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Picture limits are D-129's safety limits as D-377 kept them; "268 million" is read as 16,384 squared.
 - New dependencies of this crate: `base64`, `sha2` (both already in the workspace).
 - Measured on macOS: 1538 default, 1980 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, review.
+
+## 2026-12-30 — `meedya-sidecar`: identity and matching (issue #140, plan step 4; same branch, not yet reviewed)
+
+- `fingerprint_ht4m`, `sidecar_name_for`, `match_entry` with the draft's four outcomes and a conflict, and `differences_from` for the `entries-differ` note (it needs the names present in the folder, so it is a call of its own).
+- A `SameFile` can only come from a match.
+- New dependency of this crate: `unicode-normalization` (already in the lock file).
+- Measured on macOS: 1545 default, 1987 `--all-features`, 0 failing.

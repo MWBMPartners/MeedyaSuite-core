@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 4: identity and matching (2026-12-30, same branch, not yet reviewed)
+
+Fingerprint, sidecar name and `match_entry` are built. Measured on macOS: 1545 / 1987 (`--all-features`), 0 failing; Linux 1537 / 1979 worked out. Next: step 5.
+
 ### Sidecar plan, step 3: manifest, versions, assets (2026-12-30, branch `work/140-lane-manifest`, not yet reviewed)
 
 `meedya-sidecar` now reads a manifest and checks assets one at a time. Measured on macOS: 1538 / 1980 (`--all-features`), 0 failing; Linux 1530 / 1972 worked out. Settled here: a reader's default whole-file limit is the 1 GiB ceiling (spec 15.1; 512 MiB is a writer's setting). Open: the draft gives no reason code for a claimed width or height that differs from the header, so claims are not checked. Next: step 4.

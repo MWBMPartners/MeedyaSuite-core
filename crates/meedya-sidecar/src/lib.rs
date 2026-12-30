@@ -14,8 +14,9 @@
 //!
 //! **What exists so far:** the strict JSON scanner ([`scan`]), reading a
 //! [`Manifest`] with its version rules and structural checks, and checking one
-//! asset at a time ([`Manifest::read_asset`]). Nothing here touches the disk:
-//! the caller opens the file.
+//! asset at a time ([`Manifest::read_asset`]), identifying a media file
+//! ([`MediaIdentity`]) and choosing its entry ([`Manifest::match_entry`]).
+//! Nothing here touches the disk: the caller opens the files.
 //!
 //! A sidecar is untrusted input. The scanner is our own, not
 //! `serde_json::Value`, because the specification needs duplicate member names
@@ -23,14 +24,18 @@
 
 pub mod asset;
 mod check;
+pub mod identity;
 pub mod manifest;
+pub mod matching;
 mod picture;
 pub mod reason;
 pub mod scan;
 pub mod tree;
 
 pub use asset::{Asset, AssetError, ReadLimits};
+pub use identity::{fingerprint_ht4m, sidecar_name_for, Fingerprint, MediaIdentity, HT4M};
 pub use manifest::{EntryRef, FileFault, Generator, Manifest, ReadState, Stamp, Timestamp};
+pub use matching::{Difference, EntryId, Match, MatchReport, SameFile};
 pub use reason::Reason;
 pub use scan::{scan, ScanError, ScanLimits};
 pub use tree::{Span, Tree};
