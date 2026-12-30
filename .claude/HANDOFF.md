@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 9, conflict order only (2026-12-30; **not yet reviewed**)
+
+`meedya-tags-extended`: `Source::Sidecar`, ranked last by default; `ConflictPolicy::prefer_sidecar`; a different value from the winner's own source is now reported. The old-sidecar part of step 9 (and decision D-062) still waits. Measured on macOS: 1531 / 1973 (`--all-features`), 0 failing; Linux 1523 / 1965 worked out.
+
 ### Step 8 merged in, and two fixes (2026-12-30; **not yet reviewed**)
 
 `work/140-lane-mp4-bytes` (tip `5fa508a`) is merged here. Since then: in an MP4/MOV file where no track has flag `0x2` or `0x4` (Apple `avconvert`), `mp4_write` neither requires nor adds `0x2`; and the relative-path companion test no longer assumes `../../target`. Measured on macOS: 1525 / 1967 (`--all-features`), 0 failing; Linux 1517 / 1959 worked out. Open: the reader reads no layout from such a file, even one just written (it needs `0x1` and `0x2`). Older totals below are of their own dates.

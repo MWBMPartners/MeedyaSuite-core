@@ -1235,3 +1235,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `mp4_write`: when no track has flag `0x2` or `0x4`, choosing another sound or subtitle track, or editing a picture, neither refuses for the missing `0x2` nor adds it. Both new tests failed before the change. The reader still needs `0x1` and `0x2` to show a picture (not changed).
 - `a_relative_path_is_recorded_in_full` makes its folder in the crate's own, not in `../../target`; run with `CARGO_TARGET_DIR` outside the repository.
 - Measured on macOS: 1525 default, 1967 `--all-features`, 0 failing. Linux 1517 / 1959 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — conflict order: the sidecar as a source (issue #140 plan step 9, first part; not yet reviewed)
+
+- `Source::Sidecar` added, ranked last in every default list and below other unlisted sources; `ConflictPolicy::prefer_sidecar` is opt-in. `Source::MeedyaMeta` keeps its meaning and place.
+- Fixed: a second, different value from the winner's own source was dropped without a word. `resolve` now needs `T: PartialEq`.
+- Not done: the old `.meedya.json` part of step 9 and decision D-062.
+- Measured on macOS: 1531 default, 1973 `--all-features`, 0 failing. Linux 1523 / 1965 worked out; CI has not run.

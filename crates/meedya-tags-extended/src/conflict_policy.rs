@@ -54,7 +54,8 @@ pub struct ConflictPolicy {
 impl ConflictPolicy {
     /// The default policy: standards-first per the project design
     /// principle, with user-edits (MeedyaMeta) winning over passive
-    /// reads from third-party tools.
+    /// reads from third-party tools. [`Source::Sidecar`] is last for every
+    /// field, below [`Source::Unknown`]: it only fills a gap.
     pub fn default_policy() -> Self {
         let mut field_precedence: HashMap<ResolvableField, Vec<Source>> = HashMap::new();
         let by_field = [
@@ -72,6 +73,8 @@ impl ConflictPolicy {
             Source::Traktor,
             Source::VirtualDj,
             Source::MixedInKey,
+            Source::Unknown,
+            Source::Sidecar,
         ];
         for field in by_field {
             field_precedence.insert(field, order.clone());
@@ -80,6 +83,18 @@ impl ConflictPolicy {
             field_precedence,
             tiebreak: Tiebreak::PreferStandard,
         }
+    }
+
+    /// As [`default_policy`](Self::default_policy), but with
+    /// [`Source::Sidecar`] first for every field. Never applied unless the
+    /// caller chooses it.
+    pub fn prefer_sidecar() -> Self {
+        let mut policy = Self::default_policy();
+        for order in policy.field_precedence.values_mut() {
+            order.retain(|s| *s != Source::Sidecar);
+            order.insert(0, Source::Sidecar);
+        }
+        policy
     }
 
     /// Return the precedence list for `field`. If the field isn't in the
@@ -143,11 +158,14 @@ impl std::error::Error for ResolutionError {}
 ///
 /// Algorithm:
 /// 1. Rank each candidate by its source's position in the precedence list
-///    (lower index = higher precedence). Sources not in the list go last.
+///    (lower index = higher precedence). Sources not in the list go last,
+///    and an unlisted [`Source::Sidecar`] goes after all of those.
 /// 2. Pick the lowest-rank candidate (highest precedence). All others
-///    become `conflicts` in the `Resolution`.
+///    become `conflicts` in the `Resolution`, including a different value
+///    from the winner's own source. Only an exact repeat of the winner
+///    (same source and same value) is left out.
 /// 3. If multiple candidates share the top rank, apply `tiebreak`.
-pub fn resolve<T: Clone>(
+pub fn resolve<T: Clone + PartialEq>(
     field: ResolvableField,
     candidates: Vec<Candidate<T>>,
     policy: &ConflictPolicy,
@@ -161,7 +179,11 @@ pub fn resolve<T: Clone>(
         precedence
             .iter()
             .position(|p| *p == s)
-            .unwrap_or(usize::MAX)
+            .unwrap_or(if s == Source::Sidecar {
+                usize::MAX
+            } else {
+                usize::MAX - 1
+            })
     };
 
     // Find best rank.
@@ -173,36 +195,36 @@ pub fn resolve<T: Clone>(
         }
     }
 
-    // Collect top-ranked.
-    let mut top: Vec<&Candidate<T>> = candidates
-        .iter()
-        .filter(|c| rank_of(c.source) == min_rank)
+    // Collect top-ranked, by position so equal candidates stay distinct.
+    let top: Vec<usize> = (0..candidates.len())
+        .filter(|&i| rank_of(candidates[i].source) == min_rank)
         .collect();
 
-    let winner_idx_into_top = if top.len() > 1 {
+    let preferred = |wanted: Source| {
+        top.iter()
+            .copied()
+            .find(|&i| candidates[i].source == wanted)
+            .unwrap_or(top[0])
+    };
+    let winner_at = if top.len() > 1 {
         match policy.tiebreak {
-            Tiebreak::PreferStandard => top
-                .iter()
-                .position(|c| c.source == Source::Standard)
-                .unwrap_or(0),
-            Tiebreak::PreferMeedyaMeta => top
-                .iter()
-                .position(|c| c.source == Source::MeedyaMeta)
-                .unwrap_or(0),
+            Tiebreak::PreferStandard => preferred(Source::Standard),
+            Tiebreak::PreferMeedyaMeta => preferred(Source::MeedyaMeta),
             Tiebreak::RaiseError => {
-                let sources = top.iter().map(|c| c.source).collect();
+                let sources = top.iter().map(|&i| candidates[i].source).collect();
                 return Err(ResolutionError::Tie { field, sources });
             }
         }
     } else {
-        0
+        top[0]
     };
 
-    let winner = top.remove(winner_idx_into_top).clone();
+    let winner = candidates[winner_at].clone();
     let conflicts: Vec<Candidate<T>> = candidates
-        .iter()
-        .filter(|c| !(c.source == winner.source && c.value_eq(&winner)))
-        .cloned()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, c)| *i != winner_at && *c != winner)
+        .map(|(_, c)| c)
         .collect();
 
     Ok(Resolution {
@@ -210,22 +232,6 @@ pub fn resolve<T: Clone>(
         source: winner.source,
         conflicts,
     })
-}
-
-// Helper trait to compare Candidate values without forcing T: PartialEq.
-// We use a sentinel: Candidate is unique by (source, ptr-identity-of-position).
-// Easier: just use index-based dedup. Simpler approach below.
-
-impl<T> Candidate<T> {
-    fn value_eq(&self, _other: &Candidate<T>) -> bool {
-        // We only need to identify the winner by source uniqueness within
-        // top-ranked candidates. The winner is removed from `top` (already
-        // an &Candidate match by identity). For conflicts we want
-        // "everything except the winner". Use source equality plus a flag
-        // — but multiple candidates from the same source are unlikely; if
-        // they happen, the deduped behaviour is reasonable.
-        true
-    }
 }
 
 // ============================================================
@@ -310,7 +316,7 @@ mod tests {
         let result = resolve(
             ResolvableField::Key,
             vec![
-                c(Source::Unknown, "Am".to_owned()), // not in default precedence
+                c(Source::Unknown, "Am".to_owned()), // ranked below every DJ tool
                 c(Source::Serato, "C#m".to_owned()),
             ],
             &policy,
@@ -331,7 +337,7 @@ mod tests {
             &policy,
         )
         .unwrap();
-        // Both unranked, no MeedyaMeta or Standard to break tie → fall
+        // Same rank, no MeedyaMeta or Standard to break tie → fall
         // through to first.
         assert_eq!(result.value, "Am");
     }
@@ -459,5 +465,94 @@ mod tests {
                 "default policy missing precedence for {field:?}"
             );
         }
+    }
+
+    #[test]
+    fn sidecar_loses_to_every_other_source_by_default() {
+        let policy = ConflictPolicy::default_policy();
+        for other in [
+            Source::MeedyaMeta,
+            Source::Standard,
+            Source::Serato,
+            Source::Rekordbox,
+            Source::Traktor,
+            Source::VirtualDj,
+            Source::MixedInKey,
+            Source::Unknown,
+        ] {
+            // Sidecar first, so that order of arrival cannot decide it.
+            let result = resolve(
+                ResolvableField::Key,
+                vec![c(Source::Sidecar, "Am"), c(other, "Bm")],
+                &policy,
+            )
+            .unwrap();
+            assert_eq!(result.source, other, "{other:?}");
+            assert_eq!(result.conflicts, vec![c(Source::Sidecar, "Am")]);
+        }
+    }
+
+    #[test]
+    fn sidecar_fills_a_gap() {
+        let policy = ConflictPolicy::default_policy();
+        let result = resolve(
+            ResolvableField::Genre,
+            vec![c(Source::Sidecar, "House")],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(result.value, "House");
+        assert_eq!(result.source, Source::Sidecar);
+        assert!(result.conflicts.is_empty());
+    }
+
+    #[test]
+    fn unlisted_sidecar_loses_to_other_unlisted_sources() {
+        let mut policy = ConflictPolicy::default_policy();
+        policy.field_precedence.remove(&ResolvableField::Genre);
+        let result = resolve(
+            ResolvableField::Genre,
+            vec![c(Source::Sidecar, "House"), c(Source::Serato, "Tech")],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(result.source, Source::Serato);
+    }
+
+    #[test]
+    fn prefer_sidecar_is_opt_in() {
+        let policy = ConflictPolicy::prefer_sidecar();
+        let result = resolve(
+            ResolvableField::Bpm,
+            vec![c(Source::MeedyaMeta, 128.0), c(Source::Sidecar, 130.0)],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(result.source, Source::Sidecar);
+    }
+
+    #[test]
+    fn different_values_from_one_source_are_both_reported() {
+        let policy = ConflictPolicy::default_policy();
+        let result = resolve(
+            ResolvableField::Key,
+            vec![c(Source::Serato, "Am"), c(Source::Serato, "Bm")],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(result.value, "Am");
+        assert_eq!(result.conflicts, vec![c(Source::Serato, "Bm")]);
+    }
+
+    #[test]
+    fn an_exact_repeat_of_the_winner_is_not_a_conflict() {
+        let policy = ConflictPolicy::default_policy();
+        let result = resolve(
+            ResolvableField::Key,
+            vec![c(Source::Serato, "Am"), c(Source::Serato, "Am")],
+            &policy,
+        )
+        .unwrap();
+        assert!(result.conflicts.is_empty());
     }
 }

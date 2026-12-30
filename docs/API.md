@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (`meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-30 (`meedya-tags-extended` conflict order: `Source::Sidecar`, issue #140 plan step 9, first part; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -54,15 +54,15 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 742 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-sidecar` | `reason`, `scan`, `tree` (the strict scanner of the draft `.meedyameta` file only; opt-in `sidecar` feature on `meedya-core`) | 24 | Provisional — format not yet reviewed (#140) |
-| `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
+| `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 189 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1517 tests** with default features, **1959** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1525 / 1967, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
+**Total: 1523 tests** with default features, **1965** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1531 / 1973, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 24 · `meedya-tags-extended` 183 (add up to 1967 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1517 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 24 · `meedya-tags-extended` 189 (add up to 1973 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1523 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -1673,9 +1673,18 @@ caller builds `Vec<Candidate<T>>` from source-specific readers and calls `resolv
 `Resolution<T>` carries the winner **and** the losers.
 ```rust
 pub struct Candidate<T>; pub struct ConflictPolicy; pub enum Tiebreak;
-pub trait ResolvableField; pub enum ResolutionError;
+pub enum ResolvableField; pub enum ResolutionError;
 pub fn resolve_conflict(..);      // re-export of conflict_policy::resolve
+ConflictPolicy::default_policy(); ConflictPolicy::prefer_sidecar();
 ```
+`Source::Sidecar` is the `.meedyameta` file beside the media file; `Source::MeedyaMeta` still
+means tags inside the media file. `default_policy` ranks `Sidecar` last for every field (now
+listed below `Unknown`, which is listed too), and a policy that does not list it ranks it below
+every other unlisted source. `prefer_sidecar` puts it first and is never applied by itself.
+`Resolution::conflicts` now also holds a **different** value from the winner's own source (before,
+it was dropped); only an exact repeat of the winner is left out. **Changes for callers:** `Source`
+has a new variant (an exhaustive `match` needs it), and `resolve_conflict` now needs
+`T: PartialEq`. Nothing reads a sidecar into a candidate yet.
 
 **`sidecar_json`** — `.meedya.json` sidecar writer (#57). Schema version is strict: the
 reader rejects a newer `SCHEMA_VERSION` rather than silently misreading it.

@@ -110,6 +110,9 @@ pub enum Source {
     /// future use if MIK ever stamps an identifying marker we can detect.
     MixedInKey,
     Unknown,
+    /// The `.meedyameta` file beside the media file, not a tag inside it.
+    /// Ranked below every other source unless the caller asks otherwise.
+    Sidecar,
 }
 
 // ============================================================
