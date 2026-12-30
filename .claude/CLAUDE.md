@@ -15,7 +15,7 @@ MeedyaSuite-core is the **shared core library** for all MeedyaSuite applications
 
 ## Architecture (high-level)
 
-Rust workspace, 13 crates, 1464 tests (1869 with `--all-features`; Linux CI figures worked out on 2026-12-29 from the macOS measurement, 1472 / 1877, which runs 8 more; CI has not run on this branch). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
+Rust workspace, 13 crates, 1464 tests (1869 with `--all-features`; Linux CI figures worked out on 2026-12-30 from the macOS measurement, 1472 / 1877, which runs 8 more; CI has not run on this branch). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
 
 ### Consumption paths
 
