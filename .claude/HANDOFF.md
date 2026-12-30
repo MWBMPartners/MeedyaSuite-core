@@ -24,7 +24,7 @@ The MP4/MOV reader now shows a picture on flag `0x1` alone when no track has `0x
 
 ### Step 8 merged in, and two fixes (2026-12-30; **not yet reviewed**)
 
-`work/140-lane-mp4-bytes` (tip `5fa508a`) is merged here. Since then: in an MP4/MOV file where no track has flag `0x2` or `0x4` (Apple `avconvert`), `mp4_write` neither requires nor adds `0x2`; and the relative-path companion test no longer assumes `../../target`. Measured on macOS: 1525 / 1967 (`--all-features`), 0 failing; Linux 1517 / 1959 worked out. Open: the reader reads no layout from such a file, even one just written (it needs `0x1` and `0x2`). Older totals below are of their own dates.
+`work/140-lane-mp4-bytes` (tip `5fa508a`) is merged here. Since then: in an MP4/MOV file where no track has flag `0x2` or `0x4` (Apple `avconvert`), `mp4_write` neither requires nor adds `0x2`; and the relative-path companion test no longer assumes `../../target`. Measured on macOS: 1525 / 1967 (`--all-features`), 0 failing; Linux 1517 / 1959 worked out. The reader now reads such files too (D-071). Older totals below are of their own dates.
 
 ### Round 2 of review fixes, companion files (2026-12-30; built, **not yet re-reviewed**)
 
