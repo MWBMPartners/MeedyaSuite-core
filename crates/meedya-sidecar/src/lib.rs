@@ -28,6 +28,8 @@
 pub mod asset;
 mod check;
 pub mod edit;
+#[cfg(feature = "extended-tags")]
+pub mod extended_tags;
 #[cfg(feature = "files")]
 pub mod files;
 pub mod identity;

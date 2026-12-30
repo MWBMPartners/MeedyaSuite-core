@@ -1313,6 +1313,7 @@ dependencies = [
  "getrandom 0.3.4",
  "meedya-lang",
  "meedya-metadata",
+ "meedya-tags-extended",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1330,6 +1331,7 @@ dependencies = [
  "meedya-metadata",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml",
 ]

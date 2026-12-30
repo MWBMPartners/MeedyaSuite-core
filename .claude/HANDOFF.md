@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 9, the old `.meedya.json` part (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
+
+`meedya-tags-extended`: `read_sidecar` only (the writers are removed). `meedya-sidecar` feature `extended-tags`: `carry_extended_tags` / `read_extended_tags`; D-062. Measured on macOS: 1594 / 2091 (`--all-features`), 0 failing; Linux 1586 / 2082 worked out. No `meedya-core` feature for `extended-tags` yet. NOT RUN: Linux CI, Windows. Next: step 11.
+
 ### MP4 save lane merged in (2026-12-30; **not yet re-reviewed**)
 
 `work/140-lane-mp4-save` (plan step 10) is merged into `work/issue-140-170-171-sidecar-and-store`. Measured on the merge, macOS: 1597 / 2089 (`--all-features`), 0 failing; Linux 1589 / 2080 worked out. NOT RUN: Linux CI, Windows. The figures in the notes below are those of their own branches.

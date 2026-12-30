@@ -21,6 +21,9 @@ unicode-normalization = "0.1"
 # The disk part (feature `files`): the one safe write (D-015, D-060). That
 # crate needs Rust 1.89, so this feature does too.
 meedya-metadata = { workspace = true, optional = true }
+# Carrying the old `.meedya.json` into an entry (feature `extended-tags`).
+meedya-tags-extended = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Already dependencies; named again so the integration tests can use them.
@@ -35,3 +38,5 @@ tempfile = { workspace = true }
 default = []
 # Load, save and check a sidecar on disk (`files`).
 files = ["dep:meedya-metadata"]
+# Carry the old `.meedya.json` into an entry (`extended_tags`).
+extended-tags = ["dep:meedya-tags-extended", "dep:serde_json"]

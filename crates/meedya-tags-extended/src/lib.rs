@@ -76,7 +76,7 @@ pub use quick_tag::{
     QuickTagCategory, QuickTagSchema, QuickTagValidationError, QuickTagValues,
 };
 pub use sidecar_json::{
-    read_sidecar, sidecar_path_for, write_sidecar, write_sidecar_with_format, MeedyaSidecar,
-    SidecarError, SidecarFormat, SCHEMA_VERSION as SIDECAR_SCHEMA_VERSION, SIDECAR_SUFFIX,
+    read_sidecar, sidecar_path_for, MeedyaSidecar, OldFile, OldSidecar, MAX_SIDECAR_BYTES,
+    SCHEMA_VERSION as SIDECAR_SCHEMA_VERSION, SIDECAR_SUFFIX,
 };
 pub use stems::{clear_stems, read_stems, write_stems, StemMetadata, StemRole, StemSource};

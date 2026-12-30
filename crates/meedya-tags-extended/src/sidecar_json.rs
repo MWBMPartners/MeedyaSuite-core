@@ -1,37 +1,34 @@
 // Copyright (c) 2026 MeedyaSuite
 // Licensed under the MIT License. See LICENSE file in the project root.
 //
-// Sidecar JSON metadata — `.meedya.json` companion files.
+// The old `.meedya.json` companion file — read only.
 //
-// Carries the rich `ExtendedTags` shape in a portable, diff-friendly,
-// tool-agnostic form. Survives lossy re-encoding without round-trip risk
-// because the data lives separately from the audio container.
-//
-// Pairs alongside the existing `.lrc` sidecar pattern from `meedya-lyrics`.
+// It is read so that what it holds can be carried into the `.meedyameta`
+// sidecar (`meedya-sidecar`, feature `extended-tags`; decision D-062,
+// MeedyaMuxer D-260). Nothing here writes, renames or deletes it.
 
-use std::io;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use meedya_metadata::companion::{read_companion, CompanionError};
 use serde::{Deserialize, Serialize};
 
 use crate::model::ExtendedTags;
 
-/// Current sidecar schema version. Bump on breaking changes; reader
-/// rejects unknown versions with `IoError::UnsupportedSchemaVersion`.
+/// The newest version of the old format this code understands.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Sidecar suffix appended to media filenames: `track.flac` → `track.flac.meedya.json`.
 pub const SIDECAR_SUFFIX: &str = ".meedya.json";
 
-// ============================================================
-// Sidecar Type
-// ============================================================
+/// The largest old file that is read.
+pub const MAX_SIDECAR_BYTES: u64 = 1024 * 1024;
 
-/// The full sidecar document.
+/// The content of an old sidecar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeedyaSidecar {
-    /// Schema version. Readers reject unknown versions rather than guessing.
+    /// Schema version.
     pub version: u32,
     /// Tool that wrote this sidecar (e.g. `"meedya-manager 0.5.0"`).
     pub generated_by: String,
@@ -41,68 +38,30 @@ pub struct MeedyaSidecar {
     pub extended_tags: ExtendedTags,
 }
 
-impl MeedyaSidecar {
-    /// Construct a v1 sidecar from `extended_tags` + tooling metadata.
-    pub fn new(extended_tags: ExtendedTags, generated_by: impl Into<String>) -> Self {
-        Self {
-            version: SCHEMA_VERSION,
-            generated_by: generated_by.into(),
-            generated_at: Utc::now(),
-            extended_tags,
-        }
-    }
+/// An old sidecar that was read, with what identifies the file it came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldFile {
+    /// What it holds.
+    pub sidecar: MeedyaSidecar,
+    /// Its file name, without any folder.
+    pub file_name: String,
+    /// The SHA-256 of its content.
+    pub sha256: [u8; 32],
 }
 
-/// Pretty-print or compact JSON output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidecarFormat {
-    /// Pretty-printed with 2-space indent. Git-friendly.
-    Pretty,
-    /// Single-line compact JSON.
-    Compact,
+/// What [`read_sidecar`] found. In no case is the file changed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OldSidecar {
+    /// Read and understood.
+    Old(Box<OldFile>),
+    /// Written by a newer version of the format.
+    Newer {
+        /// Its version.
+        version: u64,
+    },
+    /// Not readable: damaged, too large, a link, or refused by the disk.
+    Unreadable(String),
 }
-
-/// Errors from sidecar I/O.
-#[derive(Debug)]
-pub enum SidecarError {
-    /// Filesystem I/O failed.
-    Io(io::Error),
-    /// JSON parse or serialise failed.
-    Json(serde_json::Error),
-    /// Sidecar's `version` is newer than this build understands.
-    UnsupportedSchemaVersion { found: u32, supported: u32 },
-}
-
-impl std::fmt::Display for SidecarError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "sidecar io: {e}"),
-            Self::Json(e) => write!(f, "sidecar json: {e}"),
-            Self::UnsupportedSchemaVersion { found, supported } => write!(
-                f,
-                "sidecar schema version {found} is newer than supported {supported}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SidecarError {}
-
-impl From<io::Error> for SidecarError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<serde_json::Error> for SidecarError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Json(e)
-    }
-}
-
-// ============================================================
-// Public API
-// ============================================================
 
 /// Compute the sidecar path for `media`: `track.flac` → `track.flac.meedya.json`.
 pub fn sidecar_path_for(media: &Path) -> PathBuf {
@@ -111,80 +70,81 @@ pub fn sidecar_path_for(media: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Write `sidecar` next to `media` as `<media>.meedya.json` in pretty
-/// format. Returns the written path.
-pub fn write_sidecar(media: &Path, sidecar: &MeedyaSidecar) -> Result<PathBuf, SidecarError> {
-    write_sidecar_with_format(media, sidecar, SidecarFormat::Pretty)
-}
-
-/// Write `sidecar` next to `media` in the requested format. Returns the
-/// written path.
-pub fn write_sidecar_with_format(
-    media: &Path,
-    sidecar: &MeedyaSidecar,
-    format: SidecarFormat,
-) -> Result<PathBuf, SidecarError> {
+/// Reads the old sidecar of `media`. `None`: there is none.
+///
+/// A link at the name is never followed, and nothing over
+/// [`MAX_SIDECAR_BYTES`] is read.
+pub fn read_sidecar(media: &Path) -> Option<OldSidecar> {
     let path = sidecar_path_for(media);
-    let text = match format {
-        SidecarFormat::Pretty => serde_json::to_string_pretty(sidecar)?,
-        SidecarFormat::Compact => serde_json::to_string(sidecar)?,
+    let mut file = match read_companion(&path, MAX_SIDECAR_BYTES) {
+        Ok(Some(file)) => file,
+        Ok(None) => return None,
+        Err(e) => return Some(unreadable(&e)),
     };
-    std::fs::write(&path, text)?;
-    Ok(path)
-}
-
-/// Read the sidecar for `media`, if one exists. Returns `Ok(None)` when
-/// no sidecar is present; `Err` for read or parse failures or unsupported
-/// schema versions.
-pub fn read_sidecar(media: &Path) -> Result<Option<MeedyaSidecar>, SidecarError> {
-    let path = sidecar_path_for(media);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(SidecarError::Io(e)),
-    };
-    let sidecar: MeedyaSidecar = serde_json::from_str(&text)?;
-    if sidecar.version > SCHEMA_VERSION {
-        return Err(SidecarError::UnsupportedSchemaVersion {
-            found: sidecar.version,
-            supported: SCHEMA_VERSION,
-        });
+    let sha256 = file.sha256();
+    let mut bytes = Vec::new();
+    if let Err(e) = file.read_to_end(&mut bytes) {
+        return Some(OldSidecar::Unreadable(e.to_string()));
     }
-    Ok(Some(sidecar))
+    // The version is looked at first: a newer file may not fit the old shape.
+    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(e) => return Some(OldSidecar::Unreadable(format!("not JSON: {e}"))),
+    };
+    if let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) {
+        if version > u64::from(SCHEMA_VERSION) {
+            return Some(OldSidecar::Newer { version });
+        }
+    }
+    // From the bytes, not the value: a repeated member is refused this way.
+    Some(match serde_json::from_slice(&bytes) {
+        Ok(sidecar) => OldSidecar::Old(Box::new(OldFile {
+            sidecar,
+            file_name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            sha256,
+        })),
+        Err(e) => OldSidecar::Unreadable(format!("not an old sidecar: {e}")),
+    })
 }
 
-// ============================================================
-// Tests
-// ============================================================
+fn unreadable(error: &CompanionError) -> OldSidecar {
+    // Not the error's own text: it says "nothing was changed" about writing.
+    OldSidecar::Unreadable(match error {
+        CompanionError::TooLarge { .. } => format!("larger than {MAX_SIDECAR_BYTES} bytes"),
+        CompanionError::NotRegularFile { .. } => "not an ordinary file".to_owned(),
+        other => other.to_string(),
+    })
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai_content::AiContentFlags;
-    use crate::model::{EnergyValue, KeyMode, MusicalKey, Note};
-    use tempfile::TempDir;
 
-    fn rich_tags() -> ExtendedTags {
-        ExtendedTags {
-            bpm: Some(128.5),
-            key: Some(MusicalKey {
-                tonic: Note::A,
-                mode: KeyMode::Minor,
-            }),
-            energy: Some(EnergyValue::Mik(7)),
-            cue_points: vec![],
-            loops: vec![],
-            beat_grid: None,
-            comment: Some("Δοκιμή — round-trip 🎵".to_owned()),
-            ai_content: AiContentFlags {
-                is_ai: Some(false),
-                ai_enhanced: Some(true),
-                ai_enhance_detail: Some("iZotope RX 11 voice de-noise".to_owned()),
-                ..Default::default()
-            },
-            stems: None,
-            play_history: Default::default(),
-        }
+    fn text(version: u32) -> String {
+        format!(
+            r#"{{"version":{version},"generated_by":"t","generated_at":"2026-01-01T00:00:00Z","extended_tags":{}}}"#,
+            serde_json::to_string(&ExtendedTags {
+                bpm: Some(128.5),
+                comment: Some("Δοκιμή 🎵".to_owned()),
+                ..ExtendedTags::default()
+            })
+            .unwrap()
+        )
+    }
+
+    fn read_holding(content: &[u8]) -> OldSidecar {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("track.flac");
+        let path = sidecar_path_for(&media);
+        std::fs::write(&path, content).unwrap();
+        let found = read_sidecar(&media).expect("something is there");
+        assert_eq!(std::fs::read(&path).unwrap(), content, "left as it was");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        found
     }
 
     #[test]
@@ -200,109 +160,63 @@ mod tests {
     }
 
     #[test]
-    fn write_then_read_round_trip() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        // Touch the media file so the path is realistic; not required by the API.
-        std::fs::write(&media, b"fake flac").unwrap();
-
-        let sidecar = MeedyaSidecar::new(rich_tags(), "meedya-test 1.0");
-        let written = write_sidecar(&media, &sidecar).unwrap();
-        assert!(written.exists());
-
-        let read = read_sidecar(&media).unwrap().expect("sidecar present");
-        assert_eq!(read.version, SCHEMA_VERSION);
-        assert_eq!(read.extended_tags, sidecar.extended_tags);
-        assert_eq!(read.generated_by, "meedya-test 1.0");
-    }
-
-    #[test]
-    fn read_missing_sidecar_returns_none() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("nope.flac");
-        let read = read_sidecar(&media).unwrap();
-        assert!(read.is_none());
-    }
-
-    #[test]
-    fn pretty_format_is_human_readable() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar = MeedyaSidecar::new(rich_tags(), "test");
-        let path = write_sidecar_with_format(&media, &sidecar, SidecarFormat::Pretty).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        // Pretty output has newlines between fields.
-        assert!(text.contains('\n'), "pretty format should have newlines");
-        assert!(text.contains("\"version\""));
-    }
-
-    #[test]
-    fn compact_format_is_single_line() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar = MeedyaSidecar::new(rich_tags(), "test");
-        let path = write_sidecar_with_format(&media, &sidecar, SidecarFormat::Compact).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        // Compact JSON has no embedded newlines (apart from trailing — but
-        // serde_json::to_string doesn't add a trailing newline either).
-        assert!(!text.contains('\n'), "compact format should be single line");
-    }
-
-    #[test]
-    fn unsupported_future_version_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar_path = sidecar_path_for(&media);
-        // Hand-write a future-version sidecar.
-        let fake = format!(
-            r#"{{"version":999,"generated_by":"future","generated_at":"2099-01-01T00:00:00Z","extended_tags":{}}}"#,
-            serde_json::to_string(&rich_tags()).unwrap()
+    fn an_old_file_is_read_with_its_name_and_digest() {
+        let OldSidecar::Old(old) = read_holding(text(1).as_bytes()) else {
+            panic!("not read");
+        };
+        assert_eq!(old.file_name, "track.flac.meedya.json");
+        assert_eq!(old.sidecar.extended_tags.bpm, Some(128.5));
+        assert_eq!(
+            old.sidecar.extended_tags.comment.as_deref(),
+            Some("Δοκιμή 🎵")
         );
-        std::fs::write(&sidecar_path, fake).unwrap();
-        let err = read_sidecar(&media).unwrap_err();
+        use sha2::Digest;
+        assert_eq!(old.sha256[..], sha2::Sha256::digest(text(1))[..]);
+    }
+
+    #[test]
+    fn a_missing_file_is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(read_sidecar(&tmp.path().join("nope.flac")), None);
+    }
+
+    #[test]
+    fn a_newer_version_is_named_and_left() {
+        assert_eq!(
+            read_holding(text(2).as_bytes()),
+            OldSidecar::Newer { version: 2 }
+        );
+        // Even one that no longer has the old shape.
+        assert_eq!(
+            read_holding(br#"{"version":999}"#),
+            OldSidecar::Newer { version: 999 }
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_large_file_is_unreadable_and_left() {
+        for content in [
+            b"not json".to_vec(),
+            b"{}".to_vec(),
+            text(1).as_bytes()[..40].to_vec(),
+            vec![b' '; 2 * 1024 * 1024],
+        ] {
+            assert!(matches!(read_holding(&content), OldSidecar::Unreadable(_)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("track.flac");
+        let target = tmp.path().join("target");
+        std::fs::write(&target, text(1)).unwrap();
+        std::os::unix::fs::symlink(&target, sidecar_path_for(&media)).unwrap();
         assert!(matches!(
-            err,
-            SidecarError::UnsupportedSchemaVersion {
-                found: 999,
-                supported: SCHEMA_VERSION
-            }
+            read_sidecar(&media),
+            Some(OldSidecar::Unreadable(_))
         ));
-    }
-
-    #[test]
-    fn malformed_json_returns_json_error() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar_path = sidecar_path_for(&media);
-        std::fs::write(&sidecar_path, b"not json").unwrap();
-        let err = read_sidecar(&media).unwrap_err();
-        assert!(matches!(err, SidecarError::Json(_)));
-    }
-
-    #[test]
-    fn unicode_preserved_in_comment() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar = MeedyaSidecar::new(rich_tags(), "test");
-        write_sidecar(&media, &sidecar).unwrap();
-        let read = read_sidecar(&media).unwrap().unwrap();
-        assert_eq!(
-            read.extended_tags.comment.as_deref(),
-            Some("Δοκιμή — round-trip 🎵")
-        );
-    }
-
-    #[test]
-    fn round_trips_ai_content() {
-        let tmp = TempDir::new().unwrap();
-        let media = tmp.path().join("track.flac");
-        let sidecar = MeedyaSidecar::new(rich_tags(), "test");
-        write_sidecar(&media, &sidecar).unwrap();
-        let read = read_sidecar(&media).unwrap().unwrap();
-        assert_eq!(read.extended_tags.ai_content.ai_enhanced, Some(true));
-        assert_eq!(
-            read.extended_tags.ai_content.ai_enhance_detail.as_deref(),
-            Some("iZotope RX 11 voice de-noise")
-        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), text(1));
     }
 }

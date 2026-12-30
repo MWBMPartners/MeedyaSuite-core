@@ -1342,3 +1342,13 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - The default build of `meedya-sidecar` no longer warns: the manifest's `origin` mark and its counter exist only with the feature `files`.
 - The test of re-reading a half-written file no longer races a thread against a 100 ms pause: the waiting is passed in (`load_waiting`), and the test moved into `files.rs`.
 - Measured on macOS: 1597 default, 2089 `--all-features`, 0 failing. The per-crate total in `CONTEXT.md` said 2052; it is 2089.
+
+---
+
+## 2026-12-30 — the old `.meedya.json` (issue #140 plan step 9; not yet reviewed)
+
+- `write_sidecar`, `write_sidecar_with_format`, `SidecarFormat`, `SidecarError` removed; `read_sidecar` is bounded (1 MiB), refuses links and returns `Old` / `Newer` / `Unreadable`.
+- `meedya_sidecar::extended_tags` (feature `extended-tags`) carries the tags into a matched entry; fractions as text. Decision D-062 written.
+- `serde_json` `float_roundtrip` turned on so old numbers are read exactly.
+- An entry already holding tags from another source is left alone (refused), so nothing is replaced.
+- Measured on macOS: 1594 default, 2091 `--all-features`, 0 failing.
