@@ -1244,3 +1244,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Fixed: a second, different value from the winner's own source was dropped without a word. `resolve` now needs `T: PartialEq`.
 - Not done: the old `.meedya.json` part of step 9 and decision D-062.
 - Measured on macOS: 1531 default, 1973 `--all-features`, 0 failing. Linux 1523 / 1965 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — MP4/MOV reader: files that mark no track (issue #203, first point; not yet reviewed)
+
+- A picture is shown on flag `0x1` alone when no track has `0x2` or `0x4` (D-071, superseding in part D-053's known limit). One shared rule for reader and writer (`Mp4Layout::marks_tracks`). A non-picture track with an unreadable header counts as a mark.
+- Checked on files made by Apple's `avconvert` (`.mp4` with one and two pictures, `.m4v` with one): layout read, changed, written, read back, decodes in `ffmpeg`. No player tried.
+- Output planning: `avconvert` files now have a composition, so plans for them now deal with a layout where there was none.
+- Measured on macOS: 1531 default, 1976 `--all-features`, 0 failing. Linux 1523 / 1968 worked out; CI has not run.

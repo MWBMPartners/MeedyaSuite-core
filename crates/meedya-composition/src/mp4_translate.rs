@@ -23,9 +23,10 @@
 //! the plan back with [`place_track`].
 //!
 //! NOT RUN: the ISO 14496-12 text (paid); no player was tested.
-//! Known limit: a file that sets only flag `0x1` on every track may rely on
-//! ISO's "none set means all set" rule, which could not be checked; such a
-//! file gives [`NoComposition::NoShownTrack`], never a guess.
+//!
+//! **A picture is shown** when its track has flags `0x1` and `0x2`. When no
+//! track in the file, of any kind, has `0x2` or `0x4` (as in an Apple
+//! `avconvert` `.mp4`/`.m4v`), flag `0x1` alone is enough (decision D-071).
 
 use crate::id::{AssetId, CompositionId, GroupId, TrackId};
 use crate::isobmff::Mp4Layout;
@@ -241,7 +242,8 @@ pub fn place_track(
 pub struct TrackPlacement {
     /// The track in the document.
     pub track: TrackId,
-    /// Flags `0x1` and `0x2` are both set.
+    /// Flags `0x1` and `0x2` are both set; flag `0x1` alone is enough when
+    /// no track in the file has `0x2` or `0x4`.
     pub shown: bool,
     /// Its place, or why it has none.
     pub placement: Result<Placement, NotTranslated>,
@@ -416,6 +418,7 @@ pub fn translate_layout(
         }
     }
     let movie = layout.movie.matrix;
+    let marks = layout.marks_tracks();
     let mut items = Vec::with_capacity(layout.video_tracks.len());
     for t in &layout.video_tracks {
         let id = TrackId::new(format!("track-{}", t.track_id))
@@ -424,7 +427,7 @@ pub fn translate_layout(
             id,
             track_id: t.track_id,
             header: &t.header,
-            shown: t.header.is_enabled() && t.header.is_in_movie(),
+            shown: t.header.is_enabled() && (!marks || t.header.is_in_movie()),
             raw: raw_place(&t.header, &movie),
         });
     }
@@ -1320,7 +1323,8 @@ mod tests {
             (3, true),
             (0xB, true),
         ] {
-            let t = go(&lay(vec![tk(1, flags, 0, 0, m1())]));
+            // A second, switched-off track marks the file, so both flags count.
+            let t = go(&lay(vec![tk(1, flags, 0, 0, m1()), tk(2, 2, 0, 0, m1())]));
             assert_eq!(t.tracks[0].shown, shown, "flags {flags:#x}");
             if !shown {
                 assert_eq!(t.no_composition, Some(NoComposition::NoShownTrack));
@@ -1332,6 +1336,14 @@ mod tests {
                 .presentation
                 .tap_header_flags(0xB)
         );
+        // A file that marks no track: `0x1` alone shows a picture.
+        let t = go(&lay(vec![tk(1, 1, 0, 0, m1()), tk(2, 0, 0, 0, m1())]));
+        assert!(t.tracks[0].shown && !t.tracks[1].shown);
+        assert_eq!(comp_of(&t).views.len(), 1);
+        // A track that could not be read might carry a mark.
+        let mut l = lay(vec![tk(1, 1, 0, 0, m1())]);
+        l.unreadable_other_tracks = 1;
+        assert!(!go(&l).tracks[0].shown);
         let none = go(&lay(vec![]));
         assert_eq!(none.no_composition, Some(NoComposition::NoShownTrack));
         assert!(none.tracks.is_empty());

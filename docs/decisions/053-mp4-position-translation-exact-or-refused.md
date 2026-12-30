@@ -12,4 +12,5 @@
 - **Rules out:** floating point; rounding on reading; guessing which shown group member is meant; reading a free angle or shear as "nearly" a right angle; a new cargo feature or dependency; changing the slice 1 or 2 schema version, validation or reader.
 - **Implemented in:** `crates/meedya-composition/src/model.rs` (`Rotation`, `View`), `crates/meedya-composition/src/mp4_translate.rs`, tests in `tests/mp4_translate.rs`, `tests/model.rs` and the module's unit tests; commit named on issue #165.
 - **Supersedes:** nothing. **Issues:** #161, #165. Follows decisions 051 and 052.
+- **Superseded in part by:** D-071 (the known limit below: a file that marks no track is now read by flag `0x1` alone).
 - **Known limit:** a file that sets only flag `0x1` may rely on ISO 14496-12's "none set means all set" rule (from memory; the standard is paid and was not checked); such a file gives `no_shown_track`, never a guess.

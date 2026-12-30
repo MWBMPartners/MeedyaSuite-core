@@ -65,7 +65,7 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-050 | 2026-12-21 | [Undoing a promoted set is honest about several-name originals; recovery counts as called even with a record left](050-set-rollback-and-recovery-called-not-clean.md) | Current |
 | D-051 | 2026-12-28 | [The multiview layout model starts as a provisional crate of its own, `meedya-composition`](051-multiview-layout-model-first-slice.md) | Superseded in part by D-055 |
 | D-052 | 2026-12-29 | [The MP4/MOV layout reader is read-only, keeps raw numbers, and does not interpret position or flag 0x8](052-mp4-mov-layout-reader-is-read-only-and-never-interprets.md) | Current |
-| D-053 | 2026-12-29 | [MP4/MOV position is read exactly or refused, written back to the nearest and reported; rotation and mirroring join the view; nothing is called picture-in-picture](053-mp4-position-translation-exact-or-refused.md) | Current |
+| D-053 | 2026-12-29 | [MP4/MOV position is read exactly or refused, written back to the nearest and reported; rotation and mirroring join the view; nothing is called picture-in-picture](053-mp4-position-translation-exact-or-refused.md) | Superseded in part by D-071 |
 | D-054 | 2026-12-29 | [Timing is exact seconds on one shared clock at normal speed; gaps and source ends are worked out, not stored; missing timing is "not stated"; anything but speed 1 is refused](054-exact-timing-one-clock-speed-one.md) | Current |
 | D-055 | 2026-12-29 | [Links and labels are stated, never inferred; sound and subtitle tracks live in their own list; "not stated" is not "none"; `meedya-lang` is a dependency](055-links-and-labels-stated-never-inferred.md) | Current |
 | D-056 | 2026-12-29 | [Matroska and WebM track facts are read, never turned into a layout, group or link; 3D planes and joined parts are reported apart from the document](056-matroska-track-facts-never-a-layout.md) | Current |
@@ -75,3 +75,4 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-068 | 2026-12-30 | [The shared `.meedyameta` example files are copied into Core: the data only, with their origin and a checksum of each](068-shared-sidecar-example-files.md) | Current |
 | D-069 | 2026-12-30 | [A linked folder on the way to a companion file is followed, by the check as by the write; a link at the file's own name is not](069-companion-linked-folders-followed.md) | Current |
 | D-070 | 2026-12-30 | [A companion file with more than one name is read but never written, and is never saved in two steps](070-companion-with-several-names-refused.md) | Current |
+| D-071 | 2026-12-30 | [An MP4/MOV file that marks no track is read by the "on" flag alone](071-files-that-mark-no-track-are-read-by-the-on-flag-alone.md) | Current |

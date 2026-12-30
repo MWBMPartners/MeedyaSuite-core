@@ -337,6 +337,20 @@ pub struct Mp4Layout {
     pub fragmented: bool,
 }
 
+impl Mp4Layout {
+    /// Whether this file marks any track as in the movie (flag `0x2`) or
+    /// preview (`0x4`). One that marks none (an Apple `avconvert`
+    /// `.mp4`/`.m4v`) is read and written by flag `0x1` alone (decision
+    /// D-071). A track whose header could not be read might carry a mark,
+    /// so such a file counts as marking.
+    pub(crate) fn marks_tracks(&self) -> bool {
+        self.unreadable_other_tracks > 0
+            || (self.video_tracks.iter().map(|t| t.header.flags))
+                .chain(self.other_tracks.iter().map(|t| t.header.flags))
+                .any(|flags| flags & 0x6 != 0)
+    }
+}
+
 impl From<RationalError> for IsobmffError {
     fn from(_: RationalError) -> Self {
         // Cannot happen: the bottom number is the constant 65,536.

@@ -4,9 +4,9 @@
 > `work/safe-new-file-writing`, which holds main (with its safe saving) and
 > `feature/work-in-progress` (with the language rules) brought together, plus the new
 > `publish` area (#125). It is not `main` itself.
-> Last updated: 2026-12-30 (`meedya-composition` gains `mp4_write`, plan step 8, issue #171, review findings since fixed, not yet re-reviewed; before it `meedya-composition` gains optional view ids and `rebind`, plan step 1 of `docs/plans/issue-140-170-171-plan.md`; before it `meedya-composition` gains exact timing: time maps, view schedules and MP4/MOV edit-list translation, issue #166; before it position translation, issue #165, the reader, issue #164, and the new crate, issue #161). `meedya-metadata` gained `companion` on 2026-12-30 (issue #140 step 6). Test counts measured 2026-12-30 on macOS with
+> Last updated: 2026-12-30 (the MP4/MOV reader shows a picture on flag `0x1` alone in a file that marks no track, D-071, issue #203; `meedya-composition` gains `mp4_write`, plan step 8, issue #171, review findings since fixed, not yet re-reviewed; before it `meedya-composition` gains optional view ids and `rebind`, plan step 1 of `docs/plans/issue-140-170-171-plan.md`; before it `meedya-composition` gains exact timing: time maps, view schedules and MP4/MOV edit-list translation, issue #166; before it position translation, issue #165, the reader, issue #164, and the new crate, issue #161). `meedya-metadata` gained `companion` on 2026-12-30 (issue #140 step 6). Test counts measured 2026-12-30 on macOS with
 > `cargo test --workspace [--all-features] --locked --no-fail-fast`: 1531 passing with default
-> features, 1973 with `--all-features` on macOS, which runs 8 more than the Linux CI machine: the Linux CI figures, 1523 / 1965, are worked out from that and to be confirmed by CI, which has not run on this branch. Windows: not measured. Per crate (`--all-features`): see the line under
+> features, 1976 with `--all-features` on macOS, which runs 8 more than the Linux CI machine: the Linux CI figures, 1523 / 1968, are worked out from that and to be confirmed by CI, which has not run on this branch. Windows: not measured. Per crate (`--all-features`): see the line under
 > the crate table below. See [HANDOFF.md](HANDOFF.md) §0 for in-flight state and
 > [HISTORY.md](HISTORY.md) for the narrative.
 
@@ -41,11 +41,11 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-sidecar](../crates/meedya-sidecar/) | **Provisional** `.meedyameta` companion file (issue #140; decision D-059; draft spec at MeedyaMuxer commit `243079a5`). So far only the strict scanner (`scan`, `Tree`, `Reason`): no manifest, matching or disk access yet. Opt-in `sidecar` feature of `meedya-core`, in `full`. Plan: `docs/plans/issue-140-170-171-plan.md`. | **Scanner only (provisional, not yet reviewed)** | 24 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1523 tests with default features, 1965 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1531 / 1973, 8 more tests exist only on macOS) on the merged `work/issue-140-170-171-sidecar-and-store`; CI has not yet confirmed them. Windows: not measured here.
+**Total: 1523 tests with default features, 1968 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1531 / 1976, 8 more tests exist only on macOS) on the merged `work/issue-140-170-171-sidecar-and-store`; CI has not yet confirmed them. Windows: not measured here.
 
 > **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 24 · `meedya-tags-extended` 189 (adds up to 1973 on macOS).
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 353 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 24 · `meedya-tags-extended` 189 (adds up to 1976 on macOS).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -171,7 +171,7 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 ```bash
 cargo build --workspace          # all 14 crates
 cargo test  --workspace          # 1523 tests
-cargo test  --workspace --all-features   # 1965 tests (the CI configuration)
+cargo test  --workspace --all-features   # 1968 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```

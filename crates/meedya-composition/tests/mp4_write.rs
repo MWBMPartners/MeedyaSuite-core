@@ -721,6 +721,60 @@ fn unmarked(mut tracks: Vec<Tk>) -> File {
 }
 
 #[test]
+fn a_file_with_no_movie_marks_is_read_as_showing_what_is_switched_on() {
+    let mut off = Tk::video(4);
+    off.flags = 0;
+    let f = unmarked(vec![Tk::video(1), Tk::inset(2), Tk::sound(3), off]);
+    let (doc, _) = read(&f.build());
+    let shown: Vec<_> = doc.compositions[0]
+        .views
+        .iter()
+        .map(|v| v.source.clone())
+        .collect();
+    assert_eq!(
+        shown,
+        vec![ViewSource::Track(tid(1)), ViewSource::Track(tid(2))]
+    );
+}
+
+#[test]
+fn one_marked_track_of_any_kind_keeps_the_two_flag_rule() {
+    // 0x2 or 0x4, on a sound track: pictures with only 0x1 are not shown.
+    for mark in [0x2, 0x4] {
+        let mut f = unmarked(vec![Tk::video(1), Tk::inset(2), Tk::sound(3)]);
+        f.tracks[2].flags |= mark;
+        let (doc, _) = read(&f.build());
+        assert!(doc.compositions.is_empty(), "mark {mark:#x}");
+    }
+}
+
+#[test]
+fn a_layout_written_to_a_file_with_no_movie_marks_is_read_back() {
+    let f = unmarked(vec![Tk::video(1), Tk::inset(2), Tk::sound(3)]);
+    let (b, p, out) = edit(&f, move_inset);
+    assert!(matches!(p.layout, LayoutAction::Write(_)), "{:?}", p.layout);
+    let file = apply(&b.file, &out.unwrap(), false);
+    for n in [1, 2, 3] {
+        assert_eq!(header(&file, n).flags, 1, "track {n}");
+    }
+    let after = Built {
+        moov: file[b.moov_offset as usize..][..b.moov.len()].to_vec(),
+        file,
+        ..b
+    };
+    let (doc, facts) = read(&after);
+    let inset = doc.compositions[0]
+        .views
+        .iter()
+        .find(|v| v.source == ViewSource::Track(tid(2)))
+        .unwrap();
+    assert_eq!(inset.rect, rect(0, 0, 960, 540));
+    // Planned again unchanged, the written file needs no further change.
+    let again = plan(&doc, &facts);
+    assert_eq!(run(&after, &doc, &again).unwrap(), Vec::new());
+}
+
+#[test]
 fn a_file_with_no_movie_marks_can_have_another_sound_chosen() {
     let mut first = Tk::sound(3);
     first.group = 1;

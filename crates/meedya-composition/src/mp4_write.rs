@@ -17,9 +17,8 @@
 //!
 //! **A file that marks no track** as in the movie (`0x2`) or preview (`0x4`),
 //! such as an `.mp4` or `.m4v` from Apple's `avconvert`, uses only bit `0x1`:
-//! `0x2` is then neither needed nor added. This crate's reader still counts a
-//! picture as shown only with both `0x1` and `0x2`, so it does not read a
-//! layout back from such a file.
+//! `0x2` is then neither needed nor added. This crate's reader follows the
+//! same rule, so it reads the written layout back (decision D-071).
 //!
 //! **Pictures are left alone** when the document's pictures, groups and
 //! layouts are those read from the file and no picture is switched on or off:
@@ -809,7 +808,7 @@ pub fn plan_mp4_changes(
     let quicktime = *container == Container::Mov;
     // Whether this file marks tracks as in the movie (or preview) at all. One
     // that marks none plays every track with `0x1`, so none is asked for.
-    let marks = tracks.iter().any(|t| t.header.flags & 0x6 != 0);
+    let marks = layout.marks_tracks();
     let on: u32 = if marks { 0x3 } else { 0x1 };
 
     // The new flags of every track.

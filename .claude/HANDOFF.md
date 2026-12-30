@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Reader and files with no movie marks (issue #203, first point; 2026-12-30; **not yet reviewed**)
+
+The MP4/MOV reader now shows a picture on flag `0x1` alone when no track has `0x2` or `0x4` (D-071), so Apple `avconvert` `.mp4`/`.m4v` files have a layout and a written one reads back. Checked on real `avconvert` files (read, write, read, `ffmpeg` decode); no player. Measured on macOS: 1531 / 1976 (`--all-features`), 0 failing; Linux 1523 / 1968 worked out. The other points of #203 are open. This replaces the "Open" line under "Step 8 merged in" below.
+
 ### Step 9, conflict order only (2026-12-30; **not yet reviewed**)
 
 `meedya-tags-extended`: `Source::Sidecar`, ranked last by default; `ConflictPolicy::prefer_sidecar`; a different value from the winner's own source is now reported. The old-sidecar part of step 9 (and decision D-062) still waits. Measured on macOS: 1531 / 1973 (`--all-features`), 0 failing; Linux 1523 / 1965 worked out.
