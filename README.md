@@ -12,22 +12,22 @@ Written in Rust. Distributable to all Meedya apps via:
 
 | Crate | Purpose | Status | Tests |
 |---|---|---|---|
-| [`meedya-analysis-block`](crates/meedya-analysis-block) | The compressed, keyed-check-sealed chapter-analysis block kept in `.meedyameta` entries, plus a small helper program for non-Rust apps (format: `docs/specs/analysis-block.md`). Not encryption. | Implemented | 14 |
+| [`meedya-analysis-block`](crates/meedya-analysis-block) | The compressed, keyed-check-sealed chapter-analysis block kept in `.meedyameta` entries, plus a small helper program for non-Rust apps (format: `docs/specs/analysis-block.md`). Not encryption. | Implemented | 18 |
 | [`meedya-codecs`](crates/meedya-codecs) | Audio/video/subtitle codecs, container formats, HDR, spatial audio, media classification, FFprobe + MediaInfo integration | Implemented | 47 |
 | [`meedya-metadata`](crates/meedya-metadata) | The [master tag list](docs/tags.md) for every MeedyaSuite app, with the binding rule for moving old tag names. Two coexisting tag-I/O surfaces: lofty-backed multi-format (`CommonTag`, `tag_io`, `tag_registry`) and `mp4ameta`-backed sandbox-safe registry for the Apple Music tagging flow. Includes `playback_bounds` (soft start/stop atoms) and codec ID tags. [Checks new media files](docs/checking.md) (`check`; the FFmpeg checker is behind the `ffmpeg` feature). | Implemented | 683 (726 with `--all-features`) |
-| [`meedya-tags-extended`](crates/meedya-tags-extended) | Multi-format tag I/O foundation with DJ metadata support. `ExtendedTags` model, `MusicalKey` (Camelot/Open Key/traditional), `CuePoint`/`LoopPoint`/`BeatGrid`, standard BPM+key+comment read/write, **Mixed In Key reader** (`mik` module). Other proprietary readers (Serato/Rekordbox/Traktor/VDJ) pending fixture-based sessions. | Implemented | 61 |
+| [`meedya-tags-extended`](crates/meedya-tags-extended) | Multi-format tag I/O foundation with DJ metadata support. `ExtendedTags` model, `MusicalKey` (Camelot/Open Key/traditional), `CuePoint`/`LoopPoint`/`BeatGrid`, standard BPM+key+comment read/write, **Mixed In Key reader** (`mik` module). Other proprietary readers (Serato/Rekordbox/Traktor/VDJ) pending fixture-based sessions. | Implemented | 183 |
 | [`meedya-library-import`](crates/meedya-library-import) | Ingest playback bounds + metadata from external library DBs. `itunes_xml` parses Music.app exports; `cuesheet` is a full CUE parser at CD-frame precision. | Implemented | 30 |
-| [`meedya-lyrics`](crates/meedya-lyrics) | LRCLIB client, LRC parser/writer, `.lrc` sidecar + ID3v2 SYLT tag-embed, Lyricsfile YAML canonical model with Apple Music TTML import (syllable-level timing) and LRC/Enhanced-LRC/SRT/WebVTT/ASS export. | Implemented | 157 |
+| [`meedya-lyrics`](crates/meedya-lyrics) | LRCLIB client, LRC parser/writer, `.lrc` sidecar + ID3v2 SYLT tag-embed, Lyricsfile YAML canonical model with Apple Music TTML import (syllable-level timing) and LRC/Enhanced-LRC/SRT/WebVTT/ASS export. | Implemented | 163 |
 | [`meedya-lang`](crates/meedya-lang) | Shared implementation of the Media Language & BCP 47 Policy (`MWBM-MEDIA-LANG`): canonical BCP 47 tags, stored order, presentation order, role ordering, preference matching, automatic audio/subtitle selection, sidecar file naming. Conformance-tested against a 290-case fixture shared with the PHP implementation. | Implemented | 120 |
 | [`meedya-providers`](crates/meedya-providers) | Metadata provider framework: traits, capabilities, registry, rate limiting, cover art helpers, match scoring, Lucene/Solr query escaping (`lucene`). | Implemented | 59 (201 with `--all-features`) |
-| [`meedya-audio-analysis`](crates/meedya-audio-analysis) | Tempo (BPM) and musical key detection from the audio itself. Refuses to answer rather than guess when it is not sure. | Implemented | 67 |
+| [`meedya-audio-analysis`](crates/meedya-audio-analysis) | Tempo (BPM) and musical key detection from the audio itself. Refuses to answer rather than guess when it is not sure. | Implemented | 68 |
 | [`meedya-fingerprint`](crates/meedya-fingerprint) | AcoustID fingerprinting + ReplayGain/EBU R128 loudness analysis. | Implemented | 12 (17 with `--all-features`) |
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
 | [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161); a view may be turned a right angle and mirrored; exact timing (when each track's media plays, when a view is shown; normal speed only); stated links and labels (which sound or subtitle track goes with which picture, languages, roles, fallback; never inferred; uses `meedya-lang`); optional read-only MP4/MOV layout reader, position translation both ways, edit-list timing and the sound, subtitle and language facts of a file (`isobmff` feature; exact numbers only, never claims picture-in-picture); optional read-only Matroska/WebM track facts (`matroska` feature: identity, kind, flags, language, name, picture size, 3D; never a layout, group or link). Unrelated to `meedya-lang`'s menu ordering. Feature `output-plan` (`composition-output` in core; slice 7, issue #169; decision D-057) plans an output without touching a file: what each container can hold, and every item kept, translated or dropped with a stated loss. | Provisional | 312 |
 | [`meedya-sidecar`](crates/meedya-sidecar) | **Provisional** reader and writer for the draft `.meedyameta` companion file (issue #140; decision D-059). So far only the strict JSON scanner, the ordered value it returns and the reason codes: it does not yet read a manifest or touch the disk. Opt-in `sidecar` feature of `meedya-core`. | Provisional | 22 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1465 tests passing** (1870 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1473 / 1878; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
+**Total: 1498 tests passing** (1903 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1506 / 1911; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -35,7 +35,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1465 tests; 1870 with --all-features)
+# Run the full test suite (1498 tests; 1903 with --all-features)
 cargo test --workspace
 
 # Build a single crate
@@ -66,7 +66,7 @@ meedya-db            = { git = "https://github.com/MWBMPartners/MeedyaSuite-core
 meedya-core = { git = "https://github.com/MWBMPartners/MeedyaSuite-core", features = ["full"] }
 ```
 
-**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 13 crates; driven by `Option::is_none_or`).
+**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 14 crates; driven by `Option::is_none_or`).
 
 ## What's Shared
 

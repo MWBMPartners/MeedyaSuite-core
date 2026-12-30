@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Lanes merged (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`, not yet reviewed)
+
+`work/140-lane-model` (plan step 1), `work/140-lane-sidecar` (step 2) and `work/140-lane-companion` (step 6) are merged here. 14 workspace crates. Measured on macOS on the merged tree: 1506 / 1911 (`--all-features`), 0 failing; Linux 1498 / 1903 worked out (macOS minus 8), not measured. This replaces the per-lane totals below, and the sidecar note about `.claude/CLAUDE.md` is done. Owner decision D-068 (copy the shared example files, data only) is recorded, not yet implemented (plan step 5).
+
 ### Sidecar plan, step 1: model fixes (2026-12-30, branch `work/140-lane-model`, not yet reviewed)
 
 Step 1 of [docs/plans/issue-140-170-171-plan.md](../docs/plans/issue-140-170-171-plan.md) is built in `meedya-composition`: a `TrackUID` of `"0"` or with a leading zero is refused; `View.id` (optional `ViewId`, unique within its composition); `rebind` (all or nothing). Measured on macOS: 1463 / 1868 (`--all-features`), 0 failing; Linux 1455 / 1860 worked out (macOS minus 8); CI has not run on this branch. Waits for review. For a later step: `output_rules.rs` compares whole views and compositions with the file as read, so a view id added after reading would count as a changed layout or lost schedule (nothing sets one yet).

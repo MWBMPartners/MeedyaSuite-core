@@ -1182,3 +1182,9 @@ Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and 
 - Changed-file protection: the change time is noted before the content is compared, so any later change is seen by the save's last check. A link put at the name after the first look is caught by file identity.
 - Differences from the plan: the tests that need the fault hooks are in `src/companion_tests.rs` (the hooks are not visible to `tests/`); clean-up finds but keeps a killed write's temporary while the companion exists; a re-read after writing compares length and SHA-256.
 - Measured counts are in `docs/API.md`. NOT RUN: Windows and Linux tests (Windows: compile check of the library and the integration test only), coverage, the other system's review.
+
+---
+
+## 2026-12-30 — lanes merged into `work/issue-140-170-171-sidecar-and-store` (not yet reviewed)
+
+Merged the model, sidecar and companion lanes with merge commits; conflicts were in documents only. Recorded owner decision D-068 (shared example files: data only). Measured on macOS on the merged tree: 1506 default, 1911 `--all-features`, 0 failing; Linux 1498 / 1903 worked out; CI has not run on this branch.

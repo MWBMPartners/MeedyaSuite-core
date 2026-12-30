@@ -11,11 +11,11 @@ MeedyaSuite-core is the **shared core library** for all MeedyaSuite applications
 - **Repository**: https://github.com/MWBMPartners/MeedyaSuite-core
 - **License**: MIT
 - **Language**: Rust, edition 2021
-- **Workspace**: 13 crates
+- **Workspace**: 14 crates
 
 ## Architecture (high-level)
 
-Rust workspace, 13 crates, 1455 tests (1860 with `--all-features`; Linux CI figures worked out on 2026-12-30 from the macOS measurement, 1463 / 1868, which runs 8 more; CI has not run on this branch). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
+Rust workspace, 14 crates, 1498 tests (1903 with `--all-features`; Linux CI figures worked out on 2026-12-30 from the macOS measurement, 1506 / 1911, which runs 8 more; CI has not run on this branch). Two co-existing tag-I/O foundations by design: `mp4ameta`-backed (sandbox/App Store safe) and `lofty`-backed (multi-format). See the full per-crate table in [CONTEXT.md](CONTEXT.md) and the public API surface in [`docs/API.md`](../docs/API.md).
 
 ### Consumption paths
 
@@ -231,8 +231,8 @@ Append a dated entry to [HISTORY.md](HISTORY.md) at the end of any substantial s
 
 ```bash
 cargo build --workspace
-cargo test  --workspace                       # 1455 tests
-cargo test  --workspace --all-features        # 1860 tests (the CI configuration)
+cargo test  --workspace                       # 1498 tests
+cargo test  --workspace --all-features        # 1903 tests (the CI configuration)
 cargo test  -p meedya-tags-extended           # single crate
 cargo doc   --workspace --no-deps --open      # exhaustive auto-generated docs
 ```
