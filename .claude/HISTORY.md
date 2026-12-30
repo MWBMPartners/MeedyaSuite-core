@@ -1235,3 +1235,14 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `mp4_write`: when no track has flag `0x2` or `0x4`, choosing another sound or subtitle track, or editing a picture, neither refuses for the missing `0x2` nor adds it. Both new tests failed before the change. The reader still needs `0x1` and `0x2` to show a picture (not changed).
 - `a_relative_path_is_recorded_in_full` makes its folder in the crate's own, not in `../../target`; run with `CARGO_TARGET_DIR` outside the repository.
 - Measured on macOS: 1525 default, 1967 `--all-features`, 0 failing. Linux 1517 / 1959 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — `meedya-sidecar`: manifest, versions, assets (issue #140, plan step 3; branch `work/140-lane-manifest`, not yet reviewed)
+
+- `Manifest` keeps the whole parsed tree; asset data is recorded by place and read one item at a time, looked up in a map. A newer major or a `mustUnderstand` name gives read-only, and then the structure is not judged and no asset is handed out.
+- The structural check is written by hand from the draft's schema and includes its text length limits (part of issue #201).
+- A reader's default limits are the specification's ceilings, not the writer's settings the plan's sketch could be read as.
+- Picture limits are D-129's safety limits as D-377 kept them; "268 million" is read as 16,384 squared.
+- New dependencies of this crate: `base64`, `sha2` (both already in the workspace).
+- Measured on macOS: 1538 default, 1980 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, review.

@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 3: manifest, versions, assets (2026-12-30, branch `work/140-lane-manifest`, not yet reviewed)
+
+`meedya-sidecar` now reads a manifest and checks assets one at a time. Measured on macOS: 1538 / 1980 (`--all-features`), 0 failing; Linux 1530 / 1972 worked out. Settled here: a reader's default whole-file limit is the 1 GiB ceiling (spec 15.1; 512 MiB is a writer's setting). Open: the draft gives no reason code for a claimed width or height that differs from the header, so claims are not checked. Next: step 4.
+
 ### Step 8 merged in, and two fixes (2026-12-30; **not yet reviewed**)
 
 `work/140-lane-mp4-bytes` (tip `5fa508a`) is merged here. Since then: in an MP4/MOV file where no track has flag `0x2` or `0x4` (Apple `avconvert`), `mp4_write` neither requires nor adds `0x2`; and the relative-path companion test no longer assumes `../../target`. Measured on macOS: 1525 / 1967 (`--all-features`), 0 failing; Linux 1517 / 1959 worked out. Open: the reader reads no layout from such a file, even one just written (it needs `0x1` and `0x2`). Older totals below are of their own dates.

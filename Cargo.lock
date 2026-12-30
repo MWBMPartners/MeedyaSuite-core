@@ -1305,6 +1305,8 @@ dependencies = [
 name = "meedya-sidecar"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
+ "sha2",
  "thiserror 2.0.18",
 ]
 

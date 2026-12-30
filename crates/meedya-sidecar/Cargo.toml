@@ -9,7 +9,14 @@ repository.workspace = true
 description = "MeedyaSuite Core — provisional reader and writer for the draft .meedyameta companion file"
 
 [dependencies]
+base64 = { workspace = true }
+sha2 = "0.10"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# Already dependencies; named again so the integration tests can use them.
+base64 = { workspace = true }
+sha2 = "0.10"
 
 [features]
 default = []
