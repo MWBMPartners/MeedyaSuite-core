@@ -543,3 +543,35 @@ fn random_bytes_never_panic() {
         same_however_it_arrives(&bytes);
     }
 }
+
+/// A list holding `values` values in all, the list itself included.
+fn values(count: usize) -> String {
+    let mut text = String::from("[");
+    text.push_str(&"1,".repeat(count - 2));
+    text.push_str("1]");
+    text
+}
+
+#[test]
+fn the_total_number_of_values_is_capped() {
+    let limits = ScanLimits::default();
+    let at_cap = scan(values(4_000_000).as_bytes(), &limits).unwrap();
+    let Tree::List(items) = at_cap else {
+        panic!("not a list")
+    };
+    assert_eq!(items.len(), 3_999_999);
+    // No room is kept beyond what the list holds.
+    assert_eq!(items.capacity(), items.len());
+
+    let over = scan(values(4_000_001).as_bytes(), &limits).unwrap_err();
+    assert_eq!(over.reason(), Some(Reason::MetadataTooLarge));
+}
+
+#[test]
+fn a_closed_object_keeps_no_spare_room() {
+    let text = r#"{"a":1,"b":2,"c":3,"d":4,"e":5}"#;
+    let Tree::Object(members) = scan(text.as_bytes(), &ScanLimits::default()).unwrap() else {
+        panic!("not an object")
+    };
+    assert_eq!(members.capacity(), 5);
+}

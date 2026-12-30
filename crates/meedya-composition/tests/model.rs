@@ -848,7 +848,7 @@ fn a_bad_view_id_is_refused() {
         )
     };
     assert!(from_json(json(r#""main""#).as_bytes()).is_ok());
-    for bad in [r#""""#, r#""a b""#, "5"] {
+    for bad in [r#""""#, r#""a b""#, "5", "null"] {
         assert!(
             from_json(json(bad).as_bytes()).is_err(),
             "{bad} was accepted"

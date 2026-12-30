@@ -122,6 +122,15 @@ pub enum RebindError {
         /// The track.
         track: TrackId,
     },
+    /// Two tracks of one asset would be named in two containers' ways, MP4 and
+    /// Matroska; one file is one or the other.
+    #[error("tracks {first} and {second} of one asset would mix MP4 and Matroska identifiers")]
+    MixedSchemes {
+        /// The track listed first.
+        first: TrackId,
+        /// The track listed second.
+        second: TrackId,
+    },
     /// Two tracks of one asset would get the same identifier.
     #[error("tracks {first} and {second} would have the same native identifier")]
     RepeatedNativeId {
@@ -143,19 +152,26 @@ impl RebindError {
             Self::WrongKind { .. } => "wrong_kind",
             Self::InvalidNativeId { .. } => "invalid_native_id",
             Self::RepeatedNativeId { .. } => "repeated_native_id",
+            Self::MixedSchemes { .. } => "mixed_schemes",
         }
     }
 }
 
 /// A copy of `doc` with every track's `native_id` replaced by the one in
 /// `new_ids`. **All or nothing:** every video and companion track must be
-/// listed exactly once, with the right [`TrackKind`], a valid identifier, and
-/// no identifier used twice within one asset. A track that the new file no
+/// listed exactly once, with the right [`TrackKind`], a valid identifier, no
+/// identifier used twice within one asset, and no mix of MP4 and Matroska
+/// identifiers within one asset. A track that the new file no
 /// longer has must be removed from the document by the caller first.
 ///
 /// The list is applied as a whole, so two tracks may swap identifiers. The
 /// first fault in list order is reported; a missing track (in document order)
 /// only when the list itself is sound.
+///
+/// **Known gap:** automatic track selection
+/// ([`labelled_tracks`](VideoPresentation::labelled_tracks)) still breaks a
+/// tie by the document's track identifier, not by the new native one, so
+/// swapped identifiers do not swap which of two equal tracks is chosen.
 pub fn rebind(
     doc: &VideoPresentation,
     new_ids: &[NewTrackId],
@@ -178,6 +194,8 @@ pub fn rebind(
 
     let mut given: HashMap<&TrackId, &NativeTrackId> = HashMap::new();
     let mut used: HashMap<(&AssetId, &NativeTrackId), &TrackId> = HashMap::new();
+    // Per asset, the first MP4 or Matroska identifier given.
+    let mut schemes: HashMap<&AssetId, (bool, &TrackId)> = HashMap::new();
     for n in new_ids {
         let track = || n.track.clone();
         let Some(&(asset, kind)) = tracks.get(&n.track) else {
@@ -195,6 +213,20 @@ pub fn rebind(
         }
         if !n.native_id.is_valid() {
             return Err(RebindError::InvalidNativeId { track: track() });
+        }
+        let is_mp4 = match n.native_id {
+            NativeTrackId::Mp4 { .. } => Some(true),
+            NativeTrackId::Matroska { .. } => Some(false),
+            _ => None,
+        };
+        if let Some(is_mp4) = is_mp4 {
+            let &mut (first_mp4, first) = schemes.entry(asset).or_insert((is_mp4, &n.track));
+            if first_mp4 != is_mp4 {
+                return Err(RebindError::MixedSchemes {
+                    first: first.clone(),
+                    second: track(),
+                });
+            }
         }
         if let Some(first) = used.insert((asset, &n.native_id), &n.track) {
             return Err(RebindError::RepeatedNativeId {

@@ -14,13 +14,21 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Review fixes on the merged branch (2026-12-30; built, **not yet re-reviewed**)
+
+Measured on macOS with these fixes: 1520 / 1926 (`--all-features`), 0 failing; Linux 1512 / 1918 worked out. Fixed from the Codex and Opus findings: companion content re-compared before every rename (also when an interrupted save is finished); no-follow, non-blocking opening of the companion name; `write_companion` and `check_writable` take `PublishSettings` (record store for exFAT/FAT32, checked on a real exFAT image); scanner capped at 4,000,000 values; removed-during-save is `changed`; D-069; view `id: null` refused, a view id no longer changes an output plan, `rebind` refuses MP4 and Matroska mixed in one asset.
+
+**Stopped, needs a design choice:** automatic track selection still breaks ties by the document track identifier, not the current native one (AUTO-010). `SelectableTrack::Id` is what callers get back to find the track, native ids repeat across assets, and `compare_identifiers` orders one string, so changing it changes a public contract.
+
+**Follow-up issues still to open:** the major version is counted before `schemaVersion` is known; `-0`; `Tree::get` speed; no text length limits; clean-up of a killed companion write; a hard-link publish can leave two names; warnings not forwarded on replace; Windows OneDrive placeholders.
+
 ### Lanes merged (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`, not yet reviewed)
 
 `work/140-lane-model` (plan step 1), `work/140-lane-sidecar` (step 2) and `work/140-lane-companion` (step 6) are merged here. 14 workspace crates. Measured on macOS on the merged tree: 1506 / 1911 (`--all-features`), 0 failing; Linux 1498 / 1903 worked out (macOS minus 8), not measured. This replaces the per-lane totals below, and the sidecar note about `.claude/CLAUDE.md` is done. Owner decision D-068 (copy the shared example files, data only) is recorded, not yet implemented (plan step 5).
 
 ### Sidecar plan, step 1: model fixes (2026-12-30, branch `work/140-lane-model`, not yet reviewed)
 
-Step 1 of [docs/plans/issue-140-170-171-plan.md](../docs/plans/issue-140-170-171-plan.md) is built in `meedya-composition`: a `TrackUID` of `"0"` or with a leading zero is refused; `View.id` (optional `ViewId`, unique within its composition); `rebind` (all or nothing). Measured on macOS: 1463 / 1868 (`--all-features`), 0 failing; Linux 1455 / 1860 worked out (macOS minus 8); CI has not run on this branch. Waits for review. For a later step: `output_rules.rs` compares whole views and compositions with the file as read, so a view id added after reading would count as a changed layout or lost schedule (nothing sets one yet).
+Step 1 of [docs/plans/issue-140-170-171-plan.md](../docs/plans/issue-140-170-171-plan.md) is built in `meedya-composition`: a `TrackUID` of `"0"` or with a leading zero is refused; `View.id` (optional `ViewId`, unique within its composition); `rebind` (all or nothing). Measured on macOS: 1463 / 1868 (`--all-features`), 0 failing; Linux 1455 / 1860 worked out (macOS minus 8); CI has not run on this branch. Waits for review. (The view-id comparison noted here is fixed, above.)
 
 ### `.meedyameta` reader and writer (issues #140, #170, #171; 2026-12-30)
 

@@ -1188,3 +1188,14 @@ Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and 
 ## 2026-12-30 — lanes merged into `work/issue-140-170-171-sidecar-and-store` (not yet reviewed)
 
 Merged the model, sidecar and companion lanes with merge commits; conflicts were in documents only. Recorded owner decision D-068 (shared example files: data only). Measured on macOS on the merged tree: 1506 default, 1911 `--all-features`, 0 failing; Linux 1498 / 1903 worked out; CI has not run on this branch.
+
+---
+
+## 2026-12-30 — review fixes on `work/issue-140-170-171-sidecar-and-store` (not yet re-reviewed)
+
+- Lost edits: a save target may now carry the expected size and SHA-256 (set only by `companion`), compared in `check_not_changed` and before every rename of a hard-linked swap; the record of a hard-link save keeps it. Media saves are unchanged.
+- `Target::open_named` neither follows nor waits for anything at the companion name.
+- `write_companion` / `check_writable` gained a `PublishSettings` argument; checked on a real exFAT disk image. Scanner: 4,000,000 values at most. Decision D-069.
+- Model: `id: null` refused; view ids ignored by output planning; `rebind` refuses mixed MP4 and Matroska schemes. AUTO-010 tie-breaks after `rebind` left open (design).
+- Each fix was reverted in a scratch copy and its test seen to fail.
+- Measured on macOS: 1520 default, 1926 `--all-features`, 0 failing.

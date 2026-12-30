@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::access_rules;
+use crate::companion;
 use crate::fault::{self, Step};
 use crate::fsx;
 use crate::hard_links::{cannot_replace, flush_folder, replace_all, replace_in_two_steps};
@@ -322,6 +323,23 @@ impl Stamp {
     }
 }
 
+/// The content a file is expected to hold, for a save that must not replace
+/// anything else (companion files only). A time and a length do not show
+/// every change: some drives keep coarse times or none that cannot be put
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Content {
+    pub(crate) size: u64,
+    pub(crate) sha256: [u8; 32],
+}
+
+/// Whether the name itself (never what a link there leads to) is an ordinary
+/// file.
+fn is_plain_file(path: &Path) -> io::Result<bool> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    Ok(metadata.is_file() && fsx::link_kind(path)? == fsx::LinkKind::Plain)
+}
+
 /// When the file's content or details last changed (Unix `ctime`, Windows
 /// `ChangeTime`), links followed. On Unix a program cannot set it back; on
 /// Windows one can, with a low-level call made for that. `None`: the drive
@@ -329,6 +347,9 @@ impl Stamp {
 #[cfg(unix)]
 pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
     use std::os::unix::fs::MetadataExt;
+    if fault::coarse_times() {
+        return Ok(None);
+    }
     let m = std::fs::metadata(path)?;
     let since = match (u64::try_from(m.ctime()), u32::try_from(m.ctime_nsec())) {
         (Ok(0), Ok(0)) => None,
@@ -346,6 +367,9 @@ pub(crate) fn change_time(path: &Path) -> io::Result<Option<SystemTime>> {
     };
     /// 100 ns steps from 1601 to 1970.
     const TO_1970: u64 = 116_444_736_000_000_000;
+    if fault::coarse_times() {
+        return Ok(None);
+    }
     let file = std::fs::File::open(path)?;
     // SAFETY: the structure is plain numbers, for which all zeros is a value.
     let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
@@ -537,6 +561,11 @@ pub(crate) struct Target {
     /// (`publish::hold`). It is not one of the names to replace and is never
     /// linked again, but it counts in the file's link count (rules A7, A8).
     hold: Option<PathBuf>,
+    /// The name itself is the file: a link there is never followed, and
+    /// nothing that is opened there can wait ([`Target::open_named`]).
+    named: bool,
+    /// Set to have the content compared before the file is replaced.
+    content: Option<Content>,
     _lock: FileLock,
 }
 
@@ -545,12 +574,38 @@ impl Target {
     /// no other save runs meanwhile, and notes it, so that a change made by
     /// anything else at any later point is noticed.
     pub(crate) fn open(path: &Path, settings: &SaveSettings<'_>) -> Result<Self, SaveError> {
+        Self::open_as(path, settings, false)
+    }
+
+    /// As [`open`](Self::open), for a file that must be the name given: a
+    /// link or alias at the name is not followed (folders above it are), and
+    /// anything but an ordinary file there is `Changed`.
+    pub(crate) fn open_named(path: &Path, settings: &SaveSettings<'_>) -> Result<Self, SaveError> {
+        Self::open_as(path, settings, true)
+    }
+
+    fn open_as(path: &Path, settings: &SaveSettings<'_>, named: bool) -> Result<Self, SaveError> {
+        let changed = || SaveError::Changed { path: path.into() };
+        let details = |real: &Path| {
+            let metadata = match named {
+                true => std::fs::symlink_metadata(real),
+                false => std::fs::metadata(real),
+            }
+            .map_err(|e| io_error(path, "read the file details", e))?;
+            if named && !is_plain_file(real).map_err(|e| io_error(path, "find the file", e))? {
+                return Err(SaveError::Changed { path: path.into() });
+            }
+            Ok(metadata)
+        };
         // The path may be given a new file while we wait for the lock.
         for _ in 0..100 {
-            let real = resolve(path, |p| std::fs::canonicalize(p))
-                .map_err(|e| io_error(path, "find the file", e))?;
-            let metadata =
-                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            let real = match (named, path.file_name()) {
+                (true, Some(name)) => resolve(folder_of(path), |p| std::fs::canonicalize(p))
+                    .map(|folder| folder.join(name)),
+                _ => resolve(path, |p| std::fs::canonicalize(p)),
+            }
+            .map_err(|e| io_error(path, "find the file", e))?;
+            let metadata = details(&real)?;
             // A rename would silently replace a file we may not write to, so
             // ask the system the same question a write would.
             if metadata.permissions().readonly() {
@@ -560,18 +615,24 @@ impl Target {
             // the way a symbolic link is: the target is changed and the alias
             // stays as it is. Done before anything opens a file, because
             // opening may fetch it from the online service (rule G3).
-            let real = follow_alias(real, path)?;
-            let metadata =
-                std::fs::metadata(&real).map_err(|e| io_error(path, "read the file details", e))?;
+            let real = match named {
+                true => real,
+                false => follow_alias(real, path)?,
+            };
+            let metadata = details(&real)?;
             if metadata.permissions().readonly() {
                 return Err(SaveError::ReadOnly { path: path.into() });
             }
             if !settings.open_cloud_only && fsx::is_cloud_only(&real).unwrap_or(false) {
                 return Err(SaveError::CloudOnly { path: path.into() });
             }
+            let may_write = |real: &Path| match named {
+                true => may_write_named(real, path),
+                false => may_write(real, path),
+            };
             // On Windows this waits until the file is ours (below).
             #[cfg(not(windows))]
-            may_write(&real, path)?;
+            may_write(&real)?;
             // Under the name as its folder stores it: a rename must not change
             // its capitals or Unicode form.
             let name = stored_name(&real).map_err(|e| io_error(path, "find the file", e))?;
@@ -585,11 +646,17 @@ impl Target {
             if stamp.identity != seen.identity {
                 continue;
             }
+            if named
+                && !is_name_of(&real, stamp.identity)
+                    .map_err(|e| io_error(path, "read the file details", e))?
+            {
+                return Err(changed());
+            }
             // Windows refuses this while another save is copying the file
             // (the system's copy does not share it for writing), so it is
             // asked under the lock, where no save of ours can be doing that.
             #[cfg(windows)]
-            may_write(&real, path)?;
+            may_write(&real)?;
             // Read the records only now that the file is ours.
             if let Some(journal) = settings.journal {
                 let records = journal
@@ -657,6 +724,8 @@ impl Target {
                 links,
                 changed: None,
                 hold: None,
+                named,
+                content: None,
                 _lock: lock,
             });
         }
@@ -712,6 +781,31 @@ impl Target {
         self.changed = Some(seen);
     }
 
+    /// From now on, also compare the file's content before it is replaced,
+    /// and again before every name of it is.
+    pub(crate) fn expect_content(&mut self, content: Content) {
+        self.content = Some(content);
+    }
+
+    pub(crate) fn expected_content(&self) -> Option<Content> {
+        self.content
+    }
+
+    /// For a named target: the name must still be the file that was opened.
+    /// Called before anything opens or copies it.
+    fn check_name(&self) -> Result<(), SaveError> {
+        if !self.named {
+            return Ok(());
+        }
+        match is_name_of(&self.real, self.stamp.identity) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SaveError::Changed {
+                path: self.given.clone(),
+            }),
+            Err(e) => Err(io_error(&self.given, "look at the file again", e)),
+        }
+    }
+
     /// The link count the file should have now: a drive that cannot count
     /// (0) still cannot.
     fn live_links(&self) -> u64 {
@@ -727,13 +821,48 @@ impl Target {
             self.changed
                 .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
         };
+        self.check_name()?;
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => Ok(()),
+            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => {
+                let same = self
+                    .content
+                    .map_or(Ok(true), |c| companion::holds_content(&self.real, c))
+                    .map_err(|e| io_error(&self.given, "read the file again", e))?;
+                match same {
+                    true => Ok(()),
+                    false => Err(SaveError::Changed {
+                        path: self.given.clone(),
+                    }),
+                }
+            }
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),
             Err(e) => Err(io_error(&self.given, "look at the file again", e)),
         }
+    }
+}
+
+/// Whether the name itself is an ordinary file with this identity. (0, 0):
+/// the drive does not tell files apart.
+fn is_name_of(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
+    Ok(is_plain_file(path)? && (identity == (0, 0) || fsx::identity_at(path)? == identity))
+}
+
+/// [`may_write`] for a name that must not be followed or waited for.
+fn may_write_named(real: &Path, given: &Path) -> Result<(), SaveError> {
+    match companion::open_named(real, true) {
+        Ok(_) => Ok(()),
+        // A link or a pipe put there since the last look.
+        Err(_) if !is_plain_file(real).unwrap_or(false) => {
+            Err(SaveError::Changed { path: given.into() })
+        }
+        Err(e) => Err(match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                SaveError::ReadOnly { path: given.into() }
+            }
+            _ => io_error(given, "open the file", e),
+        }),
     }
 }
 
@@ -809,13 +938,20 @@ fn save_with_copy(
     // Who else may read the file besides its permission bits (access control
     // lists, `access_rules`): a save that could not keep the copy as private
     // as the original is refused before anything is copied.
-    let original = File::open(&target.real).map_err(|e| io_error(path, "open the file", e))?;
+    target.check_name()?;
+    let original = match target.named {
+        true => companion::open_named(&target.real, false),
+        false => File::open(&target.real),
+    }
+    .map_err(|e| io_error(path, "open the file", e))?;
     let original_identity = target.stamp.identity;
     let still_the_original =
         || stamp(&target.real).is_ok_and(|(now, _)| now.identity == original_identity);
     access_rules::check_before_copying(&original, &target.real, &still_the_original, folder)
         .map_err(|reason| target.refusal(&reason))?;
 
+    // The system's copy opens by name, so look again just before it.
+    target.check_name()?;
     copy(&target.real, temp.path()).map_err(|e| io_error(path, "copy the file", e))?;
     step(Step::Copied, "copy the file")?;
 

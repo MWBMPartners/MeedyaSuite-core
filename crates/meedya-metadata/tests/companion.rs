@@ -14,9 +14,14 @@ use std::path::{Path, PathBuf};
 use meedya_metadata::companion::{
     check_writable, read_companion, write_companion, CompanionError, Expected,
 };
+use meedya_metadata::publish::PublishSettings;
 use meedya_metadata::SaveSettings;
 
 const MAX: u64 = 1 << 20;
+
+fn writable(folder: &Path, name: &OsStr, needed: u64) -> Result<(), CompanionError> {
+    check_writable(folder, name, needed, &PublishSettings::default())
+}
 
 struct Folder {
     dir: tempfile::TempDir,
@@ -48,9 +53,13 @@ impl Folder {
 }
 
 fn write(path: &Path, expected: &Expected, content: &[u8]) -> Result<(), CompanionError> {
-    write_companion(path, expected, &SaveSettings::default(), &mut |out| {
-        out.write_all(content).map_err(|e| e.to_string())
-    })
+    write_companion(
+        path,
+        expected,
+        &SaveSettings::default(),
+        &PublishSettings::default(),
+        &mut |out| out.write_all(content).map_err(|e| e.to_string()),
+    )
 }
 
 fn expected(path: &Path) -> Expected {
@@ -74,6 +83,7 @@ fn a_file_is_made_read_and_replaced() {
         &f.file,
         &old.expected(),
         &SaveSettings::default(),
+        &PublishSettings::default(),
         &mut |out| {
             old.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
             std::io::copy(&mut old, out).map_err(|e| e.to_string())?;
@@ -121,19 +131,29 @@ fn a_failed_or_panicking_writing_step_changes_nothing() {
         } else {
             Expected::Absent
         };
-        let error = write_companion(&f.file, &want, &SaveSettings::default(), &mut |out| {
-            out.write_all(b"half").unwrap();
-            Err("could not finish".into())
-        })
+        let error = write_companion(
+            &f.file,
+            &want,
+            &SaveSettings::default(),
+            &PublishSettings::default(),
+            &mut |out| {
+                out.write_all(b"half").unwrap();
+                Err("could not finish".into())
+            },
+        )
         .unwrap_err();
         assert!(
             matches!(&error, CompanionError::Write { reason, .. } if reason == "could not finish"),
             "{error}"
         );
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            write_companion(&f.file, &want, &SaveSettings::default(), &mut |_| {
-                panic!("stop")
-            })
+            write_companion(
+                &f.file,
+                &want,
+                &SaveSettings::default(),
+                &PublishSettings::default(),
+                &mut |_| panic!("stop"),
+            )
         }));
         assert!(panicked.is_err());
         if existing {
@@ -300,25 +320,32 @@ fn a_file_with_another_name_is_not_split() {
 fn two_writers_at_once_lose_neither_edit() {
     const EACH: usize = 20;
     let f = Folder::new();
-    let add = |line: String| loop {
-        let (mut content, want) = match read_companion(&f.file, MAX) {
-            Ok(Some(mut old)) => {
-                let mut content = String::new();
-                old.read_to_string(&mut content).unwrap();
-                (content, old.expected())
+    // Far more than two writers need, so that a fault that never passes ends
+    // the test instead of hanging it.
+    const TRIES: usize = 10_000;
+    let add = |line: String| {
+        for _ in 0..TRIES {
+            let (mut content, want) = match read_companion(&f.file, MAX) {
+                Ok(Some(mut old)) => {
+                    let mut content = String::new();
+                    old.read_to_string(&mut content).unwrap();
+                    (content, old.expected())
+                }
+                Ok(None) => (String::new(), Expected::Absent),
+                Err(e) => panic!("{e}"),
+            };
+            content.push_str(&line);
+            match write(&f.file, &want, content.as_bytes()) {
+                Ok(()) => return,
+                Err(CompanionError::Changed { .. }) => {}
+                // Windows refuses a rename onto a file another handle holds in
+                // a way it does not share.
+                Err(e) if cfg!(windows) => eprintln!("trying again: {e}"),
+                Err(e) => panic!("{e}"),
             }
-            Ok(None) => (String::new(), Expected::Absent),
-            Err(e) => panic!("{e}"),
-        };
-        content.push_str(&line);
-        match write(&f.file, &want, content.as_bytes()) {
-            Ok(()) => break,
-            Err(CompanionError::Changed { .. }) => {}
-            // Windows refuses a rename onto a file another handle holds in
-            // a way it does not share.
-            Err(e) if cfg!(windows) => eprintln!("trying again: {e}"),
-            Err(e) => panic!("{e}"),
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        panic!("{line:?} was not written in {TRIES} tries");
     };
     std::thread::scope(|scope| {
         for writer in ["a", "b"] {
@@ -340,34 +367,40 @@ fn two_writers_at_once_lose_neither_edit() {
     assert_eq!(f.entries(), 1);
 }
 
+/// A bare file name: its folder is "".
+#[test]
+fn check_writable_takes_the_folder_of_a_bare_name() {
+    let folder = Path::new("a.meedyameta").parent().unwrap();
+    assert_eq!(folder, Path::new(""));
+    writable(folder, OsStr::new("a.meedyameta"), 1).unwrap();
+}
+
 #[test]
 fn check_writable_leaves_nothing_behind() {
     let f = Folder::new();
     let folder = f.file.parent().unwrap().to_path_buf();
     let name = OsStr::new("Concert.meedyameta");
-    check_writable(&folder, name, 100).unwrap();
+    writable(&folder, name, 100).unwrap();
     assert_eq!(f.entries(), 0);
     std::fs::write(&f.file, b"kept").unwrap();
-    check_writable(&folder, name, 100).unwrap();
+    writable(&folder, name, 100).unwrap();
     assert_eq!(std::fs::read(&f.file).unwrap(), b"kept");
     assert_eq!(f.entries(), 1);
 
     assert_eq!(
-        check_writable(&folder, name, u64::MAX).unwrap_err().code(),
+        writable(&folder, name, u64::MAX).unwrap_err().code(),
         "not-enough-space"
     );
     for bad in ["", "..", "a/b"] {
         assert_eq!(
-            check_writable(&folder, OsStr::new(bad), 1)
-                .unwrap_err()
-                .code(),
+            writable(&folder, OsStr::new(bad), 1).unwrap_err().code(),
             "invalid-path",
             "{bad:?}"
         );
     }
-    assert!(check_writable(&folder.join("missing"), name, 1).is_err());
+    assert!(writable(&folder.join("missing"), name, 1).is_err());
     assert_eq!(
-        check_writable(&f.file, name, 1).unwrap_err().code(),
+        writable(&f.file, name, 1).unwrap_err().code(),
         "not-regular-file"
     );
     assert_eq!(f.entries(), 1);
@@ -382,7 +415,7 @@ fn check_writable_refuses_links_and_read_only() {
     let name = OsStr::new("Concert.meedyameta");
     std::os::unix::fs::symlink("elsewhere", &f.file).unwrap();
     assert_eq!(
-        check_writable(&folder, name, 1).unwrap_err().code(),
+        writable(&folder, name, 1).unwrap_err().code(),
         "not-regular-file"
     );
     std::fs::remove_file(&f.file).unwrap();
@@ -391,13 +424,14 @@ fn check_writable_refuses_links_and_read_only() {
     std::fs::create_dir(&real).unwrap();
     let link = f.path("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    assert_eq!(
-        check_writable(&link, name, 1).unwrap_err().code(),
-        "not-regular-file"
-    );
+    // A linked folder is followed, by the check as by the write (D-069).
+    writable(&link, name, 1).unwrap();
+    write(&link.join(name), &Expected::Absent, b"new").unwrap();
+    assert_eq!(std::fs::read(real.join(name)).unwrap(), b"new");
+    std::fs::remove_file(real.join(name)).unwrap();
 
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let error = check_writable(&real, name, 1).unwrap_err();
+    let error = writable(&real, name, 1).unwrap_err();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(error.code(), "read-only");
 }

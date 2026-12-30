@@ -7,23 +7,31 @@
 //! Reading and writing one goes through here so that there is no second safe
 //! write (decisions D-015 and D-018):
 //!
-//! - A link is never followed: a symbolic link, a macOS alias, a Windows
-//!   reparse point, a folder or a pipe at the name is refused.
-//! - A file that changed since it was read is never overwritten
-//!   ([`CompanionError::Changed`]). Nothing is retried here: the caller reads
-//!   again, repeats its own change and tries again.
+//! - A link at the name is never followed: a symbolic link, a macOS alias, a
+//!   Windows reparse point, a folder or a pipe there is refused. A linked
+//!   *folder* on the way is followed, as the safe save does (decision D-069).
+//! - A file that no longer holds what the caller read is refused
+//!   ([`CompanionError::Changed`]): its length and SHA-256 are compared again
+//!   before the swap, and before each name of a hard-linked file is replaced.
+//!   A gap between that last comparison and the rename remains. Nothing is
+//!   retried here: the caller reads again, repeats its own change and tries
+//!   again.
 //! - Replacing an existing file is the ordinary safe save (`safe_save`): the
 //!   same lock, temporary copy, checks and swap, and every name of a
 //!   hard-linked file or none.
-//! - Making a new file is `publish::publish_one`, which never overwrites.
+//! - Making a new file is `publish::publish_one`, which never overwrites. A
+//!   drive that can neither rename nor link without overwriting (exFAT and
+//!   FAT32 on macOS) needs the record store in [`PublishSettings::journal`],
+//!   and the app must run `publish::recover_all` at start-up.
 //!
 //! Writing the media and writing its companion are two separate steps, never
 //! one atomic step.
 //!
 //! Limits:
-//! - As with every save, a change made by another program between the last
-//!   check and the rename that follows it cannot be seen. Writers that use
-//!   this library take the same lock and are kept apart.
+//! - A change made by a program that does not take this library's lock,
+//!   between the last comparison and the rename that follows it, cannot be
+//!   seen and is overwritten. Writers that use this library take the same
+//!   lock and are kept apart.
 //! - A temporary left by a killed process carries the usual name, so clean-up
 //!   finds it. Because clean-up can only prove audio files whole, it keeps
 //!   (and reports) such a temporary while the companion file exists. It does
@@ -43,10 +51,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::fault::{self, Step};
-use crate::fsx::{self, LinkKind};
+use crate::fsx::{self, LinkKind, NoReplace};
 use crate::leftovers::{folder_of, Kind, Scratch};
 use crate::publish::{publish_one, PublishError, PublishSettings};
-use crate::safe_save::{self, change_time, io_error, SaveError, StepError, Target};
+use crate::safe_save::{self, change_time, io_error, Content, SaveError, StepError, Target};
 use crate::save_settings::SaveSettings;
 
 /// Room left over in the estimate of free space.
@@ -71,6 +79,9 @@ pub enum CompanionError {
     /// removed by someone else. Read it again before writing.
     #[error("{} changed since it was read; it was left as it is", path.display())]
     Changed { path: PathBuf },
+    /// The app asked to stop.
+    #[error("writing {} was cancelled; nothing was changed", path.display())]
+    Cancelled { path: PathBuf },
     /// The caller's own writing step failed, or what it wrote did not read
     /// back as written.
     #[error("could not write {}; nothing was changed: {reason}", path.display())]
@@ -104,6 +115,7 @@ impl CompanionError {
             Self::TooLarge { .. } => "too-large",
             Self::CloudOnly { .. } => "cloud-only",
             Self::Changed { .. } => "changed",
+            Self::Cancelled { .. } => "cancelled",
             Self::Write { .. } => "write-failed",
             Self::NotEnoughSpace { .. } => "not-enough-space",
             Self::ReadOnly { .. } => "read-only",
@@ -122,7 +134,38 @@ impl From<SaveError> for CompanionError {
             SaveError::NotEnoughSpace { path } => Self::NotEnoughSpace { path },
             SaveError::ReadOnly { path } => Self::ReadOnly { path },
             SaveError::CloudOnly { path } => Self::CloudOnly { path },
+            SaveError::Cancelled { path } => Self::Cancelled { path },
+            SaveError::Io { path, source, .. } if is_read_only(&source) => Self::ReadOnly { path },
             other => Self::Save(other),
+        }
+    }
+}
+
+fn is_read_only(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+impl From<PublishError> for CompanionError {
+    fn from(error: PublishError) -> Self {
+        match error {
+            PublishError::NameTaken { path } => Self::Changed { path },
+            PublishError::NotEnoughSpace { path, .. } => Self::NotEnoughSpace { path },
+            PublishError::Cancelled { path } => Self::Cancelled { path },
+            PublishError::Io { path, source, .. } if is_read_only(&source) => {
+                Self::ReadOnly { path }
+            }
+            PublishError::Io { path, source, .. }
+                if matches!(
+                    source.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                Self::NotEnoughSpace { path }
+            }
+            other => Self::Publish(other),
         }
     }
 }
@@ -213,7 +256,7 @@ pub fn read_companion(path: &Path, max: u64) -> Result<Option<CompanionFile>, Co
     if fsx::is_cloud_only(path).unwrap_or(false) {
         return Err(CompanionError::CloudOnly { path: path.into() });
     }
-    let mut file = match open_no_follow(path) {
+    let mut file = match open_named(path, false) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         // A link or a socket put there since we looked cannot be opened.
@@ -268,10 +311,15 @@ pub fn read_companion(path: &Path, max: u64) -> Result<Option<CompanionFile>, Co
 ///
 /// Anything else than `expected` at the name is [`CompanionError::Changed`]
 /// (a link, folder or special file is `NotRegularFile`). One attempt is made.
+///
+/// `settings` govern replacing an existing file, `new_files` making one:
+/// give its `journal` so that a new file can be made on a drive that needs
+/// the name reserved first (see the module's description).
 pub fn write_companion(
     path: &Path,
     expected: &Expected,
     settings: &SaveSettings<'_>,
+    new_files: &PublishSettings<'_>,
     write: &mut dyn FnMut(&mut dyn Write) -> Result<(), String>,
 ) -> Result<(), CompanionError> {
     if path.file_name().is_none() {
@@ -291,14 +339,25 @@ pub fn write_companion(
             })
         }
     }
-    if kind == LinkKind::Plain && !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Err(CompanionError::NotRegularFile {
-            path: path.into(),
-            found: "a folder or special file",
-        });
+    if kind == LinkKind::Plain {
+        match path.symlink_metadata() {
+            Ok(m) if is_reparse_point(&m) => {
+                return Err(CompanionError::NotRegularFile {
+                    path: path.into(),
+                    found: "a link",
+                })
+            }
+            Ok(m) if m.is_file() => {}
+            _ => {
+                return Err(CompanionError::NotRegularFile {
+                    path: path.into(),
+                    found: "a folder or special file",
+                })
+            }
+        }
     }
     match (expected, kind) {
-        (Expected::Absent, LinkKind::Missing) => create(path, settings, write),
+        (Expected::Absent, LinkKind::Missing) => create(path, settings, new_files, write),
         (Expected::Exactly { size, sha256 }, LinkKind::Plain) => {
             replace(path, *size, *sha256, settings, write)
         }
@@ -328,13 +387,13 @@ fn replace(
             })
         }
     };
-    let mut target = match Target::open(path, settings) {
+    fault::at(Step::Named).map_err(|e| io_error(path, "look at the file", e))?;
+    let mut target = match Target::open_named(path, settings) {
         Ok(target) => target,
         Err(_) if gone() => return Err(changed()),
         Err(e) => return Err(e.into()),
     };
-    // Opening follows links. If one was put at the name since we looked, this
-    // is another file.
+    // Another file may have been given the name since we looked.
     if target.stamp().identity != named {
         return Err(changed());
     }
@@ -343,6 +402,9 @@ fn replace(
     let seen =
         change_time(target.path()).map_err(|e| io_error(path, "read the file details", e))?;
     target.watch_change_time(seen);
+    // Compared again before every rename: not every drive keeps a change
+    // time, and a hard-linked file's names are replaced one by one.
+    target.expect_content(Content { size, sha256 });
     match read_companion(target.path(), size) {
         Ok(Some(now)) if now.size == size && now.sha256 == sha256 => {}
         Ok(_) | Err(CompanionError::TooLarge { .. }) => return Err(changed()),
@@ -381,6 +443,17 @@ fn replace(
             path: path.into(),
             reason,
         },
+        // The file was removed meanwhile, whichever step noticed it. The two
+        // errors kept say where a part-finished save stands.
+        (_, error)
+            if gone()
+                && !matches!(
+                    error,
+                    SaveError::Incomplete { .. } | SaveError::RecordMismatch { .. }
+                ) =>
+        {
+            changed()
+        }
         // Refused because the name was given to something else meanwhile.
         (_, SaveError::NotConfirmed { .. })
             if !fsx::identity_at(path).is_ok_and(|now| now == named) =>
@@ -395,14 +468,13 @@ fn replace(
 fn create(
     path: &Path,
     settings: &SaveSettings<'_>,
+    new_files: &PublishSettings<'_>,
     write: &mut dyn FnMut(&mut dyn Write) -> Result<(), String>,
 ) -> Result<(), CompanionError> {
     let failed = |step| move |e| CompanionError::from(io_error(path, step, e));
     let at = |point: Step, step| fault::at(point).map_err(failed(step));
-    if settings.is_cancelled() {
-        return Err(CompanionError::Save(SaveError::Cancelled {
-            path: path.into(),
-        }));
+    if settings.is_cancelled() || new_files.is_cancelled() {
+        return Err(CompanionError::Cancelled { path: path.into() });
     }
     let name = path.file_name().unwrap_or_default();
     // Removed when dropped, so on every early return and on a panic.
@@ -438,15 +510,10 @@ fn create(
         });
     }
     at(Step::Verified, "check the temporary file")?;
-    let publish = PublishSettings {
-        cancel: settings.cancel,
-        ..Default::default()
-    };
-    match publish_one(temp.path(), path, &publish) {
-        Ok(_) => Ok(()),
-        Err(PublishError::NameTaken { .. }) => Err(CompanionError::Changed { path: path.into() }),
-        Err(e) => Err(CompanionError::Publish(e)),
-    }
+    let mut publish = new_files.clone();
+    publish.cancel = new_files.cancel.or(settings.cancel);
+    publish_one(temp.path(), path, &publish)?;
+    Ok(())
 }
 
 enum Fill {
@@ -531,7 +598,12 @@ fn digest(mut from: impl Read) -> io::Result<(u64, [u8; 32])> {
 
 /// Whether a companion file of `needed_bytes` could be written as `name` in
 /// `folder`, so that a person can be warned before other work is done. It
-/// creates one temporary file and removes it.
+/// creates one temporary file and removes it. Where nothing is at the name, it
+/// also tries on that temporary file what the drive can do, and refuses
+/// ([`CompanionError::Publish`]) a drive on which `new_files` could not make
+/// the file. Give the same settings as to [`write_companion`].
+///
+/// A linked folder is followed, as `write_companion` follows it.
 ///
 /// **The answer can be out of date as soon as it is given.** Only
 /// [`write_companion`] decides.
@@ -539,7 +611,13 @@ pub fn check_writable(
     folder: &Path,
     name: &OsStr,
     needed_bytes: u64,
+    new_files: &PublishSettings<'_>,
 ) -> Result<(), CompanionError> {
+    // The folder of a bare file name is "".
+    let folder = match folder.as_os_str().is_empty() {
+        true => folder_of(folder),
+        false => folder,
+    };
     let path = folder.join(name);
     if Path::new(name).file_name() != Some(name) {
         return Err(CompanionError::InvalidPath { path });
@@ -549,14 +627,13 @@ pub fn check_writable(
         step,
         source,
     };
-    let kind = fsx::link_kind(folder).map_err(|e| io(folder, "look at the folder", e))?;
     let metadata = folder
-        .symlink_metadata()
+        .metadata()
         .map_err(|e| io(folder, "look at the folder", e))?;
-    if kind != LinkKind::Plain || !metadata.is_dir() {
+    if !metadata.is_dir() {
         return Err(CompanionError::NotRegularFile {
             path: folder.into(),
-            found: "a link or not a folder",
+            found: "not a folder",
         });
     }
     // On Windows a folder's "read only" mark does not stop anything.
@@ -566,12 +643,19 @@ pub fn check_writable(
         });
     }
     let mut existing = 0;
+    let mut new = false;
     match fsx::link_kind(&path).map_err(|e| io(&path, "look at the file", e))? {
-        LinkKind::Missing => {}
+        LinkKind::Missing => new = true,
         LinkKind::Plain => {
             let file = path
                 .symlink_metadata()
                 .map_err(|e| io(&path, "look at the file", e))?;
+            if is_reparse_point(&file) {
+                return Err(CompanionError::NotRegularFile {
+                    path,
+                    found: "a link",
+                });
+            }
             if !file.is_file() {
                 return Err(CompanionError::NotRegularFile {
                     path,
@@ -612,24 +696,77 @@ pub fn check_writable(
         .create_new(true)
         .open(temp.path())
         .map_err(scratch)?;
+    if new {
+        can_name_new_file(folder, name, temp.path(), &path, new_files)?;
+    }
     Ok(())
 }
 
-/// Open for reading without following a link at the name, and without waiting
-/// for the other end of a pipe.
+/// Try, on the temporary file `made`, the ways `publish_one` has of giving a
+/// new file its name without overwriting.
+fn can_name_new_file(
+    folder: &Path,
+    name: &OsStr,
+    made: &Path,
+    path: &Path,
+    new_files: &PublishSettings<'_>,
+) -> Result<(), CompanionError> {
+    let io = |source| CompanionError::Io {
+        path: folder.into(),
+        step: "see what the drive can do",
+        source,
+    };
+    // Removed when dropped, with whatever it was given.
+    let second = Scratch::new(folder, Kind::Copy, name).map_err(io)?;
+    if fsx::rename_no_replace(made, second.path()).map_err(io)? == NoReplace::Done
+        || fsx::link_no_replace(made, second.path()).map_err(io)? == NoReplace::Done
+    {
+        return Ok(());
+    }
+    let why = if !new_files.drive_limits.placeholder_publish {
+        "this drive can neither rename nor link without overwriting, and reserving the name is switched off"
+    } else if new_files.journal.is_none() {
+        "this drive can neither rename nor link without overwriting, so a new file needs a record store"
+    } else {
+        return Ok(());
+    };
+    Err(CompanionError::Publish(PublishError::Refused {
+        path: path.into(),
+        why: why.into(),
+    }))
+}
+
+/// Whether the ordinary file at the name holds this content. Anything else
+/// there (nothing at all is an error) is `false`.
+pub(crate) fn holds_content(path: &Path, content: Content) -> io::Result<bool> {
+    if !path.symlink_metadata()?.is_file() {
+        return Ok(false);
+    }
+    let file = open_named(path, false)?;
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    let found = digest(file.take(content.size.saturating_add(1)))?;
+    Ok(found == (content.size, content.sha256))
+}
+
+/// Open for reading (and writing, with `write`; nothing is created or
+/// truncated) without following a link at the name, and without waiting for
+/// the other end of a pipe.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_named(path: &Path, write: bool) -> io::Result<File> {
     use rustix::fs::OFlags;
     use std::os::unix::fs::OpenOptionsExt;
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
     OpenOptions::new()
         .read(true)
+        .write(write)
         .custom_flags(flags.bits() as i32)
         .open(path)
 }
 
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> io::Result<File> {
+pub(crate) fn open_named(path: &Path, write: bool) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -637,6 +774,7 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
     // The second flag lets a folder be opened, so that it is named as one.
     OpenOptions::new()
         .read(true)
+        .write(write)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
 }
@@ -648,7 +786,7 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
     target_os = "macos",
     windows
 )))]
-fn open_no_follow(_: &Path) -> io::Result<File> {
+pub(crate) fn open_named(_: &Path, _: bool) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -656,12 +794,13 @@ fn open_no_follow(_: &Path) -> io::Result<File> {
 fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    fault::reparse_point() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Only Windows has them; this crate's own tests can play one.
 #[cfg(not(windows))]
 fn is_reparse_point(_: &std::fs::Metadata) -> bool {
-    false
+    fault::reparse_point()
 }
 
 #[cfg(test)]

@@ -254,6 +254,20 @@ fn allow(codes: &[LossCode]) -> LossPolicy {
 
 // ---------------------------------------------------------------- example A
 
+/// A view's `id` is only a label: giving one changes nothing in the plan.
+#[test]
+fn naming_a_view_does_not_change_the_plan() {
+    let (doc, facts) = inset();
+    let mut named = doc.clone();
+    for (i, v) in named.compositions[0].views.iter_mut().enumerate() {
+        v.id = Some(ViewId::new(format!("view-{i}")).unwrap());
+    }
+    for container in [Container::Mp4, Container::Mov, Container::Matroska] {
+        let before = plan(&doc, &facts, container.clone(), &opts());
+        assert_eq!(plan(&named, &facts, container, &opts()), before);
+    }
+}
+
 #[test]
 fn example_a_inset_to_mp4_and_mov() {
     let (doc, facts) = inset();

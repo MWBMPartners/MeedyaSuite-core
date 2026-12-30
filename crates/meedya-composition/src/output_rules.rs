@@ -1001,7 +1001,7 @@ impl<'a> Planner<'a> {
             return false;
         }
         let Some(r) = self.read() else { return false };
-        if !r.compositions.iter().any(|x| x == c) {
+        if !r.compositions.iter().any(|x| x.same_apart_from_view_ids(c)) {
             return false;
         }
         for v in &c.views {
@@ -1151,7 +1151,9 @@ impl<'a> Planner<'a> {
                     r.compositions
                         .iter()
                         .find(|x| x.id == c.id)
-                        .is_some_and(|x| x.views.get(view) == c.views.get(view))
+                        .and_then(|x| x.views.get(view))
+                        .zip(c.views.get(view))
+                        .is_some_and(|(a, b)| a.same_apart_from_id(b))
                 }) =>
             {
                 Dec::cn()
@@ -1267,7 +1269,12 @@ impl<'a> Planner<'a> {
                         .zip(&r.tracks)
                         .all(|(a, b)| core_eq_video(a, b))
                     && doc.alternate_groups == r.alternate_groups
-                    && doc.compositions == r.compositions
+                    && doc.compositions.len() == r.compositions.len()
+                    && doc
+                        .compositions
+                        .iter()
+                        .zip(&r.compositions)
+                        .all(|(a, b)| a.same_apart_from_view_ids(b))
                     && !doc.tracks.iter().any(|t| self.left(&t.id))
             })
     }

@@ -11,6 +11,9 @@ use std::io;
 /// A point reached during a save. Numbers count the file's names from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
+    /// A companion file has been looked at by name and is about to be opened
+    /// for replacing.
+    Named,
     /// The temporary name is reserved; nothing has been copied.
     Reserved,
     /// The copy is made.
@@ -131,17 +134,28 @@ pub(crate) fn cloud_only() -> bool {
 }
 
 #[cfg(not(test))]
+pub(crate) fn coarse_times() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn reparse_point() -> bool {
+    false
+}
+
+#[cfg(not(test))]
 pub(crate) fn free_space() -> Option<u64> {
     None
 }
 
 #[cfg(test)]
 pub(crate) use test::{
-    at, cloud_only, crash, crashed, drive_tag, exclusive_create_unsupported, free_space,
-    hard_links_unsupported, hide_link_counts, links_unknown, locks_unsupported, network_drive,
-    no_program_starts, no_replace_unsupported, other_drive, play_cloud_only, play_free_space,
-    play_network_drive, play_other_drive, refuse_exclusive_create, refuse_hard_links, refuse_locks,
-    refuse_no_replace, starting_program, with, NoProgramStarts,
+    at, cloud_only, coarse_times, crash, crashed, drive_tag, exclusive_create_unsupported,
+    free_space, hard_links_unsupported, hide_link_counts, links_unknown, locks_unsupported,
+    network_drive, no_program_starts, no_replace_unsupported, other_drive, play_cloud_only,
+    play_coarse_times, play_free_space, play_network_drive, play_other_drive, play_reparse_point,
+    refuse_exclusive_create, refuse_hard_links, refuse_locks, refuse_no_replace, reparse_point,
+    starting_program, with, NoProgramStarts,
 };
 
 #[cfg(test)]
@@ -164,6 +178,8 @@ mod test {
         static OTHER_DRIVE: Cell<bool> = const { Cell::new(false) };
         static NETWORK: Cell<Option<bool>> = const { Cell::new(None) };
         static CLOUD_ONLY: Cell<bool> = const { Cell::new(false) };
+        static COARSE_TIMES: Cell<bool> = const { Cell::new(false) };
+        static REPARSE_POINT: Cell<bool> = const { Cell::new(false) };
         static FREE_SPACE: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
@@ -296,6 +312,25 @@ mod test {
 
     pub(crate) fn play_cloud_only(on: bool) {
         CLOUD_ONLY.with(|c| c.set(on));
+    }
+
+    /// Behave as a drive that keeps no change time.
+    pub(crate) fn coarse_times() -> bool {
+        COARSE_TIMES.with(Cell::get)
+    }
+
+    pub(crate) fn play_coarse_times(on: bool) {
+        COARSE_TIMES.with(|c| c.set(on));
+    }
+
+    /// Behave as if every file were a Windows reparse point of a kind that
+    /// is not a link (an online drive's placeholder, say).
+    pub(crate) fn reparse_point() -> bool {
+        REPARSE_POINT.with(Cell::get)
+    }
+
+    pub(crate) fn play_reparse_point(on: bool) {
+        REPARSE_POINT.with(|c| c.set(on));
     }
 
     /// Behave as if only this many bytes were free.

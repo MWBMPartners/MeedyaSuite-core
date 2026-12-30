@@ -27,12 +27,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::companion;
 use crate::fault::{self, Step};
 use crate::leftovers::{
     folder_of, is_ours, is_temporary, stored_name, unfinished_beside, Kind, Scratch,
 };
 use crate::lock::{self, FileLock};
-use crate::safe_save::{folder_identity, io_error, stamp, SaveError, Stamp, Target};
+use crate::safe_save::{folder_identity, io_error, stamp, Content, SaveError, Stamp, Target};
 use crate::save_settings::{SaveSettings, SaveWarning};
 
 /// Where an app keeps the records of hard-link saves in progress.
@@ -69,6 +70,10 @@ pub struct LinkRecord {
     /// file's link count while it still holds the old file (rules A7, A8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<PathBuf>,
+    /// The content every name must still hold when it is replaced (set for
+    /// companion files only). Checked when the save is finished later, too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<Content>,
 }
 
 impl LinkRecord {
@@ -401,6 +406,7 @@ fn recorded_save(
             })
             .collect(),
         hold: target.hold_name().map(Into::into),
+        content: target.expected_content(),
     };
     journal
         .save(&record)
@@ -507,12 +513,20 @@ pub(crate) fn cannot_replace(error: &io::Error) -> bool {
 enum PublishError {
     Io(io::Error),
     NoOneStep,
+    /// The file to be replaced no longer holds the expected content.
+    Changed,
 }
 
 impl From<io::Error> for PublishError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
+}
+
+/// Whether the file at `path` may still be replaced, as far as its content
+/// goes.
+fn still_holds(content: Option<Content>, path: &Path) -> io::Result<bool> {
+    content.map_or(Ok(true), |c| companion::holds_content(path, c))
 }
 
 /// Put `from` in place of `to`: in one rename where the drive can; otherwise,
@@ -523,6 +537,7 @@ fn publish(
     from: &Path,
     to: &Path,
     aside: &Path,
+    content: Option<Content>,
     settings: &SaveSettings<'_>,
 ) -> Result<(), PublishError> {
     let one_step = fault::at(Step::Swap(index)).and_then(|()| std::fs::rename(from, to));
@@ -544,16 +559,27 @@ fn publish(
             _ => return Err(error.into()),
         }
     }
+    if !still_holds(content, to)? {
+        return Err(PublishError::Changed);
+    }
     std::fs::rename(to, aside)?;
     flush_folder(folder_of(to));
-    let second = fault::at(Step::Aside(index)).and_then(|()| std::fs::rename(from, to));
-    if let Err(second) = second {
+    let second = || -> Result<(), PublishError> {
+        fault::at(Step::Aside(index))?;
+        // Changed by way of an open handle, or the name given to a new file.
+        if !still_holds(content, aside)? || (content.is_some() && !is_gone(to)) {
+            return Err(PublishError::Changed);
+        }
+        std::fs::rename(from, to)?;
+        Ok(())
+    };
+    if let Err(second) = second() {
         // Put the name straight back; if this fails the record repairs it.
         if is_gone(to) {
             fault::at(Step::Restore(index))?;
             std::fs::rename(aside, to)?;
         }
-        return Err(second.into());
+        return Err(second);
     }
     Ok(())
 }
@@ -606,7 +632,22 @@ fn swap(record: &LinkRecord, settings: &SaveSettings<'_>) -> Result<(), SaveErro
                 Ok(_) => return Err(SaveError::Changed { path: path.into() }),
                 Err(e) => return Err(io_error(path, "check a name of the file", e)),
             }
-            publish(i, &name.new, &name.path, &name.old, settings).map_err(|e| match e {
+            // A length and a time do not show every change.
+            if !still_holds(record.content, &name.path)
+                .map_err(|e| io_error(path, "read a name of the file", e))?
+            {
+                return Err(SaveError::Changed { path: path.into() });
+            }
+            publish(
+                i,
+                &name.new,
+                &name.path,
+                &name.old,
+                record.content,
+                settings,
+            )
+            .map_err(|e| match e {
+                PublishError::Changed => SaveError::Changed { path: path.into() },
                 PublishError::Io(e) => io_error(path, "swap the new file in", e),
                 PublishError::NoOneStep => SaveError::NoOneStep { path: path.into() },
             })?;
@@ -662,8 +703,9 @@ fn restore(record: &LinkRecord, settings: &SaveSettings<'_>) -> Result<(), Strin
         if !holds(&name.path, &record.new) {
             continue;
         }
-        publish(i, &name.old, &name.path, &name.new, settings).map_err(|e| match e {
+        publish(i, &name.old, &name.path, &name.new, None, settings).map_err(|e| match e {
             PublishError::Io(e) => e.to_string(),
+            PublishError::Changed => "the file changed".into(),
             PublishError::NoOneStep => "the drive cannot swap a file in one step".into(),
         })?;
         flush_folder(folder_of(&name.path));
@@ -984,7 +1026,10 @@ pub fn force_finish_interrupted_save(
     })?;
     if let Some(source) = good_new_copy(record) {
         for (i, name) in record.names.iter().enumerate() {
-            if !stamp(&name.path).is_ok_and(|(s, _)| s == record.old) {
+            // Changed by its stamp or, where one is noted, its content.
+            if !stamp(&name.path).is_ok_and(|(s, _)| s == record.old)
+                || !still_holds(record.content, &name.path).unwrap_or(false)
+            {
                 continue;
             }
             if !holds(&name.new, &record.new) {
@@ -997,7 +1042,16 @@ pub fn force_finish_interrupted_save(
                         reason,
                     })?;
             }
-            publish(i, &name.new, &name.path, &name.old, settings).map_err(|e| match e {
+            publish(
+                i,
+                &name.new,
+                &name.path,
+                &name.old,
+                record.content,
+                settings,
+            )
+            .map_err(|e| match e {
+                PublishError::Changed => SaveError::Changed { path: path.into() },
                 PublishError::Io(e) => io_error(path, "swap the new file in", e),
                 PublishError::NoOneStep => SaveError::NoOneStep { path: path.into() },
             })?;

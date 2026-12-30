@@ -234,7 +234,11 @@ pub struct View {
     /// An optional name for this view, unique within its composition. A
     /// label only. Not written when absent, so documents without it are
     /// unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "stated_view_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub id: Option<ViewId>,
     /// What it shows.
     pub source: ViewSource,
@@ -263,7 +267,23 @@ pub struct View {
     extra: Extra,
 }
 
+/// An `id` that is written must be one: `null` would otherwise read as none
+/// and be left out when the document is written again.
+fn stated_view_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ViewId>, D::Error> {
+    ViewId::deserialize(d).map(Some)
+}
+
 impl View {
+    /// Equal in everything but the [`id`](Self::id), which is only a label.
+    #[cfg(feature = "output-plan")]
+    pub(crate) fn same_apart_from_id(&self, other: &Self) -> bool {
+        let unlabelled = |v: &Self| Self {
+            id: None,
+            ..v.clone()
+        };
+        unlabelled(self) == unlabelled(other)
+    }
+
     /// A view with the default fit (`Contain`), not turned, not mirrored.
     pub fn new(source: ViewSource, rect: Rect) -> Self {
         Self {
@@ -300,6 +320,19 @@ pub struct Composition {
 }
 
 impl Composition {
+    /// Equal in everything but the labels its views carry.
+    #[cfg(feature = "output-plan")]
+    pub(crate) fn same_apart_from_view_ids(&self, other: &Self) -> bool {
+        let unlabelled = |c: &Self| {
+            let mut c = c.clone();
+            for v in &mut c.views {
+                v.id = None;
+            }
+            c
+        };
+        unlabelled(self) == unlabelled(other)
+    }
+
     /// A new composition.
     pub fn new(
         id: CompositionId,

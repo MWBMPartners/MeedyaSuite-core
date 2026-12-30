@@ -178,6 +178,10 @@ fn codes_are_fixed() {
             first: t(),
             second: t(),
         },
+        RebindError::MixedSchemes {
+            first: t(),
+            second: t(),
+        },
     ];
     assert_eq!(
         errors.iter().map(RebindError::code).collect::<Vec<_>>(),
@@ -188,7 +192,8 @@ fn codes_are_fixed() {
             "repeated_track",
             "wrong_kind",
             "invalid_native_id",
-            "repeated_native_id"
+            "repeated_native_id",
+            "mixed_schemes"
         ]
     );
     let kinds = [
@@ -201,4 +206,12 @@ fn codes_are_fixed() {
         kinds.iter().map(TrackKind::code).collect::<Vec<_>>(),
         ["video", "audio", "subtitle", "other"]
     );
+}
+
+#[test]
+fn one_asset_is_not_named_in_two_containers_ways() {
+    let error = rebind(&doc(), &list(mkv(11), mkv(12), mp4(3))).unwrap_err();
+    assert_eq!(error.code(), "mixed_schemes", "{error}");
+    // One scheme throughout is fine.
+    rebind(&doc(), &list(mp4(11), mp4(12), mp4(13))).unwrap();
 }

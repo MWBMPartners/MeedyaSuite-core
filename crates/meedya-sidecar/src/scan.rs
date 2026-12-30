@@ -43,6 +43,12 @@ const MAX_CHAPTERS: usize = 100_000;
 const MAX_CHAPTER_DEPTH: u8 = 16;
 const MAX_PICTURES: usize = 100_000;
 const MAX_ATTACHMENTS: usize = 4_096;
+/// Most values in the whole file: every object, list, string, number, `true`,
+/// `false` and `null`, but not member names. The specification's 15.2 has no
+/// such limit; without it a 64 MiB file of one-digit numbers holds gigabytes
+/// of memory. It is MeedyaMuxer's limit (`src/engine/meedyameta.py`), with the
+/// same reason code. Real files stay far below it.
+const MAX_TOTAL_VALUES: usize = 4_000_000;
 
 /// The two size limits. Both start at the specification's ceiling, which is
 /// what a reader enforces; they can be lowered, never raised.
@@ -126,6 +132,7 @@ pub fn scan<R: Read>(reader: R, limits: &ScanLimits) -> Result<Tree, ScanError> 
             limits: *limits,
         },
         chapters: 0,
+        values: 0,
     }
     .document()
 }
@@ -261,6 +268,8 @@ struct Scanner<R> {
     source: Source<R>,
     /// Chapters so far in the current entry.
     chapters: usize,
+    /// Values so far in the whole file.
+    values: usize,
 }
 
 impl<R: Read> Scanner<R> {
@@ -340,6 +349,13 @@ impl<R: Read> Scanner<R> {
         let mut stack: Vec<Frame> = Vec::new();
         'value: loop {
             self.skip_space()?;
+            // Counted before it is read, so that it is never kept.
+            if self.peek()?.is_some() {
+                self.values += 1;
+                if self.values > MAX_TOTAL_VALUES {
+                    return self.refuse(Reason::MetadataTooLarge);
+                }
+            }
             let mut value = match self.peek()? {
                 Some(open @ (b'{' | b'[')) => {
                     self.take()?;
@@ -461,8 +477,16 @@ impl<R: Read> Scanner<R> {
                     Some(b) if b == close => {
                         self.take()?;
                         value = match stack.pop().map(|f| f.open) {
-                            Some(Open::List(items)) => Tree::List(items),
-                            Some(Open::Object { members, .. }) => Tree::Object(members),
+                            // What grew one at a time may hold room for twice
+                            // as many.
+                            Some(Open::List(mut items)) => {
+                                items.shrink_to_fit();
+                                Tree::List(items)
+                            }
+                            Some(Open::Object { mut members, .. }) => {
+                                members.shrink_to_fit();
+                                Tree::Object(members)
+                            }
                             // `last_mut` above found a frame.
                             None => return self.refuse(Reason::BadJson),
                         };
