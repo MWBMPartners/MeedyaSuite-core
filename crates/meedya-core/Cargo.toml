@@ -24,14 +24,33 @@ library-import = ["dep:meedya-library-import"]
 # and the frequency-analysis library, which a consumer that only wants tags
 # should not have to compile.
 audio-analysis = ["dep:meedya-audio-analysis"]
+# Several video tracks in one file (alternates, picture-in-picture, grids).
+# Deliberately NOT in `default` while its specification (MeedyaSuite-specs #17)
+# is unreviewed; the model is provisional (issue #161).
+composition = ["dep:meedya-composition"]
+# Read-only MP4/MOV layout reader, its translation to the layout model and
+# its timing from edit lists, and its sound and subtitle tracks, languages and
+# track-reference links, inside `composition` (issue #161, slices 2 to 5).
+# Also NOT in `default`; `full` turns it on.
+composition-isobmff = ["composition", "meedya-composition/isobmff"]
+# Read-only Matroska/WebM track facts and their translation to the layout
+# model, inside `composition` (issue #161, slice 6). Also NOT in `default`;
+# `full` turns it on.
+composition-matroska = ["composition", "meedya-composition/matroska"]
+# Capability table and output planning inside `composition` (issue #161,
+# slice 7): what would happen to every item of a layout document if it were
+# written to a given container. Calculation only; no file is touched. Needs the
+# MP4/MOV part; NOT in `default`; `full` turns it on.
+composition-output = ["composition-isobmff", "meedya-composition/output-plan"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }
 meedya-codecs = { workspace = true, optional = true }
 meedya-fingerprint = { workspace = true, optional = true }
 meedya-audio-analysis = { workspace = true, optional = true }
+meedya-composition = { workspace = true, optional = true }
 meedya-lyrics = { workspace = true, optional = true }
 meedya-providers = { workspace = true, optional = true }
 meedya-db = { workspace = true, optional = true }

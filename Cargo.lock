@@ -1158,11 +1158,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "meedya-composition"
+version = "0.4.0"
+dependencies = [
+ "meedya-lang",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "meedya-core"
 version = "0.4.0"
 dependencies = [
  "meedya-audio-analysis",
  "meedya-codecs",
+ "meedya-composition",
  "meedya-db",
  "meedya-fingerprint",
  "meedya-library-import",

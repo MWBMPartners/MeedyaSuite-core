@@ -1,0 +1,31 @@
+[package]
+name = "meedya-composition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MeedyaSuite Core — provisional model of several video tracks in one file (alternates, picture-in-picture, grids)"
+
+[dependencies]
+meedya-lang = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[features]
+default = []
+# Read-only MP4/MOV layout reader, its translation to the layout model
+# edit-list timing and its sound and subtitle tracks, languages and
+# track-reference links (issue #161, slices 2 to 5). No extra dependency.
+isobmff = []
+# Read-only Matroska/WebM track-fact reader and its translation to the layout
+# model (issue #161, slice 6). No extra dependency; does not need `isobmff`.
+matroska = []
+# Capability table and output planning: what would happen to every item of a
+# layout document when written to a given container (issue #161, slice 7).
+# Calculation only: no file is read or written. Needs `isobmff` for
+# `plan_headers`; no extra dependency. `SourceFacts::from_matroska` also needs
+# `matroska`.
+output-plan = ["isobmff"]

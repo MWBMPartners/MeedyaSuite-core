@@ -1,0 +1,18 @@
+# D-056 · Matroska and WebM track facts are read, never turned into a layout, group or link; 3D planes and joined parts are reported apart from the document
+
+- **Date:** 2026-12-29
+- **Question:** how should the sixth piece of the multiview work (issue #161, slice 6, issue #168) read a Matroska or WebM file's tracks, and what may it say about pictures shown together, angles or links?
+- **Answer:** applied from the plan and the slice specification (`docs/plans/issue-161-slice6-spec.md`) and the owner's principles, not an owner answer; the owner may overrule.
+  - **No layout, group or link is ever worked out from Matroska.** RFC 9559 has no picture-in-picture, position, front-to-back or "play one of these" element. Two video tracks may be camera angles, a 3D pair or a small picture; the file does not say, so neither do we. `compositions`, `alternate_groups`, `companion_groups`, `links` and every `time_map` stay empty.
+  - **3D planes and joined parts are reported apart from the document.** `TrackCombinePlanes` (one track per eye) goes in `MkvTranslation::stereo` and a raw field; `TrackJoinBlocks` ("the same track in several parts") goes in `joined`. The model has no word for them, and a new word raises the schema version (rule 6), which stays 1. An app must not offer 3D planes as camera angles. Follow-up #185.
+  - **A track without a usable `TrackUID`** (missing, 0 or used twice) **is kept** as `entry-<N>` with no `native_id`; a repeated UID gives none of its copies the number. `TrackNumber` is evidence only (it can change on every remux).
+  - **RFC defaults are applied and marked.** An absent `FlagDefault` gives `default: true`, `Translated`, evidence `FlagDefault (default)`; an absent `Language` gives `eng` the same way (LANG-002). `default: true` means "may be picked automatically", not "the one to pick".
+  - **`LanguageBCP47` always wins.** If it is there in any form, `Language` is not used, even when the new one is bad: `und`, never a fall back to `Language` (RFC 9559 section 12; TRACK-070). This differs on purpose from MP4's `elng`, which falls back.
+  - **Withdrawn elements are reported, never translated.** They go in `deprecated` and as `Withdrawn` notes; a stored web address is never handed on. `TrackOverlay` is not a picture on top of another.
+  - **Clusters are never read** (the walk stops at the first one; `Tracks` comes before it, or a `SeekHead` before it says where), so work does not grow with the film. **Checksums are not checked** (RFC 9559 section 26 allows that); follow-up #189.
+  - **A cut-off film is not refused** when the track list is whole (`cut_short`). Only structure is refused; odd numbers are kept as stored.
+  - **Unknown-size Segments** (live streams) are read; a cut inside one is `Truncated`, not "exceeds parent".
+- **Rules out:** working a layout, angle group or link out of Matroska; a 3D pair or joined track as an alternates group, composition or link; dropping a track for a bad UID; falling back from a bad `LanguageBCP47`; reading a role or language from a name; using or writing a withdrawn element; entering a Cluster; changing the schema version.
+- **Implemented in:** `crates/meedya-composition/src/matroska.rs` (reader), `mkv_translate.rs` (translation), `tests/matroska.rs`; feature `matroska` (`composition-matroska` in `meedya-core`, in `full`, not `default`); commit named on issue #168.
+- **Supersedes:** nothing. **Issues:** #161, #168 (follow-ups #185 a word for 3D pairs; #186 timing; #187 chapters, editions and tags; #188 attachments; #189 `CRC-32`). Follows decisions 051 to 055.
+- **Known limit:** no player was tested; WebM's supported `StereoMode` values (0, 1, 2, 3, 11) are from the WebM project's container guidelines read on 29 December 2026.

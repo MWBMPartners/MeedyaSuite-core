@@ -1061,3 +1061,102 @@ it holds only numbers; a block that passes its check is still untrusted.
   rejects `webpki-roots` (CDLA-Permissive-2.0) and reports advisories in other crates' dependencies.
 - Deferred: only one key id is readable per build (rotation means a rescan, by design).
 
+---
+
+## 2026-12-28 — `meedya-composition` crate, slice 1 of issue #161 (branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built from section 3 of `docs/plans/issue-161-multiview-plan.md` (planned by Opus, built by Sonnet). New provisional crate `crates/meedya-composition`: ids, exact `Rational`, native track ids and raw MP4 `tkhd` evidence, the document model (assets, tracks, alternates groups, compositions of back-to-front views), `validate()` with stable error and warning codes and public limits, and size-limited JSON that keeps unknown fields at six levels. Opt-in `composition` feature on `meedya-core` (in `full`, not `default`). Decision D-051 (applied from the plan, not an owner answer).
+
+- The plan's sketches were not compiled; changes made to compile and to behave as the rules say: a view whose reference is unknown is skipped for the same-slot check (the unknown reference is the reported fault); the outside-canvas check compares sums with checked integer arithmetic, no floating point; `to_json` also refuses a document whose `schema_version` is not 1.
+- Measured on macOS, 2026-12-28: `cargo test --workspace` 1399, `--all-features` 1589, 0 failing (the new crate: 33). Clippy with `-D warnings` and `cargo fmt` clean.
+- Deferred: everything in slices 2 to 10 of the plan; a Linux count was not measured.
+
+
+---
+
+## 2026-12-29 — read-only MP4/MOV layout reader, slice 2 of issue #161 (issue #164; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from the plan's slice 2 row. New module `isobmff` in `meedya-composition` behind cargo feature `isobmff` (no new dependency; `meedya-core` feature `composition-isobmff`, in `full`, not `default`). `read_layout(&[u8])` returns the brand, movie header and matrix, and for each video track the `tkhd` fields (raw), exact width and height, `mdhd` timescale, `elst` (versions 0 and 1) and `tref`; duplicate track numbers are reported. Raw numbers are never tidied, `tkhd` flag `0x8` is not interpreted (ISO text not available: NOT CONFIRMED, issue #164 stays open for that), and no picture-in-picture verdict is drawn from a matrix. Decision 052.
+
+- Hostile input: sizes 0 and 1 handled, sizes beyond the buffer, short boxes and every cut-short prefix of a sample refused with typed errors (stable `code()`); public limits on boxes, tracks and list sizes; only `moov/trak/mdia/edts/tref` are entered, so work grows with input size. The nesting ceiling `MAX_NESTING_DEPTH` is a defensive check that real input cannot reach (only tested directly).
+- Limit worth knowing: the buffer must hold the whole box structure, including `mdat`; a moov-only prefix of a bigger file is refused (a box claiming more than the buffer is refused).
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1399, `--all-features` 1623, 0 failing (the crate: 67 with the feature, 33 without). Linux figures 1391 / 1615, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here).
+
+---
+
+## 2026-12-29 — MP4/MOV position translation and view rotation, slice 3 of issue #161 (issue #165; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice3-spec.md` (specified by Opus). `View` gains `rotation` and `mirrored` (schema version stays 1; defaults are not written, the slice 1 fixed JSON text test passes unchanged). New module `mp4_translate` behind feature `isobmff`: `place_track` (track then movie matrix, exact whole numbers, `i128`, refuses perspective, a missing scale term, zero size, shear or free angles, numbers needing a bottom number above 2^32 and numbers beyond the model's limit), `translate_layout` (one self-contained document per file: native alternates groups, bounding-box canvas with `origin`, layer ties, all-or-nothing) and `plan_headers` (the way back, nearest, with every difference found by reading the plan back). Decision 053.
+
+- Every worked example of the spec (rows 1 to 20, examples A to L) is a test with its exact numbers; none disagreed with the code. The extremes test runs about 600,000 matrix combinations in debug, so an overflow would panic.
+- Deviations / choices where the spec was silent: group warnings (`GroupPlacementsDiffer`) are returned even when no composition is made; layer ties only when a composition is made. A bit-for-bit return was tested for rows 1 to 4 and 6 to 11 through `plan_headers`.
+- Known limit (decision 053): a file setting only flag `0x1` may rely on a rule of ISO 14496-12 that could not be checked; it gives `no_shown_track`.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1402, `--all-features` 1656, 0 failing (the crate: 100 with the feature). Linux figures 1394 / 1648, worked out from macOS minus 8. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not yet independently reviewed (Opus review pending).
+
+---
+
+## 2026-12-29 — exact timing, slice 4 of issue #161 (issue #166; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice4-spec.md` (specified by Opus). New module `time` (always compiled): `TimeRange`, `TimeSegment`, `TimeMap`, `TimeError`, the mapping both ways (`source_at`, `composition_at`), `extent`, `start_offset`, `covered`, `gaps`, `union_extent`, `common_extent`, `visible_ranges`. `VideoTrack.time_map` and `View.shown` are optional and not written when absent, so the schema stays 1 and slice 1 to 3 JSON is unchanged. Four new errors, two warnings and three public limits in `validate`. With feature `isobmff`: module `mp4_timing` (`track_time_map`, `translate_layout_with_timing`), and the reader now also returns `mdhd_version`, the raw `media_duration` and `fragmented`. Decision D-054; follow-ups #177 (changing speed) and #178 (lining up two files' clocks).
+
+- Every worked example of the spec (section 6 rows 1 to 19, section 7 examples A to I) is a test with its exact numbers; none disagreed with the code. Hand-built maps holding `i64::MIN` and `i64::MAX`, and 4,096 entries of `u64::MAX`, run in debug and give typed results.
+- Deviation / choice where the spec was ambiguous: an edit list with no entries gives `empty_edit_list` before the movie-timescale-0 check. Also: after an open segment only the segment right after it is flagged `invalid_time_segment` (each segment is judged against the one before it).
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1427, `--all-features` 1709, 0 failing (the crate: 153 with the feature). Linux figures 1419 / 1701, worked out from macOS minus 8; CI has not run on this branch. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not yet independently reviewed (Opus review pending).
+- Known limits: speed other than 1, a dwell and an empty edit list leave a track untimed with the reason; the points marked "from memory" in the spec need the ISO text.
+
+---
+
+## 2026-12-29 — links and labels, slice 5 of issue #161 (issue #167; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice5-spec.md` (specified by Opus). New modules `labels` and `links` (always compiled): `CompanionTrack` (sound, subtitle, other; their own list), `TrackLabels` and `Stated<T>` (language, original, default, roles, title, each with provenance and the file's own words), `Link` / `LinkKind` (8) / `LinkTarget`, `read_language`, `links_for_view`, `unlinked_tracks`, `labelled_tracks` (a `LabelledTrack` that implements `meedya-lang`'s five traits). Seven new errors and six new warnings in `validate`; new limits. Reader: `mdhd` language, `elng` (`ExtendedLanguage`), `other_tracks`, `unreadable_other_tracks`. New `mp4_links` (feature `isobmff`): `translate_layout_with_links` adds companion tracks, native companion groups, languages, the `clcp` role and the links stated by `fall`, `folw`, `forc`, `clcp`; everything else is a note. `meedya-lang` is a new, non-optional dependency (no cycle; D-055 replaces D-051's dependency list in part). Schema stays 1; slice 1 to 4 JSON unchanged. Four follow-up issues opened: #180, #181, #182, #183.
+
+- Every worked example of the spec (A to K) is a test with its exact data; the hand-worked ones (B, C, F, G and the others not run by script) were re-derived from the rules before coding and none disagreed with the code.
+- Choices where the spec was silent: an `elng` that is readable but not recognised with no `mdhd` gives `und` (`Translated`) with the text as evidence; `Unreadable { bytes }` is the size of the `elng` content; a link left out for a loop adds no `forced` role and gets no role warning; the old decision file D-051 got a "Superseded in part by" line (the register check demands the two-way pointer), not only the index change the spec named.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1750, 0 failing (the crate: 194 with the feature). Linux figures 1443 / 1742, worked out from macOS minus 8; CI has not run on this branch. Clippy with `-D warnings` and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). Not independently reviewed.
+- Known limits: the ISO `subt` reference and Macintosh language codes are not translated; titles, characteristics and `txas` are not read; sound and subtitle timing is not covered; no player was tested.
+
+### 2026-12-29 — slice 5 review fix (not yet re-reviewed)
+
+Opus review found a serious fault: many `forc` references to one forced track piled up role evidence past the 16-entry limit, so `translate_layout_with_links` refused the file (`InvalidResult`). Role evidence now stops at 16 (each link keeps its own); a 256-byte `elng` that grows past 256 bytes when made canonical is unusable (note, falls back to `mdhd`); notes past the cap are counted, not stored; `docs/API.md` model line lists the new fields. Tests: 16, 17 and `clcp` + 16 `forc` references, and the growing `elng`. Follow-up #184 (fallback loop through a composition). Measured on macOS: 1451 / 1752, 0 failing; Linux 1443 / 1744 worked out (minus 8); CI has not run.
+
+---
+
+## 2026-12-29 — Matroska and WebM track facts, slice 6 of issue #161 (issue #168; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice6-spec.md` (specified by Opus). New feature `matroska` of `meedya-composition` (no new dependency; `composition-matroska` in `meedya-core`, in `full`): module `matroska` (`read_tracks`, `read_tracks_from_pieces`, `FilePiece`, `MkvLayout`, `MkvTrackFacts`, `MatroskaError`, public limits) finds `Tracks` without reading the film (stops at the first Cluster, uses a `SeekHead` entry when `Tracks` is later, asks for more bytes with `MoreNeeded`), and module `mkv_translate` (`translate_matroska`) puts it in the model. Never a layout, group or link; 3D planes and joined parts are reported beside the document; a track without a usable `TrackUID` is kept as `entry-N`; `LanguageBCP47` always wins; withdrawn elements are reported and never used. Schema stays 1; slice 1 to 5 output unchanged. Decision D-056; follow-ups #185 to #189. Also fixed the `bytes` doc comment on `LinkNote::ExtendedLanguageUnreadable` in `mp4_links` (it holds the text length, not the box size).
+
+- Every worked example of the spec (A to L) is a test with its exact bytes and values (D and L also through pieces; A, E and F as fixed JSON). None disagreed with a correct implementation. The measured most-extra-pieces over every example and every first part is 6, as the spec says.
+- Choices where the spec was silent: a cut inside an unknown-size Segment is `Truncated` (a Segment with no stated end cannot be "exceeded"); the notes of step 5 come in the order out-of-range flags (raw order), name notes, `FlagNotForThisTrack`; an empty `TrackCombinePlanes` or `TrackJoinBlocks` makes no `stereo` or `joined` entry and no raw field; a repeated withdrawn element is recorded once (first copy); `Language` with no bytes is "absent" (so `eng`) but `LanguageBCP47` and `Name` with no bytes are empty text; stored `FlagOriginal` and `FlagDefault` are `Native` with no evidence; `MkvTranslation` is `Debug + Clone + PartialEq` (not `Eq`, as `VideoPresentation` is not); small `new` constructors were added to the non-exhaustive result types so callers can build them.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1786, 0 failing (the crate: 230 with all features; 34 in the new test file). Linux figures 1443 / 1778, worked out from macOS minus 8; CI has not run on this branch. Clippy with `-D warnings` (all features, and the crate with only `matroska`) and `cargo fmt` clean. Coverage percentage: NOT RUN (no `cargo llvm-cov` here). UIDs and languages were compared with `mkvmerge -J` on three FFmpeg files (MKV, WebM, live) and one mkvmerge file: all agreed. Not independently reviewed (Opus review pending).
+- Known limits: no timing, chapters, tags, attachments or checksum is read (#186 to #189); no player was tested; WebM's supported `StereoMode` values are from the WebM project's guidelines.
+
+---
+
+## 2026-12-29 — capability and output planning, slice 7 of issue #161 (issue #169; branch `work/issue-161-multiview`, not yet independently reviewed)
+
+Built by Sonnet from `docs/plans/issue-161-slice7-spec.md` (specified by Opus). New feature `output-plan` of `meedya-composition` (needs `isobmff`; `composition-output` in `meedya-core`, in `full`): `capability` (19 features x 4 containers), `source_facts`, `output_plan` and private `output_rules`. Calculation only; no file is touched.
+
+- Every worked example A to Q of the spec is a test with its exact input and expected output (A, C, F and K from real bytes or hand-built). None disagreed with a correct reading of the rules.
+- Choices where the spec was silent: `waiting_for` is set only on cells whose format does not hold the feature natively; `default_flag_lost` only for companion-track labels; `StreamExtrasNotChecked` applies between families and only for dynamic HDR or eyes-in-stream; an unknown-fields item sits straight after its owner; view indexes are 0-based; example K's document is the inset minus its two companion tracks with `default_composition` cleared; the rule-10 record test lives in `output_rules.rs` with an injected table that holds a layout record (the standard table holds none).
+- Tests: every example x mode x target x policy accounts for every item; one fault injected for each kind of accounting fault; 2,500 generated documents (fixed seed) plan twice equal, never panic and pass `validate_plan`; table shape and a fixed-text snapshot of all 76 cells; every error with a near miss at its limit; JSON round trip, versions 0 and 2, over the size limit, cut short; movie timescale just under and just over 4,294,967,295.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1819, 0 failing (the crate: 263 with all features). Linux figures 1443 / 1811, worked out from macOS minus 8; CI has not run on this branch.
+- Known limits: no player was tested; the ISO 14496-12 text is paid (those cells say `Unverified`); follow-ups #191 to #194.
+
+---
+
+## 2026-12-29 — slice 7 fixes after an independent review (issue #169; decision D-058; branch `work/issue-161-multiview`, not yet re-reviewed)
+
+An Opus review of slice 7 found six serious faults; the fix plan is `docs/plans/issue-161-slice7-fixes.md` (Opus), built by Sonnet. The reader works the first and last picture start from `stts`/`ctts` (`PictureTimes`); new facts `not_read`, `movie_timescale`, `first_picture`, `last_picture`; new loss code `trim_not_checked`; `SamplesNotBitForBit` and `MadeAutomatic` warnings; seven new `validate_plan` faults; rules R1 to R10 (speed, references, B-frames, trim, one-picture Matroska, default left out, turns named, copy-native only where the target exists, one movie timescale, drawn picture needing a missing track). Fixtures: four `ftyp`+`moov` hex files made with FFmpeg 9.1 (`tests/fixtures/mp4_timing/`).
+
+- Every worked example R1 to R10 is a test with its exact numbers; none disagreed with a correct reading. Each fault has a near-miss test; the 11 unknown-field places, open end, limits of the new facts and the reader's edge cases are tests; `large_documents_are_planned_within_bounds` now asserts the document is valid.
+- Choices where the plan was silent: when the file had every picture (or sound) off, any track the plan leaves automatic counts as made automatic (needed for R5 with `main_video`); the sound pick is the group default, else first in document order, preferring a track without a stored disabled flag; `TurnNotNamed` treats a composition showing the dropped track as the chosen one.
+- Measured on macOS, 2026-12-29: `cargo test --workspace` 1451, `--all-features` 1849, 0 failing (the crate: 293). Linux 1443 / 1841 worked out (macOS minus 8); CI has not run on this branch. Clippy `-D warnings` (all features, and `output-plan` alone) and `cargo fmt` clean.
+- Not done: the generator was not extended with the new facts (a follow-up issue); coverage percentage NOT RUN; no player was tested; first-fragment picture times are not read (an issue).
+
+### 2026-12-29 — slice 7 fixes, review round 2 (not yet re-reviewed)
+
+Opus found two serious faults left in finding 3 (every sound or picture switched off with no word). Fixed: `untouched` now also needs every track of the kind to be off in the file, so the safety rule and `NothingAutomatic` apply otherwise; a track a view of the carried composition names directly is never "not the default"; a group's stated default is not switched off by its old header mark (pictures and sound). Also: a damaged box between `stts` and `ctts` now gives no picture times (was: `stts` with `ctts` missing). Tests: French-default sound, angle 2, angle 2 plus an inset of a third picture, stereo mode 3 carried and 4 reported to WebM, a `clcp` role test (soft: it only checks the carried case; an `sbtl` `roles_lost` case is covered by example G, not a new test). Issues #196 (turns before the record pass), #197 (Matroska `not_read` has no track), #198 (generator does not cover the new facts). Measured on macOS: `--all-features` 1854 (crate 298), 0 failing; Linux 1846 worked out (macOS minus 8); CI has not run on this branch.
+
+### 2026-12-29 — slice 7 fixes, review round 3 (tests only; not yet re-reviewed)
+
+Round 3 found no serious fault; the round 2 tests only partly guarded the fixes. Added: a group default stays on with an ungrouped sound on; a picture default on an off track with no layout carried (replaces a test that passed on the parent code); a direct `untouched` / `nothing_automatic` test (tampered plan, and a file with every sound off left alone); the `clcp` test now unwraps its plan. Each of the four fixes (`untouched`, picture `is_default_in`, sound `is_default_in`, direct naming) was reverted one at a time in a scratch copy with its own target directory, and a new or round 2 test failed each time. Measured on macOS: `--all-features` 1856 (crate 300), 0 failing; Linux 1848 worked out (macOS minus 8); CI has not run on this branch.

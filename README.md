@@ -23,9 +23,10 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-audio-analysis`](crates/meedya-audio-analysis) | Tempo (BPM) and musical key detection from the audio itself. Refuses to answer rather than guess when it is not sure. | Implemented | 67 |
 | [`meedya-fingerprint`](crates/meedya-fingerprint) | AcoustID fingerprinting + ReplayGain/EBU R128 loudness analysis. | Implemented | 12 (17 with `--all-features`) |
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
+| [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161); a view may be turned a right angle and mirrored; exact timing (when each track's media plays, when a view is shown; normal speed only); stated links and labels (which sound or subtitle track goes with which picture, languages, roles, fallback; never inferred; uses `meedya-lang`); optional read-only MP4/MOV layout reader, position translation both ways, edit-list timing and the sound, subtitle and language facts of a file (`isobmff` feature; exact numbers only, never claims picture-in-picture); optional read-only Matroska/WebM track facts (`matroska` feature: identity, kind, flags, language, name, picture size, 3D; never a layout, group or link). Unrelated to `meedya-lang`'s menu ordering. Feature `output-plan` (`composition-output` in core; slice 7, issue #169; decision D-057) plans an output without touching a file: what each container can hold, and every item kept, translated or dropped with a stated loss. | Provisional | 300 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1358 tests passing** (1548 with `--all-features`, the CI configuration) on the Linux CI machine (1 ignored; macOS runs 8 more tests that only exist there), workspace builds clean. Linux and Windows: not measured here; some tests exist only on some systems.
+**Total: 1443 tests passing** (1848 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-29 from the macOS measurement (1451 / 1856; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -33,7 +34,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1358 tests; 1548 with --all-features)
+# Run the full test suite (1443 tests; 1848 with --all-features)
 cargo test --workspace
 
 # Build a single crate
@@ -64,7 +65,7 @@ meedya-db            = { git = "https://github.com/MWBMPartners/MeedyaSuite-core
 meedya-core = { git = "https://github.com/MWBMPartners/MeedyaSuite-core", features = ["full"] }
 ```
 
-**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 12 crates; driven by `Option::is_none_or`).
+**MSRV**: Rust 1.82 (declared via `rust-version` on `[workspace.package]`, inherited by all 13 crates; driven by `Option::is_none_or`).
 
 ## What's Shared
 
@@ -178,6 +179,7 @@ Cargo.toml                          # Workspace root with shared dependencies
 crates/
   meedya-analysis-block/            # .meedyameta analysis block (+ helper program)
   meedya-codecs/                    # Codec/container/HDR/spatial enums + detection
+  meedya-composition/               # PROVISIONAL several-video-tracks model (alternates, PiP, grids)
   meedya-core/                      # Facade with feature flags
   meedya-db/                        # MeedyaDB API client + media models
   meedya-fingerprint/               # AcoustID + ReplayGain
