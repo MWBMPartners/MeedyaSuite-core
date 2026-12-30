@@ -9,7 +9,7 @@
 //! link) keep fields this version does not know
 //! (see `unknown_fields`), so a newer file survives a read and write.
 
-use crate::id::{AssetId, CompositionId, GroupId, TrackId};
+use crate::id::{AssetId, CompositionId, GroupId, TrackId, ViewId};
 use crate::json::SCHEMA_VERSION;
 use crate::labels::{CompanionTrack, TrackLabels};
 use crate::links::Link;
@@ -231,6 +231,11 @@ pub enum ViewSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct View {
+    /// An optional name for this view, unique within its composition. A
+    /// label only. Not written when absent, so documents without it are
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ViewId>,
     /// What it shows.
     pub source: ViewSource,
     /// Where it goes.
@@ -262,6 +267,7 @@ impl View {
     /// A view with the default fit (`Contain`), not turned, not mirrored.
     pub fn new(source: ViewSource, rect: Rect) -> Self {
         Self {
+            id: None,
             source,
             rect,
             fit: Fit::Contain,

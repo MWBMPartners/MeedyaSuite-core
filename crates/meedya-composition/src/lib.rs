@@ -93,12 +93,13 @@ pub mod output_plan;
 #[cfg(feature = "output-plan")]
 mod output_rules;
 mod rational;
+mod rebind;
 #[cfg(feature = "output-plan")]
 pub mod source_facts;
 mod time;
 mod validate;
 
-pub use id::{AssetId, CompositionId, GroupId, IdError, TrackId};
+pub use id::{AssetId, CompositionId, GroupId, IdError, TrackId, ViewId};
 pub use json::{
     from_json, from_json_unchecked, to_json, DocumentError, MAX_DOCUMENT_BYTES, SCHEMA_VERSION,
 };
@@ -113,6 +114,7 @@ pub use model::{
 };
 pub use native::{Mp4TrackHeader, NativeTrackId, Provenance, RawField};
 pub use rational::{Rational, RationalError};
+pub use rebind::{rebind, NewTrackId, RebindError, TrackKind};
 pub use time::{
     common_extent, union_extent, visible_ranges, TimeError, TimeMap, TimeRange, TimeSegment,
 };
