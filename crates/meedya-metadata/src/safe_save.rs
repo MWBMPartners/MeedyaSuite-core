@@ -508,7 +508,7 @@ pub(crate) fn follow_alias(mut real: PathBuf, given: &Path) -> Result<PathBuf, S
 
 /// Whether the system lets the file be opened for writing. Nothing is
 /// written. `given` is the caller's path, for messages.
-fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
+pub(crate) fn may_write(real: &Path, given: &Path) -> Result<(), SaveError> {
     match OpenOptions::new().write(true).open(real) {
         Ok(_) => Ok(()),
         Err(e) => Err(match e.kind() {

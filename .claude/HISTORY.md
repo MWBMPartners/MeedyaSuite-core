@@ -1173,3 +1173,12 @@ Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and 
 
 - Choices beyond the plan: `Tree::Data(Span)` stands for a skipped asset `data` string; the scanner applies the fixed count limits (it is where `too-many` can be refused before anything large is kept) but no text length limits; `-0` reads as 0; a separate enum for our own reason codes waits for the first such code.
 - Measured on macOS: `cargo test --workspace` 1473, `--all-features` 1878, 0 failing. Linux 1465 / 1870 worked out (macOS minus 8); CI has not run on this branch. `cargo hack` is not installed here (feature builds checked one by one with `cargo check`); coverage percentage NOT RUN.
+
+---
+
+### 2026-12-30 — issue #140 step 6: `meedya-metadata::companion` (not yet reviewed)
+
+- New module for the file beside a media file. It adds no second safe write: replacing goes through `safe_save::save` (same lock, copy, checks, swap, hard-link handling), making through `publish::publish_one`. `safe_save.rs` changed only in that `may_write` is now visible in the crate.
+- Changed-file protection: the change time is noted before the content is compared, so any later change is seen by the save's last check. A link put at the name after the first look is caught by file identity.
+- Differences from the plan: the tests that need the fault hooks are in `src/companion_tests.rs` (the hooks are not visible to `tests/`); clean-up finds but keeps a killed write's temporary while the companion exists; a re-read after writing compares length and SHA-256.
+- Measured counts are in `docs/API.md`. NOT RUN: Windows and Linux tests (Windows: compile check of the library and the integration test only), coverage, the other system's review.

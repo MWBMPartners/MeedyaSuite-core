@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (`meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-30 (`meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -51,7 +51,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lang` | `tag`, `canonical`, `roles`, `tracks`, `presentation`, `matching`, `select`, `sidecar` | 120 | Stable — fixture-conformance tested against `tests/fixtures/bcp47-language-policy-v1.json` (290 cases) |
 | `meedya-library-import` | `cuesheet`, `itunes_xml` | 30 | Stable |
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
-| `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 705 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
+| `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 726 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
 | `meedya-sidecar` | `reason`, `scan`, `tree` (the strict scanner of the draft `.meedyameta` file only; opt-in `sidecar` feature on `meedya-core`) | 22 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
@@ -62,7 +62,7 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-sidecar` 22 · `meedya-tags-extended` 183 (add up to 1878 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1465 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 726 · `meedya-providers` 201 · `meedya-sidecar` 22 · `meedya-tags-extended` 183 (add up to 1878 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1465 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -869,6 +869,29 @@ file is still as `expected` (change time included); the old content is not kept
 (D-033, D-034). New error:
 `SaveError::ChangedSinceChecked` (permanent). Rules and limits:
 [`tags.md`](tags.md#replacing-a-damaged-file).
+
+#### Companion files (`companion`)
+
+A small file beside a media file (the `.meedyameta` sidecar of issue #140 is the first user). It adds no second way of writing: replacing uses the ordinary safe save and making uses `publish::publish_one`.
+
+```rust
+pub fn read_companion(path: &Path, max: u64) -> Result<Option<CompanionFile>, CompanionError>;
+pub fn write_companion(path: &Path, expected: &Expected, settings: &SaveSettings<'_>,
+                       write: &mut dyn FnMut(&mut dyn Write) -> Result<(), String>)
+                       -> Result<(), CompanionError>;
+pub fn check_writable(folder: &Path, name: &OsStr, needed_bytes: u64) -> Result<(), CompanionError>;
+pub enum Expected /* non_exhaustive */ { Absent, Exactly { size: u64, sha256: [u8; 32] } }
+// CompanionFile: Read + Seek, size(), sha256(), expected()
+```
+
+- **A link is never followed.** A symbolic link, macOS alias, Windows reparse point (online-drive placeholders included), folder or pipe is `NotRegularFile`.
+- **A changed file is never overwritten.** Anything but `expected` at the name is `Changed`. One attempt is made: read again, repeat your own change and try again (with a limit).
+- `write` produces the whole new content and may read the old `CompanionFile` while doing so. If it returns an error, or any write to the file fails, nothing changes.
+- Replacing keeps permissions and the rest a save keeps; a hard-linked file is replaced under every name or not at all (as `SaveSettings` allows).
+- `check_writable` is advice for warning a person early. It can be out of date at once.
+- Writing the media and its companion are two steps, never one.
+- A temporary left by a killed process is found by `remove_leftover_save_files`, but **kept and reported** while the companion exists, because clean-up can only prove audio files whole. It blocks no later write.
+- `CompanionError::code()`: `not-regular-file`, `too-large`, `cloud-only`, `changed`, `write-failed`, `not-enough-space`, `read-only`, `invalid-path`, `io`, `save-refused`, `publish-refused`.
 
 #### Checking new files (`check`)
 

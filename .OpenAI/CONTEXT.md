@@ -24,6 +24,8 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
 
 `.meedyameta` work (issues #140, #170, #171; plan `docs/plans/issue-140-170-171-plan.md`): see
 `.claude/HANDOFF.md` §0.
+- Issue #140 step 6 (2026-12-30, branch `work/140-lane-companion`): new `meedya-metadata::companion`,
+  safe reading and writing of the file beside a media file. Built, not yet reviewed (data-loss risk).
 
 ## Languages, tracks, subtitles and lyrics (mandatory)
 
