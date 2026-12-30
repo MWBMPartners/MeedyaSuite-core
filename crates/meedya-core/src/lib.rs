@@ -45,7 +45,7 @@
 //!   is read or written; never says a player works; opt-in, part of `full`
 //!   (issue #161, slice 7)
 //! - `sidecar` — PROVISIONAL `.meedyameta` companion file (issue #140). So far
-//!   only the strict JSON scanner, its ordered value and the reason codes;
+//!   the strict JSON scanner, reading, matching, editing and writing a manifest in memory;
 //!   opt-in while the format is an unreviewed draft, part of `full`
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)

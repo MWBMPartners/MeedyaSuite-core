@@ -24,10 +24,10 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-fingerprint`](crates/meedya-fingerprint) | AcoustID fingerprinting + ReplayGain/EBU R128 loudness analysis. | Implemented | 12 (17 with `--all-features`) |
 | [`meedya-db`](crates/meedya-db) | MeedyaDB API client, shared media models (Track/Album/Artist), database export trait. | Implemented | 4 |
 | [`meedya-composition`](crates/meedya-composition) | **Provisional** model of several video tracks in one file: alternates (camera angles), picture-in-picture, side by side, grids. Exact fractions, checked JSON; no media access. Opt-in `composition` feature (issue #161); a view may be turned a right angle and mirrored; exact timing (when each track's media plays, when a view is shown; normal speed only); stated links and labels (which sound or subtitle track goes with which picture, languages, roles, fallback; never inferred; uses `meedya-lang`); optional read-only MP4/MOV layout reader, position translation both ways, edit-list timing and the sound, subtitle and language facts of a file (`isobmff` feature; exact numbers only, never claims picture-in-picture); optional read-only Matroska/WebM track facts (`matroska` feature: identity, kind, flags, language, name, picture size, 3D; never a layout, group or link). Unrelated to `meedya-lang`'s menu ordering. Feature `output-plan` (`composition-output` in core; slice 7, issue #169; decision D-057) plans an output without touching a file: what each container can hold, and every item kept, translated or dropped with a stated loss. Feature `mp4-write` (issue #171) works out which header bytes of an MP4/MOV file must change to store a plan; it saves nothing. | Provisional | 350 |
-| [`meedya-sidecar`](crates/meedya-sidecar) | **Provisional** reader and writer for the draft `.meedyameta` companion file (issue #140; decision D-059). So far only the strict JSON scanner, the ordered value it returns and the reason codes: it does not yet read a manifest or touch the disk. Opt-in `sidecar` feature of `meedya-core`. | Provisional | 24 |
+| [`meedya-sidecar`](crates/meedya-sidecar) | **Provisional** reader and writer for the draft `.meedyameta` companion file (issue #140; decision D-059). So far: the strict JSON scanner, reading a manifest with its version rules and structural checks, checking one asset at a time, the media fingerprint, choosing the entry for a file, changing that entry and writing the result, checked against the shared example files. It does not yet touch the disk. Opt-in `sidecar` feature of `meedya-core`. | Provisional | 85 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1523 tests passing** (1968 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1531 / 1976; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
+**Total: 1584 tests passing** (2029 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1592 / 2037; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -35,7 +35,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1523 tests; 1968 with --all-features)
+# Run the full test suite (1584 tests; 2029 with --all-features)
 cargo test --workspace
 
 # Build a single crate

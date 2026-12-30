@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Manifest lane merged in (2026-12-30; **not yet re-reviewed**)
+
+`work/140-lane-manifest` (plan steps 3 to 5) is merged into `work/issue-140-170-171-sidecar-and-store`. Measured on the merge, macOS: 1592 / 2037 (`--all-features`), 0 failing; Linux 1584 / 2029 worked out. The figures in the notes below are those of their own branches.
+
 ### Reader and files with no movie marks (issue #203, first point; 2026-12-30; **not yet reviewed**)
 
 The MP4/MOV reader now shows a picture on flag `0x1` alone when no track has `0x2` or `0x4` (D-071), so Apple `avconvert` `.mp4`/`.m4v` files have a layout and a written one reads back. Checked on real `avconvert` files (read, write, read, `ffmpeg` decode); no player. Measured on macOS: 1531 / 1976 (`--all-features`), 0 failing; Linux 1523 / 1968 worked out. The other points of #203 are open. This replaces the "Open" line under "Step 8 merged in" below.
@@ -21,6 +25,22 @@ The MP4/MOV reader now shows a picture on flag `0x1` alone when no track has `0x
 ### Step 9, conflict order only (2026-12-30; **not yet reviewed**)
 
 `meedya-tags-extended`: `Source::Sidecar`, ranked last by default; `ConflictPolicy::prefer_sidecar`; a different value from the winner's own source is now reported. The old-sidecar part of step 9 (and decision D-062) still waits. Measured on macOS: 1531 / 1973 (`--all-features`), 0 failing; Linux 1523 / 1965 worked out.
+
+### Sidecar review findings fixed (2026-12-30, same branch, not yet re-reviewed)
+
+The Codex and second review findings on steps 3 to 5, and then the Codex re-check findings, are fixed (the latter not yet re-reviewed). Measured on macOS: 1586 / 2028 (`--all-features`), 0 failing; Linux 1578 / 2020 worked out. **Left, to go on an issue:** whole-manifest copies in memory on every edit and write; limits found only at write time, so an edit can succeed that can never be written; `-0` and escape normalisation on rewrite. Also open: `losses` and `omitted` come only from the caller (the draft lists no closed set of their words); a well-formed but unregistered language such as `eng` counts as canonical, because `meedya-lang` says so.
+
+### Sidecar plan, step 5: editing, writing, shared examples (2026-12-30, same branch, not yet reviewed)
+
+Steps 3, 4 and 5 are built on `work/140-lane-manifest`, waiting for review. The shared examples are copied to `tests/vectors/meedyameta/` (D-068; its "Implemented in" line still says "not yet", as records are not edited) and every case passes. Measured on macOS: 1559 / 2001 (`--all-features`), 0 failing; Linux 1551 / 1993 worked out. **For step 7:** give `not-regular-file` from the library itself (the two generated cases now ask `meedya_metadata::companion` from the test); compare the old file's SHA-256 before the swap. Still open from #201: count limits apply before the version is known.
+
+### Sidecar plan, step 4: identity and matching (2026-12-30, same branch, not yet reviewed)
+
+Fingerprint, sidecar name and `match_entry` are built. Measured on macOS: 1545 / 1987 (`--all-features`), 0 failing; Linux 1537 / 1979 worked out. Next: step 5.
+
+### Sidecar plan, step 3: manifest, versions, assets (2026-12-30, branch `work/140-lane-manifest`, not yet reviewed)
+
+`meedya-sidecar` now reads a manifest and checks assets one at a time. Measured on macOS: 1538 / 1980 (`--all-features`), 0 failing; Linux 1530 / 1972 worked out. Settled here: a reader's default whole-file limit is the 1 GiB ceiling (spec 15.1; 512 MiB is a writer's setting). Open: the draft gives no reason code for a claimed width or height that differs from the header, so claims are not checked. Next: step 4.
 
 ### Step 8 merged in, and two fixes (2026-12-30; **not yet reviewed**)
 

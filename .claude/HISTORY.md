@@ -1253,3 +1253,47 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Checked on files made by Apple's `avconvert` (`.mp4` with one and two pictures, `.m4v` with one): layout read, changed, written, read back, decodes in `ffmpeg`. No player tried.
 - Output planning: `avconvert` files now have a composition, so plans for them now deal with a layout where there was none.
 - Measured on macOS: 1531 default, 1976 `--all-features`, 0 failing. Linux 1523 / 1968 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — `meedya-sidecar`: manifest, versions, assets (issue #140, plan step 3; branch `work/140-lane-manifest`, not yet reviewed)
+
+- `Manifest` keeps the whole parsed tree; asset data is recorded by place and read one item at a time, looked up in a map. A newer major or a `mustUnderstand` name gives read-only, and then the structure is not judged and no asset is handed out.
+- The structural check is written by hand from the draft's schema and includes its text length limits (part of issue #201).
+- A reader's default limits are the specification's ceilings, not the writer's settings the plan's sketch could be read as.
+- Picture limits are D-129's safety limits as D-377 kept them; "268 million" is read as 16,384 squared.
+- New dependencies of this crate: `base64`, `sha2` (both already in the workspace).
+- Measured on macOS: 1538 default, 1980 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, review.
+
+## 2026-12-30 — `meedya-sidecar`: identity and matching (issue #140, plan step 4; same branch, not yet reviewed)
+
+- `fingerprint_ht4m`, `sidecar_name_for`, `match_entry` with the draft's four outcomes and a conflict, and `differences_from` for the `entries-differ` note (it needs the names present in the folder, so it is a call of its own).
+- A `SameFile` can only come from a match.
+- New dependency of this crate: `unicode-normalization` (already in the lock file).
+- Measured on macOS: 1545 default, 1987 `--all-features`, 0 failing.
+
+## 2026-12-30 — `meedya-sidecar`: editing, writing and the shared examples (issue #140, plan step 5; same branch, not yet reviewed)
+
+- `add_entry`, `replace_entry`, `set_entry_extension`, `rebase_entry`, `write_to`. Decision D-061 written. All three edits of an existing entry take a `SameFile`: the plan's sketch showed an entry ID for two, its own rule and spec 6.4 ask for a match.
+- `set_entry_extension` and `rebase_entry` also take a stamp, because the spec records who last wrote an entry.
+- The shared example data copied from MeedyaMuxer commit `4dc9baf5` with origin note and checksums (D-068); no program copied. `.gitattributes` keeps them byte for byte.
+- All 45 stored, 11 generated, 8 matching and 7 fingerprint cases pass. The SVG case gives `svg-not-supported`, as its note says a reader without a cleaner must.
+- New dependency of this crate: `getrandom`. New test-only: `meedya-metadata`, `serde_json`, `tempfile`.
+- Measured on macOS: 1559 default, 2001 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, cargo-hack, Rust 1.82, review.
+
+## 2026-12-30 — `meedya-sidecar`: review findings on reading, matching and editing fixed (issue #140; same branch, not yet re-reviewed)
+
+- Edits no longer lose data: unknown roles and scope kinds, unknown members of moved chapters and reordered chapter references, `scope` on non-tag records, external assets, and unmeasured media facts are kept.
+- An edit re-checks that the matched entry is still the only one for the file, and records a renamed file's name.
+- Refused on writing: unnamed supplied assets, opaque bytes reused as a picture, GIF or TIFF not carried or kept, non-canonical new languages (new dependency of this crate on `meedya-lang`). `sha256-ht4m` values must be 64 lower-case hex.
+- Also: checked chunk arithmetic for 32-bit, HEIC no longer passes as MP4, `differences_from` no longer quadratic, non-ASCII bytes not copied, indented output stops at the limit.
+- The plan step 3 bounded-memory read test was already there.
+- Measured on macOS: 1577 default, 2019 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.
+
+## 2026-12-30 — `meedya-sidecar`: Codex re-check findings fixed (issue #140; same branch, not yet re-reviewed)
+
+- Losses that may be all that keeps their bytes are kept; records handed back whole are paired with themselves; a null chapter UID uses the path.
+- Pictures: opaque assets need bytes that show a picture type; GIF and TIFF are judged per picture, with `Manifest::read_picture` added; an unchanged one already there is accepted.
+- Old three-letter language codes are refused when new. A badly formed `sha256-ht4m` value is read, never matched, never newly written.
+- Non-ASCII asset data already in the source is copied unchanged (`Span::non_ascii` added). `differences_from` uses the current file name. PNG chunk arithmetic checked for 32-bit.
+- Measured on macOS: 1586 default, 2028 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.

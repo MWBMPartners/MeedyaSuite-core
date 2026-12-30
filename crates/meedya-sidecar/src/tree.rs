@@ -15,6 +15,9 @@ pub struct Span {
     pub start: u64,
     /// How many bytes.
     pub len: u64,
+    /// 0 when every byte is ASCII, else a check value of the others and their
+    /// places, so that they can be copied unchanged and a change still seen.
+    pub non_ascii: u64,
 }
 
 /// One JSON value.
@@ -36,6 +39,18 @@ pub enum Tree {
     /// The `data` string of an asset, not held in memory. The span covers the
     /// text between the quotes, as written in the file.
     Data(Span),
+}
+
+/// Adds the non-ASCII byte `byte`, `at` bytes into a string, to a check value
+/// (FNV-1a, never 0 once a byte is in).
+pub(crate) fn mix_non_ascii(check: u64, at: u64, byte: u8) -> u64 {
+    let from = if check == 0 {
+        0xcbf2_9ce4_8422_2325
+    } else {
+        check
+    };
+    let mixed = (from ^ (at << 8 | u64::from(byte))).wrapping_mul(0x0100_0000_01b3);
+    mixed.max(1)
 }
 
 impl Tree {

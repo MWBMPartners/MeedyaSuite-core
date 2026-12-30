@@ -1,0 +1,65 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000001",
+      "media": {
+        "fileName": "Clip.mkv",
+        "container": "matroska",
+        "sizeBytes": 1000,
+        "durationNs": 2000000000,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "67905ad3cc2dd52b1f5f6a6d2814de0396618b29b4238b9af5207aeb69936e6d"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "extensions": {
+        "com.meedyasuite.display": {
+          "version": 1,
+          "video": 1,
+          "stored": {
+            "width": 1920,
+            "height": 1080
+          },
+          "runs": [
+            {
+              "start": 0,
+              "end": 95000000000,
+              "crop": {
+                "left": 0,
+                "top": 138,
+                "right": 0,
+                "bottom": 138
+              },
+              "source": "detected",
+              "confirmed": true,
+              "confidence": 96
+            },
+            {
+              "start": 0,
+              "end": 7215000000000,
+              "source": "afd",
+              "code": 4,
+              "confirmed": false,
+              "confidence": 100
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

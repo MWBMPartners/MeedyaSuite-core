@@ -334,7 +334,14 @@ fn asset_data_is_located_not_kept() {
     let Some(Tree::Data(span)) = asset.get("data") else {
         panic!("data was kept");
     };
-    assert_eq!(*span, Span { start: 34, len: 4 });
+    assert_eq!(
+        *span,
+        Span {
+            start: 34,
+            len: 4,
+            non_ascii: 0
+        }
+    );
     let range = span.start as usize..(span.start + span.len) as usize;
     assert_eq!(&file[range], b"YWJj");
     // Only an asset's `data` is treated so.

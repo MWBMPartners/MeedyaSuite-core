@@ -1,0 +1,32 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "2.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000006",
+      "media": {
+        "fileName": "Film.mkv",
+        "container": "matroska",
+        "sizeBytes": 1,
+        "durationNs": 0,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z"
+    }
+  ]
+}

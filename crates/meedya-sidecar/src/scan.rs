@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use std::io::{self, Read};
 
 use crate::reason::Reason;
-use crate::tree::{Span, Tree};
+use crate::tree::{mix_non_ascii, Span, Tree};
 
 /// Largest whole file any reader accepts (specification 15.1): 1 GiB.
 const FILE_CEILING: u64 = 1 << 30;
@@ -412,13 +412,14 @@ impl<R: Read> Scanner<R> {
                     if is_data {
                         let start = self.source.offset;
                         self.source.in_data = true;
-                        self.string_body(None)?;
+                        let non_ascii = self.string_body(None)?;
                         // The closing quote was counted as data; it is not.
                         self.source.in_data = false;
                         self.source.data_bytes -= 1;
                         Tree::Data(Span {
                             start,
                             len: self.source.offset - 1 - start,
+                            non_ascii,
                         })
                     } else {
                         Tree::Text(self.string()?)
@@ -564,8 +565,11 @@ impl<R: Read> Scanner<R> {
     }
 
     /// Checks a string up to and including its closing quote, keeping its
-    /// decoded bytes only when `into` is given.
-    fn string_body(&mut self, mut into: Option<&mut Vec<u8>>) -> Result<(), ScanError> {
+    /// decoded bytes only when `into` is given. Returns the check value of the
+    /// non-ASCII bytes written in it ([`Span::non_ascii`]).
+    fn string_body(&mut self, mut into: Option<&mut Vec<u8>>) -> Result<u64, ScanError> {
+        let start = self.source.offset;
+        let mut check = 0;
         let mut keep = |b: u8| {
             if let Some(out) = into.as_deref_mut() {
                 out.push(b);
@@ -574,7 +578,7 @@ impl<R: Read> Scanner<R> {
         loop {
             match self.take()? {
                 None | Some(0x00..=0x1F) => return self.refuse(Reason::BadJson),
-                Some(b'"') => return Ok(()),
+                Some(b'"') => return Ok(check),
                 Some(b'\\') => {
                     let c = match self.take()? {
                         Some(c @ (b'"' | b'\\' | b'/')) => char::from(c),
@@ -590,7 +594,16 @@ impl<R: Read> Scanner<R> {
                         keep(b);
                     }
                 }
-                Some(first) => self.utf8_rest(first, &mut keep)?,
+                Some(first) => {
+                    let mut at = self.source.offset - 1 - start;
+                    self.utf8_rest(first, &mut |b| {
+                        if b >= 0x80 {
+                            check = mix_non_ascii(check, at, b);
+                        }
+                        at += 1;
+                        keep(b);
+                    })?;
+                }
             }
         }
     }

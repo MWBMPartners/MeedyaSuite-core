@@ -1,0 +1,44 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "0000000000000000000000000000000a",
+      "media": {
+        "fileName": "Long.mkv",
+        "container": "matroska",
+        "sizeBytes": 9007199254740991,
+        "durationNs": 9007199254740991,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "fc66f021c67d064c1490a12b5a4d4d2f5167ca692a16ca12f1f3a4cda29a6fa9"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "editions": [
+        {
+          "uid": "18446744073709551615",
+          "chapters": [
+            {
+              "uid": "1",
+              "start": 9007199254740991,
+              "end": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

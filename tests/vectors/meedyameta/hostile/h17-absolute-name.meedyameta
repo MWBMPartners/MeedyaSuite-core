@@ -1,0 +1,32 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000001",
+      "media": {
+        "fileName": "/etc/passwd",
+        "container": "matroska",
+        "sizeBytes": 1,
+        "durationNs": 0,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z"
+    }
+  ]
+}
