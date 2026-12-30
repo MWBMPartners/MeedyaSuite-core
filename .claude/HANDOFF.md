@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 8: MP4/MOV byte calculation (2026-12-30, branch `work/140-lane-mp4-bytes`, not yet reviewed)
+
+`meedya-composition` feature `mp4-write`, module `mp4_write` (`plan_mp4_changes`): works out which header bytes must change; saves nothing. Measured on macOS: 1506 / 1932 (`--all-features`), 0 failing; Linux 1498 / 1924 worked out (macOS minus 8); CI has not run on this branch. **Needs its own Opus review.** For step 10: the caller must make sure the file has exactly one `moov`, and add the `meedya-core` feature. For steps 11 and 14: the writer accepts only the reader's track identifiers (`track-<number>`), so a document carried from a record with other identifiers is refused.
+
 ### Lanes merged (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`, not yet reviewed)
 
 `work/140-lane-model` (plan step 1), `work/140-lane-sidecar` (step 2) and `work/140-lane-companion` (step 6) are merged here. 14 workspace crates. Measured on macOS on the merged tree: 1506 / 1911 (`--all-features`), 0 failing; Linux 1498 / 1903 worked out (macOS minus 8), not measured. This replaces the per-lane totals below, and the sidecar note about `.claude/CLAUDE.md` is done. Owner decision D-068 (copy the shared example files, data only) is recorded, not yet implemented (plan step 5).

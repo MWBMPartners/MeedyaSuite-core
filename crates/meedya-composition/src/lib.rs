@@ -51,6 +51,10 @@
 //! reader could not carry into the document are `not_read` items, and
 //! `validate_plan` refuses seven more kinds of plan that cannot be true.
 //!
+//! With feature `mp4-write` (issue #171; decision D-066), `mp4_write` works out
+//! which fixed-size header bytes of an MP4/MOV file must change to store a
+//! plan. It is calculation only: nothing is saved.
+//!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!
 //! ## Rules
@@ -87,6 +91,8 @@ pub mod mp4_links;
 pub mod mp4_timing;
 #[cfg(feature = "isobmff")]
 pub mod mp4_translate;
+#[cfg(feature = "mp4-write")]
+pub mod mp4_write;
 mod native;
 #[cfg(feature = "output-plan")]
 pub mod output_plan;

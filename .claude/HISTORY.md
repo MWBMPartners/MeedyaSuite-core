@@ -1188,3 +1188,12 @@ Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and 
 ## 2026-12-30 — lanes merged into `work/issue-140-170-171-sidecar-and-store` (not yet reviewed)
 
 Merged the model, sidecar and companion lanes with merge commits; conflicts were in documents only. Recorded owner decision D-068 (shared example files: data only). Measured on macOS on the merged tree: 1506 default, 1911 `--all-features`, 0 failing; Linux 1498 / 1903 worked out; CI has not run on this branch.
+
+---
+
+## 2026-12-30 — `meedya-composition::mp4_write`, step 8 of the `.meedyameta` plan (issue #171; branch `work/140-lane-mp4-bytes`, not yet reviewed)
+
+- New feature `mp4-write`: a calculation that lists the header bytes to change in an MP4/MOV file (flags `0x1`/`0x2`, layer, alternates number, matrix, width, height, movie matrix). Nothing is read from or written to disk. No decision file (D-066 belongs to step 10).
+- Choices where the plan was silent: the document must use the reader's track identifiers; a difference from `plan_headers` is "accepted" when the plan holds the matching allowed loss; time maps, labels (except the default mark) and links must equal the file's; a picture not shown whose alternates number would have to change is refused.
+- Two checks are a second line only, because earlier checks refuse first: a plan that keeps the file's values but asks for a change, and two views sharing an alternates number (no valid document found that reaches it, so it has no test).
+- Measured on macOS: 1506 default, 1932 `--all-features`, 0 failing. Linux 1498 / 1924 worked out; CI has not run. NOT RUN: Windows, coverage, any player, the other system's review.

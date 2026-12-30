@@ -29,3 +29,6 @@ matroska = []
 # `plan_headers`; no extra dependency. `SourceFacts::from_matroska` also needs
 # `matroska`.
 output-plan = ["isobmff"]
+# Works out which header bytes of an MP4/MOV file must change to store a
+# planned layout (issue #171). Calculation only: no file is read or written.
+mp4-write = ["isobmff", "output-plan"]
