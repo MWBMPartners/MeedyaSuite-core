@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(feature = "files")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -124,9 +125,11 @@ pub struct Manifest {
     pub(crate) write_limits: crate::write::WriteLimits,
     /// Tells one reading (or making) from another; a clone keeps it. `files`
     /// uses it to see that an edit did not put another manifest in place.
+    #[cfg(feature = "files")]
     pub(crate) origin: u64,
 }
 
+#[cfg(feature = "files")]
 fn next_origin() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -242,6 +245,7 @@ impl Manifest {
             limits: *limits,
             refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
+            #[cfg(feature = "files")]
             origin: next_origin(),
         })
     }
@@ -262,6 +266,7 @@ impl Manifest {
             limits: ReadLimits::default(),
             refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
+            #[cfg(feature = "files")]
             origin: next_origin(),
         }
     }

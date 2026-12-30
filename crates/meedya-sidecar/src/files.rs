@@ -173,6 +173,16 @@ pub struct Loaded {
 /// An empty file is waited for, and one that is not JSON is read once more
 /// after a short pause, in case it was being written.
 pub fn load(path: &Path, limits: &ReadLimits) -> Result<Option<Loaded>, FilesError> {
+    load_waiting(path, limits, &mut sleep)
+}
+
+/// [`load`], with the waiting supplied: a test acts while "waiting" instead of
+/// racing another thread against the clock.
+fn load_waiting(
+    path: &Path,
+    limits: &ReadLimits,
+    wait: &mut dyn FnMut(Duration),
+) -> Result<Option<Loaded>, FilesError> {
     let named = path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();
         name.ends_with(".meedyameta")
@@ -186,11 +196,11 @@ pub fn load(path: &Path, limits: &ReadLimits) -> Result<Option<Loaded>, FilesErr
         match load_once(path, limits) {
             Err(FilesError::Empty) if empty < EMPTY_LOOKS => {
                 empty += 1;
-                sleep(EMPTY_PAUSE);
+                wait(EMPTY_PAUSE);
             }
             Err(FilesError::Refused(Reason::BadJson)) if again => {
                 again = false;
-                sleep(REREAD_PAUSE);
+                wait(REREAD_PAUSE);
             }
             other => return other,
         }
@@ -496,6 +506,23 @@ mod tests {
             assert_eq!(error.reason(), path);
         }
         assert_eq!(FilesError::Write(WriteError::NoSource).reason(), None);
+    }
+
+    #[test]
+    fn a_file_part_way_through_being_rewritten_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.meedyameta");
+        let whole: &[u8] =
+            include_bytes!("../../../tests/vectors/meedyameta/valid/v02-full-mkv.meedyameta");
+        std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let mut waits = Vec::new();
+        let loaded = load_waiting(&path, &ReadLimits::default(), &mut |pause| {
+            // The other program finishes while we wait.
+            waits.push(pause);
+            std::fs::write(&path, whole).unwrap();
+        });
+        assert!(loaded.unwrap().is_some());
+        assert_eq!(waits, [REREAD_PAUSE]);
     }
 
     #[test]

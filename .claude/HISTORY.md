@@ -1334,3 +1334,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - New `meedya_metadata::save_with_typed_change` keeps I/O errors (retries, D-016) and hands the resolved file to the caller when it cannot be verified.
 - `composition-mp4-save` turns `metadata` on; CI runs the facade with that feature alone. Tests no longer fail without `ffprobe`.
 - Measured on macOS: 1534 default, 1999 `--all-features`, 0 failing. Linux 1526 / 1990 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — small fixes to the sidecar crate (not yet reviewed)
+
+- The default build of `meedya-sidecar` no longer warns: the manifest's `origin` mark and its counter exist only with the feature `files`.
+- The test of re-reading a half-written file no longer races a thread against a 100 ms pause: the waiting is passed in (`load_waiting`), and the test moved into `files.rs`.
+- Measured on macOS: 1597 default, 2089 `--all-features`, 0 failing. The per-crate total in `CONTEXT.md` said 2052; it is 2089.

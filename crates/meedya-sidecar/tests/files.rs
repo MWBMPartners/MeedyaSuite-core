@@ -442,20 +442,6 @@ fn a_file_that_stays_empty_is_named_so_and_never_written() {
 }
 
 #[test]
-fn a_file_part_way_through_being_rewritten_is_read_again() {
-    let whole = one();
-    let f = Folder::holding(&whole[..whole.len() / 2]);
-    let path = f.file.clone();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(path, one()).unwrap();
-    });
-    let loaded = load(&f.file, &ReadLimits::default());
-    writer.join().unwrap();
-    assert!(loaded.unwrap().is_some());
-}
-
-#[test]
 fn an_edit_that_puts_another_manifest_in_place_is_refused() {
     let f = Folder::holding(&one());
     let earlier = load(&f.file, &ReadLimits::default())
