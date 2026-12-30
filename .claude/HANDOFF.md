@@ -26,6 +26,10 @@ Measured on macOS with these fixes: 1520 / 1926 (`--all-features`), 0 failing; L
 
 **Follow-up issues still to open:** the major version is counted before `schemaVersion` is known; `-0`; `Tree::get` speed; no text length limits; clean-up of a killed companion write; a hard-link publish can leave two names; warnings not forwarded on replace; Windows OneDrive placeholders.
 
+### Sidecar plan, step 8: MP4/MOV byte calculation (2026-12-30, branch `work/140-lane-mp4-bytes`, not yet reviewed)
+
+`meedya-composition` feature `mp4-write`, module `mp4_write` (`plan_mp4_changes`): works out which header bytes must change; saves nothing. **The step 8 review findings are fixed (not yet re-reviewed).** The movie matrix is never changed (a non-identity one refuses any picture write); plan part 2.3 is corrected. Measured on macOS: 1506 / 1945 (`--all-features`), 0 failing; Linux 1498 / 1937 worked out (macOS minus 8); CI has not run on this branch. Follow-ups needing `output_rules`: adding or removing a sound or subtitle group is refused; subtitles do not follow a changed canvas; removing a layout from placed pictures is refused without a recorded loss. For step 10: the caller must make sure the file has exactly one `moov`.
+
 ### Lanes merged (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`, not yet reviewed)
 
 `work/140-lane-model` (plan step 1), `work/140-lane-sidecar` (step 2) and `work/140-lane-companion` (step 6) are merged here. 14 workspace crates. Measured on macOS on the merged tree: 1506 / 1911 (`--all-features`), 0 failing; Linux 1498 / 1903 worked out (macOS minus 8), not measured. This replaces the per-lane totals below, and the sidecar note about `.claude/CLAUDE.md` is done. Owner decision D-068 (copy the shared example files, data only) is recorded, not yet implemented (plan step 5).

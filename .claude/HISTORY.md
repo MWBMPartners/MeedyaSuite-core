@@ -1208,3 +1208,21 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `check_not_changed` compares content first, then name, identity, length, times and link count. The copy is made from the handle already open (macOS `fclonefileat`; on Windows the name is held while the system copies it).
 - Journalled creation records a full path; both cancel flags are read again before publishing; an error other than "not found" is no longer reported as `changed`; `check_writable` opens without following or waiting.
 - Each fix was undone in place and its test seen to fail. Measured on macOS: 1525 default, 1931 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-30 — `meedya-composition::mp4_write`, step 8 of the `.meedyameta` plan (issue #171; branch `work/140-lane-mp4-bytes`, not yet reviewed)
+
+- New feature `mp4-write`: a calculation that lists the header bytes to change in an MP4/MOV file (flags `0x1`/`0x2`, layer, alternates number, matrix, width, height, movie matrix). Nothing is read from or written to disk. No decision file (D-066 belongs to step 10).
+- Choices where the plan was silent: the document must use the reader's track identifiers; a difference from `plan_headers` is "accepted" when the plan holds the matching allowed loss; time maps, labels (except the default mark) and links must equal the file's; a picture not shown whose alternates number would have to change is refused.
+- Corrected the same day: an earlier line here said a plan that keeps the file's values but asks for a change is always refused by earlier checks. That was false: `validate_plan` compares only the on/off values for such a plan, so for a changed layout the writer's own check is the only one (now tested). The check for two views sharing an alternates number has no test (no valid document found that reaches it).
+- Measured on macOS: 1506 default, 1932 `--all-features`, 0 failing. Linux 1498 / 1924 worked out; CI has not run. NOT RUN: Windows, coverage, any player, the other system's review.
+
+## 2026-12-30 — review findings on the MP4/MOV byte calculation fixed (issue #171; same branch, not yet re-reviewed)
+
+- The writer no longer changes the movie (`mvhd`) matrix. When it is not "no change" and a picture would be written, it refuses (`movie_matrix_set`): the document keeps no record of that matrix, so a later change to it cannot be told apart. Part 2.3 of the plan is corrected to match.
+- Pictures are left byte for byte alone when pictures, groups and layouts are as read. A picture matrix moves only for a layout that differs from the file's own, or with an allowed loss naming it.
+- Now refused: a view left with no track switched on; a group view whose group is not stored as alternatives; no-layout action while the plan copies a layout; any change to sound or subtitle groups (plan step 8 lets only flag `0x1` change on them); switching on a sound or subtitle track not marked in the movie (a picture gets the mark); an over-long `ftyp` (`file_type_box_too_large`, before it is copied). Flag `0x8` now refuses only when the matrix or size would change.
+- `HeaderField::MovieMatrix` is removed and `ByteChange.track` is no longer optional (nothing released used them).
+- Follow-ups, not fixed here (they need `output_rules`): adding or removing a sound or subtitle group is refused; subtitles do not follow a changed canvas; taking a layout away from placed pictures is refused unless the plan records the loss. A movie matrix changed to "no change" after the file was read is not noticed (nothing of it is overwritten).
+- Measured on macOS: 1506 default, 1945 `--all-features`, 0 failing. Linux 1498 / 1937 worked out; CI has not run. NOT RUN: Windows, coverage, any player, saving, a second review.
