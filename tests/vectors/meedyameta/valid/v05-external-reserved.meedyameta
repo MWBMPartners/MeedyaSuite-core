@@ -1,0 +1,48 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000005",
+      "media": {
+        "fileName": "Film.mkv",
+        "container": "matroska",
+        "sizeBytes": 5000,
+        "durationNs": 1000000000,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "d0607f7ad2628b2af9158dfba06ce87166e66b15bf68f8f358f9aa27ccb7c321"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "pictures": [
+        {
+          "role": "cover-front",
+          "asset": "sha256:abababababababababababababababababababababababababababababababab"
+        }
+      ]
+    }
+  ],
+  "assets": {
+    "sha256:abababababababababababababababababababababababababababababababab": {
+      "type": "image/jpeg",
+      "bytes": 9000000,
+      "external": {
+        "folder": "reserved",
+        "name": "x"
+      }
+    }
+  }
+}

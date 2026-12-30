@@ -1253,3 +1253,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - A `SameFile` can only come from a match.
 - New dependency of this crate: `unicode-normalization` (already in the lock file).
 - Measured on macOS: 1545 default, 1987 `--all-features`, 0 failing.
+
+## 2026-12-30 — `meedya-sidecar`: editing, writing and the shared examples (issue #140, plan step 5; same branch, not yet reviewed)
+
+- `add_entry`, `replace_entry`, `set_entry_extension`, `rebase_entry`, `write_to`. Decision D-061 written. All three edits of an existing entry take a `SameFile`: the plan's sketch showed an entry ID for two, its own rule and spec 6.4 ask for a match.
+- `set_entry_extension` and `rebase_entry` also take a stamp, because the spec records who last wrote an entry.
+- The shared example data copied from MeedyaMuxer commit `4dc9baf5` with origin note and checksums (D-068); no program copied. `.gitattributes` keeps them byte for byte.
+- All 45 stored, 11 generated, 8 matching and 7 fingerprint cases pass. The SVG case gives `svg-not-supported`, as its note says a reader without a cleaner must.
+- New dependency of this crate: `getrandom`. New test-only: `meedya-metadata`, `serde_json`, `tempfile`.
+- Measured on macOS: 1559 default, 2001 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, cargo-hack, Rust 1.82, review.

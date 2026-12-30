@@ -10,6 +10,8 @@ description = "MeedyaSuite Core — provisional reader and writer for the draft 
 
 [dependencies]
 base64 = { workspace = true }
+# Entry IDs are 128 random bits (specification 6.1).
+getrandom = "0.3"
 sha2 = "0.10"
 thiserror = { workspace = true }
 # File names are compared in normalisation form C (specification section 3).
@@ -19,6 +21,10 @@ unicode-normalization = "0.1"
 # Already dependencies; named again so the integration tests can use them.
 base64 = { workspace = true }
 sha2 = "0.10"
+# The shared examples: their index, and the two cases that are not ordinary files.
+meedya-metadata = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [features]
 default = []

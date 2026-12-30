@@ -72,6 +72,7 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-057 | 2026-12-29 | [Output planning accounts for every item once; a blocked plan is the report; nothing is invented, written or promised early](057-output-planning-every-item-accounted-for-blocked-plan-is-the-report.md) | Current |
 | D-058 | 2026-12-29 | [Output plan fixes: picture times are read from the file's own tables; a thing is lost only with a name; a plan that cannot be true is refused](058-output-plan-fixes-timing-read-from-the-file-nothing-lost-unnamed.md) | Current |
 | D-059 | 2026-12-30 | [The `.meedyameta` reader and writer is a crate of its own, `meedya-sidecar`, with its own strict scanner](059-sidecar-crate-with-its-own-strict-scanner.md) | Current |
+| D-061 | 2026-12-30 | [Core never creates a `.meedyameta` entry holding only a layout: it adds to a matched entry, or takes a complete entry from the app](061-core-makes-no-layout-only-sidecar-entry.md) | Current |
 | D-068 | 2026-12-30 | [The shared `.meedyameta` example files are copied into Core: the data only, with their origin and a checksum of each](068-shared-sidecar-example-files.md) | Current |
 | D-069 | 2026-12-30 | [A linked folder on the way to a companion file is followed, by the check as by the write; a link at the file's own name is not](069-companion-linked-folders-followed.md) | Current |
 | D-070 | 2026-12-30 | [A companion file with more than one name is read but never written, and is never saved in two steps](070-companion-with-several-names-refused.md) | Current |

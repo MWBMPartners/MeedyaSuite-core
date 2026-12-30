@@ -1,0 +1,17 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000001",
+      "media": {
+        "fileName": "Clip.mkv",
+        "container": "matroska",
+        "sizeBy

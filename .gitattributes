@@ -1,0 +1,2 @@
+# The shared .meedyameta example files are byte-exact test data (decision D-068).
+tests/vectors/meedyameta/** -text

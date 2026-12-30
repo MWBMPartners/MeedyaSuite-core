@@ -23,7 +23,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
 - 2026-12-30, branch `work/140-lane-mp4-bytes`: step 8 (MP4/MOV byte calculation, `mp4_write`) is built; its review findings are fixed, not yet re-reviewed. See `.claude/HANDOFF.md` §0.
 - Full status board and open questions: `.claude/HANDOFF.md` §0.
 
-- Branch `work/140-lane-manifest` (2026-12-30): plan steps 3 and 4 built (`meedya-sidecar` reads a manifest and matches entries), not yet reviewed.
+- Branch `work/140-lane-manifest` (2026-12-30): plan steps 3 to 5 built (`meedya-sidecar` reads, matches, edits and writes a manifest; shared examples pass), not yet reviewed.
 
 `.meedyameta` work (issues #140, #170, #171; plan `docs/plans/issue-140-170-171-plan.md`): see
 `.claude/HANDOFF.md` §0.

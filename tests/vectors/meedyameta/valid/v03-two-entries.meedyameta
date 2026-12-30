@@ -1,0 +1,457 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "media": {
+        "fileName": "Concert.mkv",
+        "container": "matroska",
+        "sizeBytes": 1234567890,
+        "durationNs": 5400000000000,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "4e72b9b2ac7ea55ee1c29eb89890c376451843837e59d07a7548c93816c51862"
+        },
+        "segmentUid": "00112233445566778899aabbccddeeff",
+        "streams": [
+          {
+            "index": 0,
+            "type": "video",
+            "codec": "hevc",
+            "trackUid": "1"
+          },
+          {
+            "index": 1,
+            "type": "audio",
+            "codec": "eac3",
+            "trackUid": "2"
+          }
+        ]
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "tags": [
+        {
+          "scope": {
+            "kind": "file"
+          },
+          "name": "TITLE",
+          "standard": "matroska",
+          "values": [
+            {
+              "text": "Live in Chicago",
+              "language": "en"
+            }
+          ],
+          "source": {
+            "kind": "file"
+          },
+          "inMedia": true
+        },
+        {
+          "scope": {
+            "kind": "file"
+          },
+          "name": "MUSICBRAINZ_ALBUMID",
+          "standard": "picard",
+          "values": [
+            {
+              "text": "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
+            }
+          ],
+          "source": {
+            "kind": "catalog",
+            "provider": "musicbrainz"
+          },
+          "inMedia": true
+        },
+        {
+          "scope": {
+            "kind": "track",
+            "streamIndex": 1,
+            "trackUid": "2"
+          },
+          "name": "SOURCE",
+          "standard": "matroska",
+          "values": [
+            {
+              "text": "Soundboard feed"
+            }
+          ],
+          "source": {
+            "kind": "person"
+          },
+          "inMedia": true
+        },
+        {
+          "scope": {
+            "kind": "chapter",
+            "chapter": {
+              "uid": "42"
+            }
+          },
+          "name": "ARTIST",
+          "standard": "matroska",
+          "values": [
+            {
+              "text": "Kirk Franklin"
+            }
+          ],
+          "source": {
+            "kind": "file"
+          },
+          "inMedia": true
+        },
+        {
+          "scope": {
+            "kind": "file"
+          },
+          "name": "MeedyaMeta:LogoNote",
+          "standard": "meedyameta",
+          "values": [
+            {
+              "asset": "sha256:d5994a0b6ca8409cc01a8317960ac92f94239d48aa25280fdfca229fccfa5865"
+            }
+          ],
+          "source": {
+            "kind": "app"
+          },
+          "inMedia": false
+        }
+      ],
+      "editions": [
+        {
+          "uid": "7",
+          "default": true,
+          "hidden": false,
+          "ordered": false,
+          "names": [
+            {
+              "name": "Full Concert",
+              "language": "en"
+            }
+          ],
+          "chapters": [
+            {
+              "uid": "18446744073709551615",
+              "start": 0,
+              "end": 60000000000,
+              "hidden": false,
+              "enabled": true,
+              "names": [
+                {
+                  "name": "Opening",
+                  "language": "en"
+                },
+                {
+                  "name": "Ouverture",
+                  "language": "fr"
+                }
+              ],
+              "segmentUid": null,
+              "segmentEditionUid": null,
+              "extra": [],
+              "children": [
+                {
+                  "uid": "9007199254740993",
+                  "start": 1000000001,
+                  "end": null,
+                  "hidden": false,
+                  "enabled": true,
+                  "names": [
+                    {
+                      "name": "Walk-on",
+                      "language": "en"
+                    }
+                  ],
+                  "segmentUid": null,
+                  "segmentEditionUid": null,
+                  "extra": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "uid": "42",
+              "start": 60000000000,
+              "end": 5400000000000,
+              "hidden": true,
+              "enabled": true,
+              "skipType": 0,
+              "names": [
+                {
+                  "name": "Song ♫ Brighter Day",
+                  "language": "en"
+                }
+              ],
+              "segmentUid": null,
+              "segmentEditionUid": null,
+              "extra": [
+                "<ChapterCountry>gb</ChapterCountry>"
+              ],
+              "children": []
+            }
+          ],
+          "raw": null,
+          "extra": [],
+          "inMedia": true
+        },
+        {
+          "uid": "8",
+          "default": false,
+          "hidden": false,
+          "ordered": true,
+          "names": [
+            {
+              "name": "Songs Only",
+              "language": "en"
+            }
+          ],
+          "chapters": [
+            {
+              "uid": "43",
+              "start": 60000000000,
+              "end": 120000000000,
+              "hidden": false,
+              "enabled": true,
+              "names": [
+                {
+                  "name": "Brighter Day",
+                  "language": "en"
+                }
+              ],
+              "segmentUid": null,
+              "segmentEditionUid": null,
+              "extra": [],
+              "children": []
+            }
+          ],
+          "raw": "<EditionEntry><EditionUID>8</EditionUID><EditionFlagOrdered>1</EditionFlagOrdered></EditionEntry>",
+          "extra": [],
+          "inMedia": true
+        }
+      ],
+      "pictures": [
+        {
+          "role": "cover-front",
+          "variant": "square",
+          "asset": "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17",
+          "origin": "carried",
+          "inMedia": true
+        },
+        {
+          "role": "cover-front",
+          "variant": "portrait",
+          "asset": "sha256:2fe70f559608c4853ae90427c17c25cf386507c30017e57c4f956494eb667a7b",
+          "origin": "downloaded",
+          "inMedia": false
+        },
+        {
+          "role": "cover-animated",
+          "variant": "square",
+          "asset": "sha256:7bb80f8eaacffd6d369729ee7a9e5a943dc40a9ed5a6408b74e60d52af06d737",
+          "still": "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17",
+          "origin": "downloaded",
+          "inMedia": false
+        },
+        {
+          "role": "chapter",
+          "chapter": {
+            "uid": "18446744073709551615"
+          },
+          "asset": "sha256:82249ee6afc9a90ba088e00329679d459c930bf0823accc20d4e880dbac58893",
+          "origin": "carried",
+          "inMedia": false
+        },
+        {
+          "role": "logo",
+          "asset": "sha256:d5994a0b6ca8409cc01a8317960ac92f94239d48aa25280fdfca229fccfa5865",
+          "origin": "chosen",
+          "inMedia": false
+        }
+      ],
+      "attachments": [
+        {
+          "role": "booklet",
+          "asset": "sha256:9f1028b2b41823635f8e760d98ff57197c2fb1abd5a3fb2189a8c83c8c2a9d6a",
+          "name": "Booklet.pdf",
+          "origin": "downloaded",
+          "inMedia": false
+        }
+      ],
+      "losses": [
+        {
+          "kind": "chapter-pictures",
+          "detail": "Matroska has no chapter picture element (D-126).",
+          "asset": "sha256:82249ee6afc9a90ba088e00329679d459c930bf0823accc20d4e880dbac58893",
+          "chapter": {
+            "uid": "18446744073709551615"
+          }
+        }
+      ],
+      "omitted": [],
+      "extensions": {
+        "com.meedyasuite.muxer": {
+          "version": 1
+        }
+      }
+    },
+    {
+      "entryId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "media": {
+        "fileName": "Concert.mp4",
+        "container": "mp4",
+        "sizeBytes": 1230000000,
+        "durationNs": 5400000000000,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "3ca2b8afc1d411950ad9d0b1c14557152735bd55d8c2108413650966706606ed"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "tags": [
+        {
+          "scope": {
+            "kind": "file"
+          },
+          "name": "TITLE",
+          "standard": "mp4-ilst",
+          "values": [
+            {
+              "text": "Live in Chicago (Remastered)"
+            }
+          ],
+          "source": {
+            "kind": "file"
+          },
+          "inMedia": true
+        }
+      ],
+      "editions": [
+        {
+          "uid": null,
+          "default": true,
+          "hidden": false,
+          "ordered": false,
+          "names": [],
+          "chapters": [
+            {
+              "uid": null,
+              "start": 0,
+              "end": 60000000000,
+              "hidden": false,
+              "enabled": true,
+              "names": [
+                {
+                  "name": "Opening",
+                  "language": "en"
+                }
+              ],
+              "segmentUid": null,
+              "segmentEditionUid": null,
+              "extra": [],
+              "children": []
+            }
+          ],
+          "raw": null,
+          "extra": [],
+          "inMedia": true
+        }
+      ],
+      "pictures": [
+        {
+          "role": "cover-front",
+          "variant": "square",
+          "asset": "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17",
+          "inMedia": true
+        },
+        {
+          "role": "chapter",
+          "chapter": {
+            "edition": 0,
+            "path": [
+              0
+            ],
+            "start": 0
+          },
+          "asset": "sha256:82249ee6afc9a90ba088e00329679d459c930bf0823accc20d4e880dbac58893",
+          "inMedia": true
+        }
+      ],
+      "attachments": [],
+      "losses": [],
+      "omitted": []
+    }
+  ],
+  "assets": {
+    "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17": {
+      "type": "image/jpeg",
+      "bytes": 206,
+      "width": 16,
+      "height": 16,
+      "frames": 1,
+      "encoding": "base64",
+      "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCAAEUx/9k="
+    },
+    "sha256:2fe70f559608c4853ae90427c17c25cf386507c30017e57c4f956494eb667a7b": {
+      "type": "image/jpeg",
+      "bytes": 206,
+      "width": 12,
+      "height": 16,
+      "frames": 1,
+      "encoding": "base64",
+      "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQAAwDASIAAhEAAxEA/9oADAMBAAIRAxEAPwCmAFTp/9k="
+    },
+    "sha256:7bb80f8eaacffd6d369729ee7a9e5a943dc40a9ed5a6408b74e60d52af06d737": {
+      "type": "video/mp4",
+      "bytes": 1778,
+      "width": 16,
+      "height": 16,
+      "frames": 2,
+      "durationNs": 1000000000,
+      "encoding": "base64",
+      "data": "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"
+    },
+    "sha256:82249ee6afc9a90ba088e00329679d459c930bf0823accc20d4e880dbac58893": {
+      "type": "image/jpeg",
+      "bytes": 205,
+      "width": 16,
+      "height": 16,
+      "frames": 1,
+      "encoding": "base64",
+      "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABLAAEBAAAAAAAAAAAAAAAAAAAABQEBAAAAAAAAAAAAAAAAAAAABhABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AIIB2OP/2Q=="
+    },
+    "sha256:d5994a0b6ca8409cc01a8317960ac92f94239d48aa25280fdfca229fccfa5865": {
+      "type": "image/png",
+      "bytes": 74,
+      "width": 8,
+      "height": 4,
+      "frames": 1,
+      "encoding": "base64",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEUlEQVR42mNocFDAihioJwEAhK8cASdYcyoAAAAASUVORK5CYII="
+    },
+    "sha256:9f1028b2b41823635f8e760d98ff57197c2fb1abd5a3fb2189a8c83c8c2a9d6a": {
+      "type": "application/pdf",
+      "bytes": 191,
+      "encoding": "base64",
+      "data": "JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgNzIgNzJdPj5lbmRvYmoKdHJhaWxlcjw8L1Jvb3QgMSAwIFI+PgolJUVPRgo="
+    }
+  }
+}

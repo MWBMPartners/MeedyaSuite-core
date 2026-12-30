@@ -112,9 +112,12 @@ impl FileFault {
 pub struct Manifest {
     pub(crate) root: Vec<(String, Tree)>,
     pub(crate) state: ReadState,
+    /// Length of the file read, 0 for a new manifest.
+    pub(crate) source_len: u64,
     /// Where each asset is in the `assets` object.
     pub(crate) asset_index: HashMap<String, usize>,
     pub(crate) limits: ReadLimits,
+    pub(crate) write_limits: crate::write::WriteLimits,
 }
 
 /// One entry of a manifest.
@@ -223,7 +226,9 @@ impl Manifest {
             asset_index: index_assets(&root),
             root,
             state,
+            source_len: len,
             limits: *limits,
+            write_limits: Default::default(),
         })
     }
 
@@ -239,7 +244,9 @@ impl Manifest {
             root,
             state: ReadState::Usable,
             asset_index: HashMap::new(),
+            source_len: 0,
             limits: ReadLimits::default(),
+            write_limits: Default::default(),
         }
     }
 

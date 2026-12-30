@@ -1306,7 +1306,11 @@ name = "meedya-sidecar"
 version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.3.4",
+ "meedya-metadata",
+ "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.18",
  "unicode-normalization",
 ]

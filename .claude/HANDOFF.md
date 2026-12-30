@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 5: editing, writing, shared examples (2026-12-30, same branch, not yet reviewed)
+
+Steps 3, 4 and 5 are built on `work/140-lane-manifest`, waiting for review. The shared examples are copied to `tests/vectors/meedyameta/` (D-068; its "Implemented in" line still says "not yet", as records are not edited) and every case passes. Measured on macOS: 1559 / 2001 (`--all-features`), 0 failing; Linux 1551 / 1993 worked out. **For step 7:** give `not-regular-file` from the library itself (the two generated cases now ask `meedya_metadata::companion` from the test); compare the old file's SHA-256 before the swap. Still open from #201: count limits apply before the version is known.
+
 ### Sidecar plan, step 4: identity and matching (2026-12-30, same branch, not yet reviewed)
 
 Fingerprint, sidecar name and `match_entry` are built. Measured on macOS: 1545 / 1987 (`--all-features`), 0 failing; Linux 1537 / 1979 worked out. Next: step 5.

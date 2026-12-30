@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (`meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-30 (`meedya-sidecar` editing, writing and the shared example files, plan step 5; `meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -53,16 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 742 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
-| `meedya-sidecar` | `asset`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree` (reading and matching the draft `.meedyameta` file; no disk; opt-in `sidecar` feature on `meedya-core`) | 44 | Provisional — format not yet reviewed (#140) |
+| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write` (reading, matching, editing and writing the draft `.meedyameta` file; no disk; opt-in `sidecar` feature on `meedya-core`) | 58 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1537 tests** with default features, **1979** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1545 / 1987, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
+**Total: 1551 tests** with default features, **1993** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1559 / 2001, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 44 · `meedya-tags-extended` 183 (add up to 1987 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1537 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 350 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 58 · `meedya-tags-extended` 183 (add up to 2001 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1551 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -1448,7 +1448,7 @@ pub fn deduplicate(arts: &[CoverArtInfo]) -> Vec<CoverArtInfo>;
 
 **PROVISIONAL.** The `.meedyameta` file beside a media file (issue #140; decision D-059). The format is a draft and unreviewed (MeedyaSuite-specs #15 and #17); the crate follows MeedyaMuxer's `docs/specs/meedyameta.md` at commit `243079a5`. Opt-in `sidecar` feature of `meedya-core` (in `full`, not `default`); no features of its own yet.
 
-**So far:** the scanner, reading a manifest and checking assets. Nothing here edits, writes or opens a file: the caller does that. The list of reason codes and the scanner are below, after the manifest.
+**So far:** everything in memory. Nothing here opens or replaces a file: the caller does that (the disk part is a later step). The list of reason codes and the scanner are below, after the manifest.
 
 ```rust
 impl Manifest {
@@ -1494,6 +1494,37 @@ pub enum Difference { Tag(String), Chapters, FrontCover }
 - **Same content** = equal `contentDigest` under the same algorithm name. Core never computes one. **Stale** = same name and container, other bytes.
 - `differences_from` is section 6.5: with the other media files actually in the folder, file-level tags both entries have, the default edition's chapter starts and first names, and the front covers. Anything returned is the note `entries-differ`.
 - A read-only manifest matches nothing.
+
+Editing and writing:
+
+```rust
+impl Manifest {
+    pub fn add_entry(&mut self, entry: NewEntry) -> Result<EntryId, EditError>;
+    pub fn replace_entry(&mut self, at: &SameFile, entry: NewEntry) -> Result<(), EditError>;
+    pub fn set_entry_extension(&mut self, at: &SameFile, key: &ExtensionKey, value: Tree, stamp: &Stamp) -> Result<(), EditError>;
+    pub fn rebase_entry(&mut self, was: &SameFile, now: MediaIdentity, stamp: &Stamp) -> Result<(), EditError>;
+    pub fn write_limits(&self) -> WriteLimits;  pub fn set_write_limits(&mut self, limits: WriteLimits);
+    pub fn write_to<W: Write, S: Read + Seek>(&self, out: W, old: Option<S>) -> Result<(), WriteError>;
+}
+pub struct NewEntry { media, stamp, tags, editions, pictures, attachments, losses, omitted,  // records are Tree
+                      extensions: Vec<(ExtensionKey, Tree)>, assets: Vec<NewAsset> }          // new(media, stamp, losses, omitted)
+pub struct NewAsset { pub media_type: String, pub bytes: Vec<u8> }
+pub fn asset_key(bytes: &[u8]) -> String;                        // the key records name the bytes by
+pub struct WriteLimits;   // defaults of 15.1; with_still/animated/pdf/other/file(n) clamp to lowest..ceiling
+pub enum EditError { ReadOnly, NoSuchEntry, AmbiguousEntry, AlreadyDescribed, TooManyEntries, MissingAsset,
+                     AssetHeldExternally, ItemRefused, OverSetting, Invalid, NewerExtension, BadExtensionKey, NoRandom }
+pub enum WriteError { ReadOnly, Refused, TooLarge, NoSource, SourceChanged, Io }
+```
+
+- A change is made on a copy and checked; on an error the manifest is as it was. Every edit of a read-only manifest, and writing it, is refused.
+- Core never makes an entry from part of the facts (decision D-061): `add_entry` and `replace_entry` take a whole entry, and `set_entry_extension` needs an existing, matched one.
+- **Kept:** every other entry, other apps' extensions, unknown members and member order; in a rebuilt entry, unknown members follow the key table of 13.3. An extension is never replaced by a lower `version`. `integrity` is dropped on any change; `schemaVersion` is never changed.
+- An asset is removed only when the changed entry named it and no string outside `assets`, values and member names alike, equals its key.
+- `rebase_entry` is for a file the app changed itself and proved unchanged in sound and picture: a `sha256` not given is dropped; `streams`, `segmentUid` and `contentDigest` stay when the new identity has none.
+- `write_to`: the text without asset data is first read back by this crate's own reader, so nothing it would refuse is produced. Unchanged asset data is copied byte for byte from `old`, which must be the file that was read. Output is UTF-8, LF, indented (compact if white space would pass the metadata limit). On an error, throw away what was written. **It does not compare the old file's digest and does not replace any file.**
+- **Not built:** the order of omission when the whole-file limit is reached (17.7): writing is refused (`TooLarge`) and the app must leave items out and list them in `omitted`.
+
+The shared example files are in `tests/vectors/meedyameta/` (copied data only; decision D-068; `ORIGIN.md`, `SHA256SUMS`), checked by `crates/meedya-sidecar/tests/vectors.rs` on every run.
 
 - Reading order: length against the file limit, the scan, `format`, `schemaVersion`, `mustUnderstand`, then the structure. A higher major version or any `mustUnderstand` name gives `ReadOnly`; such a file's structure is not judged and none of its assets is handed out.
 - The structural check follows the draft's JSON schema, plus the UID value, path forms in names, and the text length limits. Unknown members, roles and kinds are accepted and kept.

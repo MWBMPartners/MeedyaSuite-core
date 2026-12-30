@@ -111,6 +111,42 @@ impl MediaIdentity {
             streams: member(m, "streams").cloned(),
         })
     }
+
+    /// The `media` object, members in the order of section 6.2.
+    pub(crate) fn to_tree(&self) -> Tree {
+        let text = |s: &str| Tree::Text(s.to_owned());
+        // A number past the format's integers is refused when written.
+        let int = |n: u64| Tree::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        let fingerprint = |f: &Fingerprint| {
+            Tree::Object(vec![
+                ("algorithm".into(), text(&f.algorithm)),
+                ("value".into(), text(&f.value)),
+            ])
+        };
+        let mut m = vec![
+            ("fileName".into(), text(&self.file_name)),
+            ("container".into(), text(&self.container)),
+            ("sizeBytes".into(), int(self.size_bytes)),
+            (
+                "durationNs".into(),
+                self.duration_ns.map_or(Tree::Null, int),
+            ),
+            ("fingerprint".into(), fingerprint(&self.fingerprint)),
+        ];
+        if let Some(s) = &self.sha256 {
+            m.push(("sha256".into(), text(s)));
+        }
+        if let Some(s) = &self.segment_uid {
+            m.push(("segmentUid".into(), text(s)));
+        }
+        if let Some(f) = &self.content_digest {
+            m.push(("contentDigest".into(), fingerprint(f)));
+        }
+        if let Some(s) = &self.streams {
+            m.push(("streams".into(), s.clone()));
+        }
+        Tree::Object(m)
+    }
 }
 
 fn number(value: Option<&Tree>) -> Option<u64> {

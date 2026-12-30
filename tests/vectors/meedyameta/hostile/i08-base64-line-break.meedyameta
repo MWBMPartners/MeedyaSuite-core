@@ -1,0 +1,49 @@
+{
+  "format": "meedyameta",
+  "schemaVersion": "1.0",
+  "mustUnderstand": [],
+  "generator": {
+    "app": "MeedyaSuite test vectors",
+    "version": "1.0",
+    "build": 1
+  },
+  "written": "2026-12-07T15:00:00Z",
+  "entries": [
+    {
+      "entryId": "00000000000000000000000000000001",
+      "media": {
+        "fileName": "Clip.mkv",
+        "container": "matroska",
+        "sizeBytes": 1,
+        "durationNs": 0,
+        "fingerprint": {
+          "algorithm": "sha256-ht4m",
+          "value": "2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6"
+        }
+      },
+      "generator": {
+        "app": "MeedyaSuite test vectors",
+        "version": "1.0",
+        "build": 1
+      },
+      "written": "2026-12-07T15:00:00Z",
+      "pictures": [
+        {
+          "role": "cover-front",
+          "asset": "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17"
+        }
+      ]
+    }
+  ],
+  "assets": {
+    "sha256:c0b12fb38fd78365700294ee35efd67d1bd5126ebb523db2a3a5a57658da6c17": {
+      "type": "image/jpeg",
+      "bytes": 206,
+      "width": 16,
+      "height": 16,
+      "frames": 1,
+      "encoding": "base64",
+      "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/2wBDAAgEBAQE\nBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCAAEUx/9k="
+    }
+  }
+}
