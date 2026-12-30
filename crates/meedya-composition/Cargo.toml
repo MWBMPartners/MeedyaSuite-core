@@ -13,6 +13,10 @@ meedya-lang = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# Only with `mp4-save`: the shared safe save, and the proof that no other byte
+# changed.
+meedya-metadata = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [features]
 default = []
@@ -32,3 +36,9 @@ output-plan = ["isobmff"]
 # Works out which header bytes of an MP4/MOV file must change to store a
 # planned layout (issue #171). Calculation only: no file is read or written.
 mp4-write = ["isobmff", "output-plan"]
+# Stores a planned layout in an MP4/MOV file through the shared safe save
+# (issue #171). Replaces the file by a changed copy; never edits in place.
+mp4-save = ["mp4-write", "dep:meedya-metadata", "dep:sha2"]
+
+[dev-dependencies]
+tempfile = { workspace = true }

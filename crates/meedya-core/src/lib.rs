@@ -44,6 +44,9 @@
 //!   kept as a record, lost, or needing an encode). Calculation only; no file
 //!   is read or written; never says a player works; opt-in, part of `full`
 //!   (issue #161, slice 7)
+//! - `composition-mp4-save` — stores a planned layout in an MP4/MOV file
+//!   (`composition::mp4_save`): only fixed-size header fields change, through
+//!   the shared safe save; opt-in, part of `full` (issue #171)
 //! - `sidecar` — PROVISIONAL `.meedyameta` companion file (issue #140). So far
 //!   only the strict JSON scanner, its ordered value and the reason codes;
 //!   opt-in while the format is an unreviewed draft, part of `full`

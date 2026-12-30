@@ -1253,3 +1253,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Checked on files made by Apple's `avconvert` (`.mp4` with one and two pictures, `.m4v` with one): layout read, changed, written, read back, decodes in `ffmpeg`. No player tried.
 - Output planning: `avconvert` files now have a composition, so plans for them now deal with a layout where there was none.
 - Measured on macOS: 1531 default, 1976 `--all-features`, 0 failing. Linux 1523 / 1968 worked out; CI has not run.
+
+---
+
+## 2026-12-30 — MP4/MOV layout saving (issue #171 plan step 10; not yet reviewed)
+
+- `meedya-composition::mp4_save::save_mp4_layout`, feature `mp4-save`, `meedya-core` `composition-mp4-save`. Decision D-066 written.
+- The calculation runs inside the safe save, on the copy, so stale values cannot be written; a plan that changes nothing saves nothing (the copy is still made to find that out).
+- Independent readers (`ffprobe`, `MP4Box`, `mediainfo`, `exiftool`) read the same position, turn and order. Packet hashes compared without side data, which repeats the matrix. No player tried.
+- Measured on macOS: 1531 default, 1989 `--all-features`, 0 failing. Linux 1523 / 1981 worked out; CI has not run.

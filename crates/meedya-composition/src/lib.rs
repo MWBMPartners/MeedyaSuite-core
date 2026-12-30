@@ -53,7 +53,9 @@
 //!
 //! With feature `mp4-write` (issue #171; decision D-066), `mp4_write` works out
 //! which fixed-size header bytes of an MP4/MOV file must change to store a
-//! plan. It is calculation only: nothing is saved.
+//! plan. It is calculation only. With feature `mp4-save`, `mp4_save` stores
+//! the result through the shared safe save (`meedya-metadata`): a changed copy
+//! is proved identical outside the planned bytes before it replaces the file.
 //!
 //! Consumers: the MeedyaSuite apps (later slices add readers and writers).
 //!
@@ -87,6 +89,8 @@ pub mod mkv_translate;
 mod model;
 #[cfg(feature = "isobmff")]
 pub mod mp4_links;
+#[cfg(feature = "mp4-save")]
+pub mod mp4_save;
 #[cfg(feature = "isobmff")]
 pub mod mp4_timing;
 #[cfg(feature = "isobmff")]

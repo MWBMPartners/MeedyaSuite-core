@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 10, saving the MP4/MOV layout (2026-12-30, branch `work/140-lane-mp4-save`; **not yet reviewed**, needs its own Opus review)
+
+`meedya-composition::mp4_save` (feature `mp4-save`; `meedya-core` `composition-mp4-save`), D-066. Saves through `save_with_change`; the calculation is made from the copy; masked SHA-256. Tested on `ffmpeg` files (MP4 and MOV, `moov` first and last, H.264, HEVC, fragmented); `ffprobe`, `MP4Box`, `mediainfo`, `exiftool` agreed. Measured on macOS: 1531 / 1989 (`--all-features`); Linux 1523 / 1981 worked out. Not run: any player, Linux, Windows, CI. Not done here: updating the sidecar fingerprint after a save.
+
 ### Reader and files with no movie marks (issue #203, first point; 2026-12-30; **not yet reviewed**)
 
 The MP4/MOV reader now shows a picture on flag `0x1` alone when no track has `0x2` or `0x4` (D-071), so Apple `avconvert` `.mp4`/`.m4v` files have a layout and a written one reads back. Checked on real `avconvert` files (read, write, read, `ffmpeg` decode); no player. Measured on macOS: 1531 / 1976 (`--all-features`), 0 failing; Linux 1523 / 1968 worked out. The other points of #203 are open. This replaces the "Open" line under "Step 8 merged in" below.
