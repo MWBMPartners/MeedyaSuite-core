@@ -45,8 +45,10 @@ composition-output = ["composition-isobmff", "meedya-composition/output-plan"]
 # The `.meedyameta` companion file (issue #140). Deliberately NOT in `default`
 # while the format is an unreviewed draft; `full` turns it on.
 sidecar = ["dep:meedya-sidecar"]
+# Loading and saving it on disk (brings in `meedya-metadata`).
+sidecar-files = ["sidecar", "meedya-sidecar/files"]
 keyring = ["providers", "meedya-providers/keyring-credentials"]
-full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output", "sidecar"]
+full = ["metadata", "codecs", "fingerprint", "lyrics", "providers", "db", "tags-extended", "library-import", "keyring", "audio-analysis", "composition", "composition-isobmff", "composition-matroska", "composition-output", "sidecar", "sidecar-files"]
 
 [dependencies]
 meedya-metadata = { workspace = true, optional = true }

@@ -18,6 +18,9 @@ sha2 = "0.10"
 thiserror = { workspace = true }
 # File names are compared in normalisation form C (specification section 3).
 unicode-normalization = "0.1"
+# The disk part (feature `files`): the one safe write (D-015, D-060). That
+# crate needs Rust 1.89, so this feature does too.
+meedya-metadata = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Already dependencies; named again so the integration tests can use them.
@@ -30,3 +33,5 @@ tempfile = { workspace = true }
 
 [features]
 default = []
+# Load, save and check a sidecar on disk (`files`).
+files = ["dep:meedya-metadata"]

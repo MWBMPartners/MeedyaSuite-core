@@ -17,8 +17,9 @@
 //! asset at a time ([`Manifest::read_asset`]), identifying a media file
 //! ([`MediaIdentity`]) and choosing its entry ([`Manifest::match_entry`]),
 //! changing that entry and writing the result to any writer
-//! ([`Manifest::write_to`]). Nothing here touches the disk: the caller opens
-//! the files.
+//! ([`Manifest::write_to`]). Without the feature `files` nothing here touches
+//! the disk: the caller opens the files. With it, `files` loads, saves and
+//! checks a sidecar through `meedya_metadata::companion`.
 //!
 //! A sidecar is untrusted input. The scanner is our own, not
 //! `serde_json::Value`, because the specification needs duplicate member names
@@ -27,6 +28,8 @@
 pub mod asset;
 mod check;
 pub mod edit;
+#[cfg(feature = "files")]
+pub mod files;
 pub mod identity;
 pub mod manifest;
 pub mod matching;

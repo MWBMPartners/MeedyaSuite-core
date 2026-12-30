@@ -1297,3 +1297,13 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Old three-letter language codes are refused when new. A badly formed `sha256-ht4m` value is read, never matched, never newly written.
 - Non-ASCII asset data already in the source is copied unchanged (`Span::non_ascii` added). `differences_from` uses the current file name. PNG chunk arithmetic checked for 32-bit.
 - Measured on macOS: 1586 default, 2028 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.
+
+---
+
+## 2026-12-30 — `meedya-sidecar`: the disk part (issue #140, plan step 7; not yet reviewed)
+
+- New module `files` behind feature `files`: `load`, `save`, `preflight`, all through `meedya_metadata::companion`. Decision D-060 written.
+- `save` compares the old file's size and SHA-256 before the swap (`write_to` does not), and on a change re-reads and calls the caller's edit again, at most 3 more times. A newer or damaged file is never written. The library now gives `not-regular-file` itself.
+- `meedya-core` gains `sidecar-files` (in `full`).
+- Tests include two processes that both read before either writes, and both keep their entry.
+- Measured on macOS: 1592 default, 2052 `--all-features`, 0 failing. Linux 1584 / 2044 worked out; CI has not run.

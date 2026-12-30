@@ -47,6 +47,8 @@
 //! - `sidecar` — PROVISIONAL `.meedyameta` companion file (issue #140). So far
 //!   the strict JSON scanner, reading, matching, editing and writing a manifest in memory;
 //!   opt-in while the format is an unreviewed draft, part of `full`
+//! - `sidecar-files` — `sidecar` plus loading, saving and checking that file on
+//!   disk (`sidecar::files`), part of `full`
 //! - `lyrics` — LRCLIB client, LRC I/O, sidecar + tag-embed writes (default,
 //!   pulls in `metadata`)
 //! - `providers` — Provider traits, credentials, rate limiter, match scoring,

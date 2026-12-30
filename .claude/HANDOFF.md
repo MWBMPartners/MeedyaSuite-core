@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 7: the disk part (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
+
+`meedya_sidecar::files` (feature `files`; core `sidecar-files`): `load`, `save` (re-reads and repeats the caller's change up to 3 more times), `preflight`; D-060. Measured on macOS: 1592 / 2052 (`--all-features`), 0 failing; Linux 1584 / 2044 worked out. NOT RUN: Linux CI, Windows, exFAT/FAT, Rust 1.89, cargo-hack, coverage, review. Note: `files` needs Rust 1.89 (from `meedya-metadata`), above the workspace's 1.82. Next: step 9's old-sidecar part, then steps 10 to 14 as the plan orders.
+
 ### Manifest lane merged in (2026-12-30; **not yet re-reviewed**)
 
 `work/140-lane-manifest` (plan steps 3 to 5) is merged into `work/issue-140-170-171-sidecar-and-store`. Measured on the merge, macOS: 1592 / 2037 (`--all-features`), 0 failing; Linux 1584 / 2029 worked out. The figures in the notes below are those of their own branches.

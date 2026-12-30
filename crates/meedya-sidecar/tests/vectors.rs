@@ -277,10 +277,18 @@ fn nested(depth: usize) -> String {
     ))
 }
 
-/// The reason for a name that is not an ordinary file. The disk part of this
-/// crate is not built yet (plan step 7), so this asks the companion route it
-/// will use, `meedya_metadata::companion`.
-#[cfg(unix)]
+/// The reason for a name that is not an ordinary file, as the disk part of
+/// this crate gives it.
+#[cfg(all(unix, feature = "files"))]
+fn not_regular(path: &std::path::Path) -> Option<&'static str> {
+    meedya_sidecar::files::load(path, &ReadLimits::default())
+        .err()
+        .and_then(|e| e.reason())
+        .map(|r| r.code())
+}
+
+/// Without the feature `files`, the route it uses is asked instead.
+#[cfg(all(unix, not(feature = "files")))]
 fn not_regular(path: &std::path::Path) -> Option<&'static str> {
     use meedya_metadata::companion::{read_companion, CompanionError};
     match read_companion(path, 1 << 30) {
