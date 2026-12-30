@@ -250,23 +250,46 @@ fn a_supplied_asset_nothing_names_is_refused() {
 }
 
 #[test]
-fn bytes_held_as_opaque_are_not_passed_off_as_a_picture() {
+fn a_picture_of_bytes_held_as_opaque_needs_the_bytes_to_show_it_is_one() {
     let holds = format!(r#","x":"{}""#, key(PNG));
     let (mut m, at) = one(&holds, &pool(&[asset("application/octet-stream", PNG)]));
-    let new = keeping(|e| {
+    let logo = |e: &mut NewEntry| {
         e.pictures = vec![tree(&format!(
             r#"{{"role":"logo","asset":"{}"}}"#,
             key(PNG)
         ))];
+    };
+    // Named without the bytes: nothing shows what they are.
+    assert_eq!(
+        m.replace_entry(&at, keeping(logo)),
+        Err(EditError::AssetTypeConflict(asset_key(PNG)))
+    );
+    let new = keeping(|e| {
+        logo(e);
         e.assets = vec![NewAsset {
             media_type: "image/png".into(),
             bytes: PNG.to_vec(),
         }];
     });
-    assert_eq!(
-        m.replace_entry(&at, new),
-        Err(EditError::AssetTypeConflict(asset_key(PNG)))
+    m.replace_entry(&at, new).unwrap();
+    // Handed back as it is, no bytes are needed again.
+    let at = matched(&m, &identity("Clip.mkv", 1));
+    m.replace_entry(&at, keeping(logo)).unwrap();
+
+    // The held type stays; reading it as the picture gives the real one.
+    let mut out = Vec::new();
+    let old = manifest(
+        &[entry(1, MEDIA, &holds)],
+        &pool(&[asset("application/octet-stream", PNG)]),
     );
+    m.write_to(&mut out, Some(source(&old))).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let m = read(&text).unwrap();
+    let by_key = m.read_asset(&key(PNG), &mut source(&text)).unwrap();
+    assert_eq!(by_key.media_type, "application/octet-stream");
+    let picture = list(&first(&m), "pictures").remove(0);
+    let shown = m.read_picture(&picture, false, &mut source(&text)).unwrap();
+    assert_eq!(shown.media_type, "image/png");
 }
 
 #[test]
@@ -357,18 +380,194 @@ fn only_canonical_languages_are_newly_written() {
 }
 
 #[test]
-fn our_own_fingerprint_must_be_64_hex_digits() {
+fn a_fingerprint_that_is_not_64_hex_digits_is_read_and_never_matched_or_written() {
     for bad in ["aa".to_owned(), "A".repeat(64), "g".repeat(64)] {
         let media = MEDIA.replace(&"a".repeat(64), &bad);
-        let fault = read(&manifest(&[entry(1, &media, "")], "")).err();
+        let m = read(&manifest(&[entry(1, &media, "")], "")).unwrap();
+        let mut file = identity("Other.mkv", 1);
+        file.fingerprint.value.clone_from(&bad);
+        assert_eq!(m.match_entry(&file).result, Match::None, "{bad}");
+
+        let mut new = Manifest::new(stamp().generator, stamp().written);
+        let refused = EditError::Invalid(Reason::SchemaViolation);
         assert_eq!(
-            fault.and_then(|e| e.reason()),
-            Some(Reason::SchemaViolation),
-            "{bad}"
+            new.add_entry(new_entry(file.clone())).err(),
+            Some(refused.clone())
         );
-        let other = media.replace(HT4M, "other");
-        assert!(read(&manifest(&[entry(1, &other, "")], "")).is_ok());
+        let (mut m, at) = one("", "");
+        assert_eq!(
+            m.rebase_entry(&at, file.clone(), &stamp()),
+            Err(refused.clone())
+        );
+        assert_eq!(m.replace_entry(&at, new_entry(file)), Err(refused));
     }
+}
+
+#[test]
+fn a_null_chapter_uid_leaves_the_path_to_identify() {
+    let tag = |path: u32, more: &str| {
+        format!(
+            r#"{{"scope":{{"kind":"chapter","chapter":{{"uid":null,"edition":0,"path":[{path}],"start":{path}}}}},"name":"T","values":[{{"text":"x{path}"}}]{more}}}"#
+        )
+    };
+    let (mut m, at) = one(
+        &format!(
+            r#","tags":[{},{}]"#,
+            tag(0, r#","u":0"#),
+            tag(1, r#","u":1"#)
+        ),
+        "",
+    );
+    // Reordered and with new text, so only the key can pair them.
+    let renamed = |path| tree(&tag(path, "").replace("\"x", "\"y"));
+    m.replace_entry(&at, keeping(|e| e.tags = vec![renamed(1), renamed(0)]))
+        .unwrap();
+    let got = list(&first(&m), "tags");
+    assert_eq!(got[0].get("u"), Some(&Tree::Int(1)));
+    assert_eq!(got[1].get("u"), Some(&Tree::Int(0)));
+}
+
+#[test]
+fn a_record_handed_back_whole_is_paired_with_itself() {
+    let picture = |u: &str| format!(r#"{{"role":"hologram","asset":"{}","u":"{u}"}}"#, key(PNG));
+    let (mut m, at) = one(
+        &format!(r#","pictures":[{},{}]"#, picture("one"), picture("two")),
+        &pool(&[asset("image/png", PNG)]),
+    );
+    m.replace_entry(&at, keeping(|e| e.pictures = vec![tree(&picture("two"))]))
+        .unwrap();
+    let got = list(&first(&m), "pictures");
+    assert_eq!(got, [tree(&picture("two")), tree(&picture("one"))]);
+}
+
+#[test]
+fn a_loss_that_may_be_all_that_keeps_its_bytes_stays() {
+    let k = key(PNG);
+    let loss = format!(r#"{{"kind":"cover","asset":"{k}","u":1}}"#);
+    let assets = pool(&[asset("image/png", PNG)]);
+    // Nothing else named the bytes; and a carried unknown role names them.
+    let unknown = format!(r#","pictures":[{{"role":"hologram","asset":"{k}"}}]"#);
+    for more in ["", unknown.as_str()] {
+        let (mut m, at) = one(&format!(r#","losses":[{loss}]{more}"#), &assets);
+        m.replace_entry(&at, keeping(|_| ())).unwrap();
+        assert_eq!(list(&first(&m), "losses"), [tree(&loss)]);
+        assert_eq!(m.asset_keys().count(), 1);
+    }
+    // Supplied again it is one record, with its unknown members.
+    let (mut m, at) = one(&format!(r#","losses":[{loss}]"#), &assets);
+    let again = tree(&format!(r#"{{"kind":"cover","asset":"{k}"}}"#));
+    m.replace_entry(&at, keeping(|e| e.losses = vec![again]))
+        .unwrap();
+    assert_eq!(list(&first(&m), "losses"), [tree(&loss)]);
+    // A known picture named them: the app can see that and decides.
+    let known = format!(r#","losses":[{loss}],"pictures":[{{"role":"logo","asset":"{k}"}}]"#);
+    let (mut m, at) = one(&known, &assets);
+    m.replace_entry(&at, keeping(|_| ())).unwrap();
+    assert!(list(&first(&m), "losses").is_empty());
+    assert_eq!(m.asset_keys().count(), 0);
+}
+
+#[test]
+fn a_gif_is_judged_for_the_picture_that_uses_it() {
+    let picture = |origin: &str| format!(r#"{{"role":"logo","asset":"{}"{origin}}}"#, key(GIF));
+    let carried = picture(r#","origin":"carried""#);
+    let downloaded = picture(r#","origin":"downloaded""#);
+    for mime in ["image/gif", "application/octet-stream"] {
+        let text = manifest(
+            &[entry(
+                1,
+                MEDIA,
+                &format!(r#","pictures":[{carried},{downloaded}]"#),
+            )],
+            &pool(&[asset(mime, GIF)]),
+        );
+        let m = read(&text).unwrap();
+        let shown = |p: &str| {
+            m.read_picture(&tree(p), false, &mut source(&text))
+                .map(|a| a.media_type)
+                .map_err(|e| e.reason())
+        };
+        assert_eq!(shown(&carried), Ok("image/gif".to_owned()), "{mime}");
+        assert_eq!(shown(&downloaded), Err(Some(Reason::TypeNotAllowed)));
+        if mime == "image/gif" {
+            let got = m.read_asset(&key(GIF), &mut source(&text));
+            assert_eq!(
+                got.err().and_then(|e| e.reason()),
+                Some(Reason::TypeNotAllowed)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_gif_already_there_may_be_handed_back_unchanged() {
+    for origin in [r#","origin":"chosen""#, ""] {
+        let picture = format!(r#"{{"role":"logo","asset":"{}"{origin}}}"#, key(GIF));
+        let (mut m, at) = one(
+            &format!(r#","pictures":[{picture}]"#),
+            &pool(&[asset("image/gif", GIF)]),
+        );
+        m.replace_entry(&at, keeping(|e| e.pictures = vec![tree(&picture)]))
+            .unwrap();
+        // A new use of it is still refused.
+        let at = matched(&m, &identity("Clip.mkv", 1));
+        let other = picture.replace("logo", "fanart");
+        assert_eq!(
+            m.replace_entry(&at, keeping(|e| e.pictures = vec![tree(&other)])),
+            Err(EditError::ItemRefused(Reason::TypeNotAllowed))
+        );
+    }
+}
+
+#[test]
+fn old_three_letter_codes_are_not_newly_written() {
+    let tag = |language: &str| {
+        format!(
+            r#"{{"scope":{{"kind":"file"}},"name":"T","values":[{{"text":"x","language":"{language}"}}]}}"#
+        )
+    };
+    for code in ["eng", "fre"] {
+        let (mut m, at) = one("", "");
+        assert_eq!(
+            m.replace_entry(&at, keeping(|e| e.tags = vec![tree(&tag(code))])),
+            Err(EditError::NotCanonicalLanguage(code.into()))
+        );
+        let (mut m, at) = one(&format!(r#","tags":[{}]"#, tag(code)), "");
+        m.replace_entry(&at, keeping(|e| e.tags = vec![tree(&tag(code))]))
+            .unwrap();
+    }
+}
+
+#[test]
+fn non_ascii_asset_data_already_there_is_copied_as_it_was() {
+    let data = b64(PNG);
+    let text = manifest(&[entry(1, MEDIA, "")], &pool(&[asset("image/png", PNG)]))
+        .replace(&data, &format!("é{}", &data[2..]));
+    let m = read(&text).unwrap();
+    let mut out = Vec::new();
+    m.write_to(&mut out, Some(source(&text))).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains(&format!("\"é{}\"", &data[2..])));
+    // Another character in the same place is still a change.
+    let changed = text.replace('é', "è");
+    assert!(matches!(
+        m.write_to(Vec::new(), Some(source(&changed))),
+        Err(WriteError::SourceChanged)
+    ));
+}
+
+#[test]
+fn a_renamed_files_old_name_is_compared_like_any_other() {
+    let tags = |v: &str| {
+        format!(r#","tags":[{{"scope":{{"kind":"file"}},"name":"T","values":[{{"text":"{v}"}}]}}]"#)
+    };
+    let other = MEDIA.replace(r#""sizeBytes":1"#, r#""sizeBytes":2"#);
+    let two = [entry(1, MEDIA, &tags("a")), entry(2, &other, &tags("b"))];
+    let m = read(&manifest(&two, "")).unwrap();
+    // The file of entry 1 is now New.mkv, and another file has its old name.
+    let at = matched(&m, &identity("New.mkv", 1));
+    let found = m.differences_from(&at, &["New.mkv", "Clip.mkv"]);
+    assert_eq!(found, [Difference::Tag("T".into())]);
 }
 
 #[test]

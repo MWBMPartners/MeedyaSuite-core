@@ -13,7 +13,7 @@ use crate::check;
 use crate::manifest::{Manifest, ReadState};
 use crate::reason::Reason;
 use crate::scan::{scan, ScanError, ScanLimits};
-use crate::tree::{Span, Tree};
+use crate::tree::{mix_non_ascii, Span, Tree};
 
 const MIB: u64 = 1 << 20;
 
@@ -276,20 +276,27 @@ fn copy<S: Read + Seek, W: Write>(old: &mut S, span: Span, out: &mut W) -> Resul
     let mut buffer = vec![0; 64 * 1024];
     let mut left = span.len;
     let mut escaped = false;
+    let (mut at, mut non_ascii) = (0, 0);
     while left > 0 {
         let want = left.min(buffer.len() as u64) as usize;
         old.read_exact(&mut buffer[..want]).map_err(changed)?;
         for &b in &buffer[..want] {
-            if !(0x20..0x80).contains(&b) || (b == b'"' && !escaped) {
+            if b < 0x20 || (b == b'"' && !escaped) {
                 return Err(WriteError::SourceChanged);
             }
+            if b >= 0x80 {
+                non_ascii = mix_non_ascii(non_ascii, at, b);
+            }
+            at += 1;
             escaped = !escaped && b == b'\\';
         }
         out.write_all(&buffer[..want])?;
         left -= want as u64;
     }
     old.read_exact(&mut quote).map_err(changed)?;
-    if quote != *b"\"" || escaped {
+    // Non-ASCII that was there when read is copied as it was (that item is
+    // unavailable, the rest is not); any other is a change.
+    if quote != *b"\"" || escaped || non_ascii != span.non_ascii {
         return Err(WriteError::SourceChanged);
     }
     Ok(())

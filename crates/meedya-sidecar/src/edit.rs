@@ -10,9 +10,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use crate::asset::{check_bytes, hex, references, Class, ReadLimits};
+use crate::asset::{
+    check_bytes, hex, is_opaque, is_picture_type, references, sniff_picture, Class, ReadLimits,
+};
 use crate::check;
-use crate::identity::MediaIdentity;
+use crate::identity::{Fingerprint, MediaIdentity};
 use crate::manifest::{index_assets, member, text_of, Manifest, ReadState, Stamp};
 use crate::matching::{is_same_file, nfc, EntryId, SameFile};
 use crate::reason::Reason;
@@ -65,6 +67,7 @@ const MEDIA: &[&str] = &[
     "contentDigest",
     "streams",
 ];
+const LOSS: &[&str] = &["kind", "detail", "asset", "chapter"];
 /// Parts of `media` an app may leave out without meaning to remove them.
 const MEASURED: &[&str] = &["sha256", "segmentUid", "contentDigest", "streams"];
 const TAG: &[&str] = &["scope", "name", "standard", "values", "source", "inMedia"];
@@ -313,6 +316,20 @@ fn supplied(value: &Tree, depth: usize) -> Result<(), EditError> {
     }
 }
 
+/// Refuses to newly write a `sha256-ht4m` value that is not 64 lower-case hex
+/// digits. One already in the entry is existing data.
+fn sound_prints(media: &MediaIdentity, old: Option<&MediaIdentity>) -> Result<(), EditError> {
+    let held = |p: &Fingerprint| {
+        old.is_some_and(|o| o.fingerprint == *p || o.content_digest.as_ref() == Some(p))
+    };
+    let mut prints = std::iter::once(&media.fingerprint).chain(&media.content_digest);
+    if prints.all(|p| p.is_well_formed() || held(p)) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid(Reason::SchemaViolation))
+    }
+}
+
 /// `new`, with the members of `old` it does not own: the order of `old` is
 /// kept, a `known` member absent from `new` is gone, and unknown ones stay.
 fn carry(old: &[(String, Tree)], new: Members, known: &[&str]) -> Members {
@@ -371,9 +388,10 @@ fn canon_of(value: Option<&Tree>) -> String {
 /// A chapter reference (section 8.3): its UID, else edition, path and start.
 fn chapter_key(reference: Option<&Tree>) -> String {
     let part = |name| canon_of(reference.and_then(|r| r.get(name)));
+    // A null or malformed UID is no UID: the path form is what identifies.
     match reference.and_then(|r| r.get("uid")) {
-        Some(uid) => format!("u{}", canon(uid)),
-        None => format!("p{}/{}/{}", part("edition"), part("path"), part("start")),
+        Some(uid) if check::uid(uid).is_ok() => format!("u{}", canon(uid)),
+        _ => format!("p{}/{}/{}", part("edition"), part("path"), part("start")),
     }
 }
 
@@ -415,6 +433,15 @@ fn record_key(list: &str, record: &Tree, at: usize) -> String {
                 .map(|c| chapter_key(Some(c)))
                 .unwrap_or_default(),
             part("asset")
+        ),
+        "losses" => format!(
+            "{}|{}|{}",
+            part("kind"),
+            part("asset"),
+            record
+                .get("chapter")
+                .map(|c| chapter_key(Some(c)))
+                .unwrap_or_default()
         ),
         _ => format!("{}|{}", part("role"), part("asset")),
     }
@@ -527,9 +554,15 @@ fn carry_chapters(
 }
 
 /// The new records of `list`, each with the unknown members of the old record
-/// of the same key; identical records are paired first. Old records that 1.0
-/// does not define and that no new record replaced are kept.
-fn carry_list(list: &str, old: Option<&Tree>, new: Vec<Tree>) -> Vec<Tree> {
+/// of the same key; records identical as a whole are paired first, then those
+/// identical in what 1.0 defines. Old records that no new record replaced are
+/// kept when `keep` says so.
+fn carry_list(
+    list: &str,
+    old: Option<&Tree>,
+    new: Vec<Tree>,
+    keep: &dyn Fn(&Tree) -> bool,
+) -> Vec<Tree> {
     let old = match old {
         Some(Tree::List(l)) => l.as_slice(),
         _ => &[],
@@ -538,14 +571,17 @@ fn carry_list(list: &str, old: Option<&Tree>, new: Vec<Tree>) -> Vec<Tree> {
         "tags" => TAG,
         "editions" => EDITION,
         "pictures" => PICTURE,
+        "losses" => LOSS,
         _ => ATTACHMENT,
     };
     // By key, and by key with content, each old record used once, in order.
     let mut by_key = HashMap::<String, VecDeque<usize>>::new();
+    let mut exact = HashMap::<String, VecDeque<usize>>::new();
     let mut identical = HashMap::<(String, String), VecDeque<usize>>::new();
     let mut by_uid = ByUid::new();
     for (at, record) in old.iter().enumerate() {
         let key = record_key(list, record, at);
+        exact.entry(canon(record)).or_default().push_back(at);
         identical
             .entry((key.clone(), known_view(record, known)))
             .or_default()
@@ -572,9 +608,13 @@ fn carry_list(list: &str, old: Option<&Tree>, new: Vec<Tree>) -> Vec<Tree> {
     };
     let mut found: Vec<Option<usize>> = new
         .iter()
-        .zip(&keys)
-        .map(|(record, key)| claim(identical.get_mut(&(key.clone(), known_view(record, known)))))
+        .map(|record| claim(exact.get_mut(&canon(record))))
         .collect();
+    for ((slot, record), key) in found.iter_mut().zip(&new).zip(&keys) {
+        if slot.is_none() {
+            *slot = claim(identical.get_mut(&(key.clone(), known_view(record, known))));
+        }
+    }
     for (slot, key) in found.iter_mut().zip(&keys) {
         if slot.is_none() {
             *slot = claim(by_key.get_mut(key));
@@ -619,7 +659,7 @@ fn carry_list(list: &str, old: Option<&Tree>, new: Vec<Tree>) -> Vec<Tree> {
     records.extend(
         old.iter()
             .zip(used)
-            .filter(|(record, used)| !used && not_understood(list, record))
+            .filter(|(record, used)| !used && keep(record))
             .map(|(record, _)| record.clone()),
     );
     records
@@ -630,6 +670,24 @@ fn items(value: Option<&Tree>) -> &[Tree] {
         Some(Tree::List(l)) => l,
         _ => &[],
     }
+}
+
+/// The assets that those tags, pictures and attachments of an entry name
+/// which `counts` selects.
+fn assets_named(entry: &[(String, Tree)], counts: impl Fn(&str, &Tree) -> bool) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for list in ["tags", "pictures", "attachments"] {
+        let records: Vec<Tree> = items(member(entry, list))
+            .iter()
+            .filter(|r| counts(list, r))
+            .cloned()
+            .collect();
+        let only = Tree::Object(vec![(list.to_owned(), Tree::List(records))]);
+        references(&only, &mut |key| {
+            out.insert(key.to_owned());
+        });
+    }
+    out
 }
 
 /// Every language an entry states for a tag value, an edition or a chapter.
@@ -654,13 +712,19 @@ fn languages(entry: &Tree) -> Vec<&str> {
     out
 }
 
-/// Refuses a language that is not a canonical tag, unless the entry already
+/// Refuses a language that is not a canonical tag, or is an old three-letter
+/// code with a canonical replacement (LANG-002), unless the entry already
 /// held it: existing data is kept as it is.
 fn canonical_languages(new: &Tree, old: Option<&Tree>) -> Result<(), EditError> {
     let held: HashSet<&str> = old.map(languages).unwrap_or_default().into_iter().collect();
     for language in languages(new) {
         let canonical = meedya_lang::tag::canonicalise(language);
-        if !held.contains(language) && (canonical.is_malformed() || canonical.tag != language) {
+        let old_code = || {
+            meedya_lang::tag::from_legacy_three_letter(language).is_some_and(|t| t.tag != language)
+        };
+        if !held.contains(language)
+            && (canonical.is_malformed() || canonical.tag != language || old_code())
+        {
             return Err(EditError::NotCanonicalLanguage(language.to_owned()));
         }
     }
@@ -785,6 +849,7 @@ impl Manifest {
     fn store_assets(
         &mut self,
         entry: &Tree,
+        old: Option<&Tree>,
         new: &[NewAsset],
         limits: &WriteLimits,
     ) -> Result<(), EditError> {
@@ -815,17 +880,47 @@ impl Manifest {
         if let Some(key) = missing {
             return Err(EditError::MissingAsset(key));
         }
-        // GIF and TIFF only as copied from a file (section 11.1).
+        self.check_pictures(entry, old, new)
+    }
+
+    /// Checks what each picture record that is new or changed points at. One
+    /// handed back as the entry held it is existing data and is left alone.
+    fn check_pictures(
+        &self,
+        entry: &Tree,
+        old: Option<&Tree>,
+        new: &[NewAsset],
+    ) -> Result<(), EditError> {
+        let old = items(old.and_then(|o| o.get("pictures")));
+        let unchanged: HashSet<String> = old.iter().map(|p| known_view(p, PICTURE)).collect();
+        let shown: HashSet<&str> = old.iter().flat_map(picture_assets).collect();
+        // What the supplied bytes really are, whatever they are claimed to be.
+        let supplied: HashMap<String, &str> = new
+            .iter()
+            .filter_map(|a| Some((asset_key(&a.bytes), sniff_picture(&a.bytes)?)))
+            .collect();
         for picture in items(entry.get("pictures")) {
-            if carried_or_kept(picture) {
+            if unchanged.contains(&known_view(picture, PICTURE)) {
                 continue;
             }
-            let carried = ["asset", "still"]
-                .iter()
-                .filter_map(|n| text_of(picture.get(n)))
-                .any(|key| self.is_gif_or_tiff(key));
-            if carried {
-                return Err(EditError::ItemRefused(Reason::TypeNotAllowed));
+            for key in picture_assets(picture) {
+                let held = self.asset_members(key).and_then(|m| member(m, "type"));
+                let held = text_of(held).unwrap_or_default();
+                let real = supplied.get(key).copied();
+                // Bytes never interpreted become a picture only when they are
+                // here to be looked at and are one.
+                if is_opaque(held) && real.is_none() && !shown.contains(key) {
+                    return Err(EditError::AssetTypeConflict(key.to_owned()));
+                }
+                // GIF and TIFF only as copied from a file (section 11.1).
+                let kind = if is_opaque(held) {
+                    real.unwrap_or(held)
+                } else {
+                    held
+                };
+                if !carried_or_kept(picture) && matches!(kind, "image/gif" | "image/tiff") {
+                    return Err(EditError::ItemRefused(Reason::TypeNotAllowed));
+                }
             }
         }
         Ok(())
@@ -854,8 +949,13 @@ impl Manifest {
         let held = text_of(member(&members, "type"));
         let holds =
             held.is_some_and(|t| check_bytes(t, &asset.bytes, &ReadLimits::default()).is_ok());
-        let opaque = |t: &str| matches!(t, "application/octet-stream" | "text/plain");
-        if holds && held.is_some_and(opaque) && !opaque(&asset.media_type) {
+        // Held as opaque (MeedyaMuxer attaches images so): the same bytes may
+        // still be added as the picture they are, and keep the held type.
+        if holds
+            && held.is_some_and(is_opaque)
+            && !is_opaque(&asset.media_type)
+            && !is_picture_type(&asset.media_type)
+        {
             return Err(EditError::AssetTypeConflict(key));
         }
         if !holds {
@@ -934,12 +1034,13 @@ impl Manifest {
                 return Err(EditError::TooManyEntries);
             }
             m.only_description(&entry.media, None)?;
+            sound_prints(&entry.media, None)?;
             let mut random = [0; 16];
             getrandom::fill(&mut random).map_err(|_| EditError::NoRandom)?;
             let id = hex(&random);
             let tree = Tree::Object(entry.members(&id)?);
             canonical_languages(&tree, None)?;
-            m.store_assets(&tree, &entry.assets, &limits)?;
+            m.store_assets(&tree, None, &entry.assets, &limits)?;
             m.entry_list()?.push(tree);
             m.stamp_file(&entry.stamp);
             Ok(EntryId(id))
@@ -961,14 +1062,15 @@ impl Manifest {
                 return Err(EditError::NoSuchEntry);
             };
             canonical_languages(&supplied_entry, Some(&old))?;
+            let was_media = old.get("media").and_then(MediaIdentity::from_tree);
+            sound_prints(&entry.media, was_media.as_ref())?;
             if let (Some(Tree::Object(was)), Some(Tree::Object(now))) =
                 (member(old_members, "media"), take(&mut new, "media"))
             {
                 // What an app did not measure again stays, for the same file.
-                let same = old
-                    .get("media")
-                    .and_then(MediaIdentity::from_tree)
-                    .is_some_and(|was| is_same_file(&was, &entry.media));
+                let same = was_media
+                    .as_ref()
+                    .is_some_and(|was| is_same_file(was, &entry.media));
                 let known: Vec<&str> = MEDIA
                     .iter()
                     .copied()
@@ -981,10 +1083,27 @@ impl Manifest {
                     Some(Tree::List(l)) => l,
                     _ => Vec::new(),
                 };
-                let records = carry_list(list, member(old_members, list), given);
+                let records = carry_list(list, member(old_members, list), given, &|r| {
+                    not_understood(list, r)
+                });
                 if !records.is_empty() {
                     put(&mut new, list, Tree::List(records));
                 }
+            }
+            // A loss record may be all that keeps its bytes. One not supplied
+            // again stays when a carried record of an unknown role names the
+            // same asset, or when no tag, picture or attachment named it.
+            let named = assets_named(old_members, |_, _| true);
+            let unknown = assets_named(&new, not_understood);
+            let given = match take(&mut new, "losses") {
+                Some(Tree::List(l)) => l,
+                _ => Vec::new(),
+            };
+            let losses = carry_list("losses", member(old_members, "losses"), given, &|r| {
+                text_of(r.get("asset")).is_some_and(|k| unknown.contains(k) || !named.contains(k))
+            });
+            if !losses.is_empty() {
+                put(&mut new, "losses", Tree::List(losses));
             }
             let extensions = take(&mut new, "extensions");
             new.retain(|(n, _)| n != "extensions");
@@ -992,7 +1111,7 @@ impl Manifest {
                 new.push(("extensions".into(), e));
             }
             let tree = Tree::Object(carry(old_members, new, ENTRY));
-            m.store_assets(&supplied_entry, &entry.assets, &limits)?;
+            m.store_assets(&supplied_entry, Some(&old), &entry.assets, &limits)?;
             m.entry_list()?[i] = tree;
             m.stamp_file(&entry.stamp);
             m.drop_orphans(&old);
@@ -1061,6 +1180,14 @@ impl Manifest {
                 return Err(EditError::NoSuchEntry);
             };
             supplied(&Tree::Object(new.clone()), 4)?;
+            sound_prints(
+                &now,
+                entry
+                    .iter()
+                    .find(|(n, _)| n == "media")
+                    .and_then(|(_, t)| MediaIdentity::from_tree(t))
+                    .as_ref(),
+            )?;
             if let Some(Tree::Object(old)) = member(&entry, "media") {
                 let kept = ["streams", "segmentUid", "contentDigest"];
                 let known: Vec<&str> = MEDIA
@@ -1092,35 +1219,30 @@ impl WriteLimits {
     }
 }
 
+/// The assets a picture record names.
+fn picture_assets(picture: &Tree) -> impl Iterator<Item = &str> {
+    ["asset", "still"]
+        .into_iter()
+        .filter_map(|n| text_of(picture.get(n)))
+}
+
 /// Whether a picture record says its bytes were copied from a file.
-fn carried_or_kept(picture: &Tree) -> bool {
+pub(crate) fn carried_or_kept(picture: &Tree) -> bool {
     matches!(text_of(picture.get("origin")), Some("carried" | "kept"))
 }
 
 impl Manifest {
-    fn is_gif_or_tiff(&self, key: &str) -> bool {
-        let held = self.asset_members(key).and_then(|m| member(m, "type"));
-        matches!(text_of(held), Some("image/gif" | "image/tiff"))
-    }
-
-    /// The assets that pictures name, none of them as carried or kept: a GIF
-    /// or TIFF among these is unavailable (section 11.1).
+    /// The assets that some picture names other than as carried or kept. A GIF
+    /// or TIFF among these is not handed out by key alone (section 11.1);
+    /// [`Manifest::read_picture`] judges the one picture asked about.
     pub(crate) fn pictures_not_copied(&self) -> &HashSet<String> {
         self.refused_pictures.get_or_init(|| {
-            let (mut copied, mut other) = (HashSet::new(), HashSet::new());
-            for entry in self.entries() {
-                for picture in items(entry.tree.get("pictures")) {
-                    let into = if carried_or_kept(picture) {
-                        &mut copied
-                    } else {
-                        &mut other
-                    };
-                    for name in ["asset", "still"] {
-                        into.extend(text_of(picture.get(name)));
-                    }
-                }
-            }
-            other.difference(&copied).map(|k| (*k).to_owned()).collect()
+            self.entries()
+                .flat_map(|e| items(e.tree.get("pictures")))
+                .filter(|p| !carried_or_kept(p))
+                .flat_map(picture_assets)
+                .map(str::to_owned)
+                .collect()
         })
     }
 }

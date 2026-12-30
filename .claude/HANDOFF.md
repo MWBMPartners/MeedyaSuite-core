@@ -16,7 +16,7 @@
 
 ### Sidecar review findings fixed (2026-12-30, same branch, not yet re-reviewed)
 
-The Codex and second review findings on steps 3 to 5 are fixed. Measured on macOS: 1577 / 2019 (`--all-features`), 0 failing; Linux 1569 / 2011 worked out. **Left, to go on an issue:** whole-manifest copies in memory on every edit and write; limits found only at write time, so an edit can succeed that can never be written; `-0` and escape normalisation on rewrite. Also open: `losses` and `omitted` come only from the caller (the draft lists no closed set of their words); a well-formed but unregistered language such as `eng` counts as canonical, because `meedya-lang` says so.
+The Codex and second review findings on steps 3 to 5, and then the Codex re-check findings, are fixed (the latter not yet re-reviewed). Measured on macOS: 1586 / 2028 (`--all-features`), 0 failing; Linux 1578 / 2020 worked out. **Left, to go on an issue:** whole-manifest copies in memory on every edit and write; limits found only at write time, so an edit can succeed that can never be written; `-0` and escape normalisation on rewrite. Also open: `losses` and `omitted` come only from the caller (the draft lists no closed set of their words); a well-formed but unregistered language such as `eng` counts as canonical, because `meedya-lang` says so.
 
 ### Sidecar plan, step 5: editing, writing, shared examples (2026-12-30, same branch, not yet reviewed)
 

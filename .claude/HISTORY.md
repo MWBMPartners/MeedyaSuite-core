@@ -1271,3 +1271,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Also: checked chunk arithmetic for 32-bit, HEIC no longer passes as MP4, `differences_from` no longer quadratic, non-ASCII bytes not copied, indented output stops at the limit.
 - The plan step 3 bounded-memory read test was already there.
 - Measured on macOS: 1577 default, 2019 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.
+
+## 2026-12-30 — `meedya-sidecar`: Codex re-check findings fixed (issue #140; same branch, not yet re-reviewed)
+
+- Losses that may be all that keeps their bytes are kept; records handed back whole are paired with themselves; a null chapter UID uses the path.
+- Pictures: opaque assets need bytes that show a picture type; GIF and TIFF are judged per picture, with `Manifest::read_picture` added; an unchanged one already there is accepted.
+- Old three-letter language codes are refused when new. A badly formed `sha256-ht4m` value is read, never matched, never newly written.
+- Non-ASCII asset data already in the source is copied unchanged (`Span::non_ascii` added). `differences_from` uses the current file name. PNG chunk arithmetic checked for 32-bit.
+- Measured on macOS: 1586 default, 2028 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.

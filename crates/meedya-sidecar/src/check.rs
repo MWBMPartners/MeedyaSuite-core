@@ -124,7 +124,7 @@ fn hex(len: usize) -> impl Fn(&Tree) -> Check {
 
 /// A decimal string, 1 to 2^64 - 1, no leading zero. The value is checked,
 /// not only the digit count.
-fn uid(v: &Tree) -> Check {
+pub(crate) fn uid(v: &Tree) -> Check {
     let s = text(v, 1, 20)?;
     let digits = s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0');
     if digits && s.parse::<u64>().is_ok() {
@@ -225,14 +225,10 @@ fn local_names(v: &Tree) -> Check {
 
 fn fingerprint(v: &Tree) -> Check {
     let m = object(v)?;
-    let algorithm = text(required(m, "algorithm")?, 1, 64)?;
-    let value = required(m, "value")?;
-    // Only our own algorithm has a form we know (sections 6.2 and 14.2).
-    if algorithm == crate::identity::HT4M {
-        hex(64)(value)
-    } else {
-        name_like(256)(value)
-    }
+    text(required(m, "algorithm")?, 1, 64)?;
+    // As the schema: our own algorithm's form is judged when a value is
+    // compared or newly written, not by refusing the whole file.
+    name_like(256)(required(m, "value")?)
 }
 
 pub(crate) fn media(v: &Tree) -> Check {

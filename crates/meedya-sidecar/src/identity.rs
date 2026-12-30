@@ -29,6 +29,12 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// Whether the value has the form its algorithm gives. Only our own form
+    /// is known; one that does not have it never matches anything.
+    pub(crate) fn is_well_formed(&self) -> bool {
+        self.algorithm != HT4M || crate::check::is_lower_hex(&self.value, 64)
+    }
+
     /// A `sha256-ht4m` fingerprint from the bytes [`fingerprint_ht4m`] gives.
     pub fn ht4m(digest: [u8; 32]) -> Self {
         Self {

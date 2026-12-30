@@ -109,6 +109,7 @@ pub(crate) fn is_same_file(entry: &MediaIdentity, file: &MediaIdentity) -> bool 
     entry.container == file.container
         && entry.size_bytes == file.size_bytes
         && entry.fingerprint == file.fingerprint
+        && entry.fingerprint.is_well_formed()
         && match (entry.duration_ns, file.duration_ns) {
             (Some(a), Some(b)) => a.abs_diff(b) <= DURATION_SLACK_NS,
             (a, b) => a == b,
@@ -142,7 +143,10 @@ impl Manifest {
                 if is_same_file(&media, file) {
                     let file = file.clone();
                     same.push(SameFile { id, media, file });
-                } else if media.content_digest.is_some()
+                } else if media
+                    .content_digest
+                    .as_ref()
+                    .is_some_and(|d| d.is_well_formed())
                     && media.content_digest == file.content_digest
                 {
                     content.get_or_insert(id);
@@ -178,7 +182,7 @@ impl Manifest {
         }) else {
             return Vec::new();
         };
-        let own = nfc(&used.media.file_name);
+        let own = nfc(&used.file.file_name);
         let mut out: Vec<Difference> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for other in self.entries() {

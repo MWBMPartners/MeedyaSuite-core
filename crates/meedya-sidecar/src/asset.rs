@@ -13,6 +13,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
+use crate::edit::carried_or_kept;
 use crate::manifest::{member, text_of, Manifest};
 use crate::picture;
 use crate::reason::Reason;
@@ -220,6 +221,25 @@ fn matches_type(claimed: &str, head: &[u8]) -> bool {
     }
 }
 
+/// Types never interpreted, so first bytes say nothing about them.
+pub(crate) fn is_opaque(mime: &str) -> bool {
+    matches!(mime, "application/octet-stream" | "text/plain")
+}
+
+/// The types a picture record can show.
+pub(crate) fn is_picture_type(mime: &str) -> bool {
+    ALLOWED.contains(&mime) && (mime.starts_with("image/") || mime.starts_with("video/"))
+}
+
+/// The picture type the first bytes of `bytes` show, if any.
+pub(crate) fn sniff_picture(bytes: &[u8]) -> Option<&'static str> {
+    let head = &bytes[..bytes.len().min(4096)];
+    ALLOWED
+        .iter()
+        .copied()
+        .find(|t| is_picture_type(t) && matches_type(t, head))
+}
+
 /// The class of a type before its header is read.
 fn class_of(mime: &str, animated: bool) -> Class {
     match mime {
@@ -330,10 +350,41 @@ impl Manifest {
     /// from; its bytes are read only here. Peak memory is the one item.
     ///
     /// Refused for a read-only manifest, of which nothing may be used.
+    ///
+    /// A GIF or TIFF that any picture names other than as `carried` or `kept`
+    /// is refused here; ask for it through [`Manifest::read_picture`].
     pub fn read_asset<S: Read + Seek>(
         &self,
         key: &str,
         source: &mut S,
+    ) -> Result<Asset, AssetError> {
+        self.load(key, source, None)
+    }
+
+    /// The picture a picture record shows (its `still` one when `still`),
+    /// checked as [`Manifest::read_asset`] does, but with the GIF and TIFF rule
+    /// judged for this record alone. An item held as opaque bytes is given the
+    /// picture type its first bytes show, and refused when they show none.
+    pub fn read_picture<S: Read + Seek>(
+        &self,
+        picture: &Tree,
+        still: bool,
+        source: &mut S,
+    ) -> Result<Asset, AssetError> {
+        let name = if still { "still" } else { "asset" };
+        let Some(key) = text_of(picture.get(name)) else {
+            return refused(Reason::MissingAsset);
+        };
+        self.load(key, source, Some(carried_or_kept(picture)))
+    }
+
+    /// `copied` is `None` for a read by key, else whether the picture asking
+    /// says its bytes came from a file.
+    fn load<S: Read + Seek>(
+        &self,
+        key: &str,
+        source: &mut S,
+        copied: Option<bool>,
     ) -> Result<Asset, AssetError> {
         if let crate::ReadState::ReadOnly(reason) = self.state {
             return refused(reason);
@@ -344,13 +395,13 @@ impl Manifest {
         if member(members, "external").is_some() {
             return refused(Reason::ExternalNotSupported);
         }
-        let mime = text_of(member(members, "type")).unwrap_or_default();
+        let mut mime = text_of(member(members, "type")).unwrap_or_default();
         if mime == SVG {
             return refused(Reason::SvgNotSupported);
         }
+        let gif_or_tiff = |t: &str| matches!(t, "image/gif" | "image/tiff");
         if !ALLOWED.contains(&mime)
-            || (matches!(mime, "image/gif" | "image/tiff")
-                && self.pictures_not_copied().contains(key))
+            || (copied.is_none() && gif_or_tiff(mime) && self.pictures_not_copied().contains(key))
         {
             return refused(Reason::TypeNotAllowed);
         }
@@ -404,6 +455,15 @@ impl Manifest {
         }
         head.truncate(5_464);
         let head = decode(&head)?;
+        if copied.is_some() && is_opaque(mime) {
+            let Some(real) = sniff_picture(&head) else {
+                return refused(Reason::TypeMismatch);
+            };
+            mime = real;
+        }
+        if copied == Some(false) && gif_or_tiff(mime) {
+            return refused(Reason::TypeNotAllowed);
+        }
         if !matches_type(mime, &head) {
             return refused(Reason::TypeMismatch);
         }

@@ -86,7 +86,7 @@ fn png(b: &[u8], out: &mut Picture) {
         out.max_pixels = MAX_PIXELS_PALETTE;
     }
     let mut at = 8;
-    while let (Some(len), Some(kind)) = (be(b, at, 4), b.get(at + 4..at + 8)) {
+    while let (Some(len), Some(kind)) = (be(b, at, 4), chunk_kind(b, at)) {
         match kind {
             b"IDAT" => break,
             b"acTL" => out.animated = be(b, at + 8, 4).is_some_and(|frames| frames > 1),
@@ -97,6 +97,11 @@ fn png(b: &[u8], out: &mut Picture) {
         };
         at = next;
     }
+}
+
+/// The four bytes naming the PNG chunk that starts at `at`.
+fn chunk_kind(b: &[u8], at: usize) -> Option<&[u8]> {
+    b.get(at.checked_add(4)?..at.checked_add(8)?)
 }
 
 /// The place after a chunk of `len` bytes and `extra` of framing that starts at
@@ -316,6 +321,11 @@ mod tests {
         b.extend(h.to_be_bytes());
         b.extend([8, colour, 0, 0, interlace, 0, 0, 0, 0]);
         b
+    }
+
+    #[test]
+    fn a_chunk_at_the_end_of_memory_has_no_name() {
+        assert_eq!(chunk_kind(b"", usize::MAX - 5), None);
     }
 
     #[test]
