@@ -794,7 +794,13 @@ fn common_extent(target: Rational, steps: &[i128]) -> Option<i128> {
         i128::from(target.numerator()) << 32,
         i128::from(target.denominator()),
     );
-    let extent = round_div(num, den.checked_mul(all)?).checked_mul(all)?;
+    // `round_div` doubles both numbers; refuse a step too large for that, so
+    // each member keeps its own rounding instead.
+    let step_of_all = den.checked_mul(all)?;
+    step_of_all
+        .checked_mul(2)?
+        .checked_add(num.checked_mul(2)?)?;
+    let extent = round_div(num, step_of_all).checked_mul(all)?;
     let off = extent.checked_mul(den)?.checked_sub(num)?.checked_abs()?;
     let coarsest = steps.iter().copied().max()?;
     (extent > 0 && off <= coarsest.checked_mul(den)?).then_some(extent)
@@ -1132,6 +1138,14 @@ mod tests {
     }
     fn ex_a(l1: i16, l2: i16) -> Mp4Layout {
         lay(vec![tk(1, 7, l1, 0, m1()), tk(2, 7, l2, 0, m2())])
+    }
+
+    #[test]
+    fn a_common_length_too_large_to_round_is_none() {
+        // The product fits an i128, but twice it does not.
+        let steps = [3_300_000_001, 3_300_000_003, 3_300_000_005, 3_300_000_007];
+        assert!(steps.iter().product::<i128>().checked_mul(2).is_none());
+        assert_eq!(common_extent(r(640), &steps), None);
     }
 
     #[test]

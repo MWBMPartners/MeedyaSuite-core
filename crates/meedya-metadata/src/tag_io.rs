@@ -466,14 +466,16 @@ fn write_tags_once(
 pub type Confirm = dyn Fn(&Path) -> Result<(), String>;
 
 /// Why a change or a check of [`save_with_typed_change`] failed.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChangeError {
     /// Reading or writing failed. Kept as it is, so that the save can tell a
     /// failure worth trying again (a drive that dropped, a full disk) from one
     /// that is not (D-016).
-    Io(std::io::Error),
+    #[error("reading or writing failed: {0}")]
+    Io(#[source] std::io::Error),
     /// The change could not be made, or the check said no.
+    #[error("{0}")]
     Failed(String),
 }
 
@@ -529,7 +531,8 @@ pub fn save_with_change(
 /// cannot be verified, before anything is copied. It is given the file the
 /// save works on (links and macOS aliases followed, D-047), while the save
 /// still holds it, so that the caller can say what is wrong with that file.
-/// It must only read.
+/// It must only read. A panic in it is ignored: the file is still refused for
+/// the same reason.
 ///
 /// # Errors
 ///
@@ -569,7 +572,10 @@ fn typed_save(
     with_retries(path, settings, previous, || {
         let target = Target::open(path, settings)?;
         let before = audio_check::read(target.path()).map_err(|reason| {
-            unverifiable(target.path());
+            // A panic here must not replace the refusal below.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                unverifiable(target.path())
+            }));
             target.refusal(&format!(
                 "its audio data cannot be verified, so it was not saved: {reason}"
             ))

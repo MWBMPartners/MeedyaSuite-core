@@ -97,3 +97,40 @@ fn an_unverifiable_file_is_named_as_resolved() {
     .unwrap_err();
     assert_eq!(seen, vec![real.canonicalize().unwrap()]);
 }
+
+#[test]
+fn a_panic_naming_an_unverifiable_file_keeps_the_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("junk.m4a");
+    let old = b"\0\0\0\x10ftypM4A \0\0\0\0junk";
+    std::fs::write(&path, old).unwrap();
+    let failure = save_with_typed_change(
+        &path,
+        &SaveSettings::default(),
+        None,
+        &mut |_| panic!("nothing is copied"),
+        None,
+        &mut |_| panic!("the caller's report failed"),
+    )
+    .unwrap_err();
+    assert!(
+        failure.to_string().contains("cannot be verified"),
+        "{failure}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+}
+
+#[test]
+fn a_change_error_describes_itself_and_keeps_its_source() {
+    use std::error::Error;
+    let error = ChangeError::from(busy());
+    assert_eq!(
+        error.to_string(),
+        format!("reading or writing failed: {}", busy())
+    );
+    let source = error.source().and_then(|s| s.downcast_ref::<io::Error>());
+    assert_eq!(source.map(io::Error::kind), Some(busy().kind()));
+    let failed = ChangeError::Failed("no".into());
+    assert_eq!(failed.to_string(), "no");
+    assert!(failed.source().is_none());
+}
