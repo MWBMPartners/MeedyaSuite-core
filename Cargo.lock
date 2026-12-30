@@ -1162,8 +1162,12 @@ name = "meedya-composition"
 version = "0.4.0"
 dependencies = [
  "meedya-lang",
+ "meedya-metadata",
+ "objc2-foundation",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 

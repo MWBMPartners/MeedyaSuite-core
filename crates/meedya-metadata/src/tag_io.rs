@@ -465,6 +465,29 @@ fn write_tags_once(
 /// A check of the changed copy: `Ok`, or why it must not replace the file.
 pub type Confirm = dyn Fn(&Path) -> Result<(), String>;
 
+/// Why a change or a check of [`save_with_typed_change`] failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ChangeError {
+    /// Reading or writing failed. Kept as it is, so that the save can tell a
+    /// failure worth trying again (a drive that dropped, a full disk) from one
+    /// that is not (D-016).
+    #[error("reading or writing failed: {0}")]
+    Io(#[source] std::io::Error),
+    /// The change could not be made, or the check said no.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<std::io::Error> for ChangeError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A [`Confirm`] that keeps the kind of an input or output error.
+pub type TypedConfirm = dyn Fn(&Path) -> Result<(), ChangeError>;
+
 /// Save a change to any file the tag library can write, through the one safe
 /// route: the change is made on a copy, the copy is checked, and only then does
 /// it replace the file (SAFE-FILE-WRITING rule A). For callers that use a tag
@@ -476,6 +499,9 @@ pub type Confirm = dyn Fn(&Path) -> Result<(), String>;
 /// (some damaged files make tag libraries panic) refuses the save with the
 /// file untouched. The file is read-checked before anything is copied: a file
 /// whose audio cannot be verified is not saved.
+///
+/// Every error from a closure is taken as permanent. Use
+/// [`save_with_typed_change`] to have input and output errors tried again.
 pub fn save_with_change(
     path: &Path,
     settings: &SaveSettings<'_>,
@@ -483,27 +509,91 @@ pub fn save_with_change(
     change: &mut dyn FnMut(&Path) -> Result<(), String>,
     confirm: Option<&Confirm>,
 ) -> Result<(), SaveFailure> {
+    let checked = |output: &Path| match confirm {
+        Some(confirm) => confirm(output).map_err(ChangeError::Failed),
+        None => Ok(()),
+    };
+    typed_save(
+        path,
+        settings,
+        previous,
+        &mut |output| change(output).map_err(ChangeError::Failed),
+        &checked,
+        &mut |_| {},
+    )
+}
+
+/// [`save_with_change`] for closures that report input and output errors as
+/// such ([`ChangeError::Io`]): they are classified, tried again and remembered
+/// like the save's own (D-016).
+///
+/// `unverifiable` is called when the file is refused because its media data
+/// cannot be verified, before anything is copied. It is given the file the
+/// save works on (links and macOS aliases followed, D-047), while the save
+/// still holds it, so that the caller can say what is wrong with that file.
+/// It must only read. A panic in it is ignored: the file is still refused for
+/// the same reason.
+///
+/// # Errors
+///
+/// A [`SaveFailure`], as [`save_with_change`].
+pub fn save_with_typed_change(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+    change: &mut dyn FnMut(&Path) -> Result<(), ChangeError>,
+    confirm: Option<&TypedConfirm>,
+    unverifiable: &mut dyn FnMut(&Path),
+) -> Result<(), SaveFailure> {
+    let checked = |output: &Path| match confirm {
+        Some(confirm) => confirm(output),
+        None => Ok(()),
+    };
+    typed_save(path, settings, previous, change, &checked, unverifiable)
+}
+
+/// Runs a caller's closure; a panic in it becomes a failure.
+fn guarded_closure(work: impl FnOnce() -> Result<(), ChangeError>) -> Result<(), ChangeError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err(ChangeError::Failed(
+            "the file is damaged in a way the tag library cannot handle".into(),
+        ))
+    })
+}
+
+fn typed_save(
+    path: &Path,
+    settings: &SaveSettings<'_>,
+    previous: Option<&PendingRetry>,
+    change: &mut dyn FnMut(&Path) -> Result<(), ChangeError>,
+    confirm: &dyn Fn(&Path) -> Result<(), ChangeError>,
+    unverifiable: &mut dyn FnMut(&Path),
+) -> Result<(), SaveFailure> {
     with_retries(path, settings, previous, || {
         let target = Target::open(path, settings)?;
         let before = audio_check::read(target.path()).map_err(|reason| {
+            // A panic here must not replace the refusal below.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                unverifiable(target.path())
+            }));
             target.refusal(&format!(
                 "its audio data cannot be verified, so it was not saved: {reason}"
             ))
         })?;
-        let guard = |work: &mut dyn FnMut() -> Result<(), String>| match std::panic::catch_unwind(
-            std::panic::AssertUnwindSafe(work),
-        ) {
-            Ok(result) => result,
-            Err(_) => Err("the file is damaged in a way the tag library cannot handle".into()),
-        };
         save(
             &target,
             settings,
-            |output| guard(&mut || change(output)).map_err(StepError::Other),
             |output| {
-                if let Some(confirm) = confirm {
-                    guard(&mut || confirm(output)).map_err(StepError::Refused)?;
-                }
+                guarded_closure(|| change(output)).map_err(|e| match e {
+                    ChangeError::Io(e) => StepError::Io(e),
+                    ChangeError::Failed(reason) => StepError::Other(reason),
+                })
+            },
+            |output| {
+                guarded_closure(|| confirm(output)).map_err(|e| match e {
+                    ChangeError::Io(e) => StepError::Io(e),
+                    ChangeError::Failed(reason) => StepError::Refused(reason),
+                })?;
                 let after = audio_check::read(output).map_err(|reason| {
                     StepError::Refused(format!("the audio data cannot be verified: {reason}"))
                 })?;

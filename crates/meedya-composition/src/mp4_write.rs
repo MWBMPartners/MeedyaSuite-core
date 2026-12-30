@@ -5,7 +5,7 @@
 //! planned layout (issue #171, decision D-066). Feature `mp4-write`.
 //!
 //! **Calculation only.** Nothing is read from or written to disk; saving the
-//! changes safely is a separate step that does not exist yet.
+//! changes safely is `mp4_save` (feature `mp4-save`).
 //!
 //! **Only fixed-size header fields change**, so no box changes size and no
 //! file position moves: in each `tkhd` the flag bits `0x1` and `0x2`, the

@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### MP4 save lane merged in (2026-12-30; **not yet re-reviewed**)
+
+`work/140-lane-mp4-save` (plan step 10) is merged into `work/issue-140-170-171-sidecar-and-store`. Measured on the merge, macOS: 1597 / 2089 (`--all-features`), 0 failing; Linux 1589 / 2080 worked out. NOT RUN: Linux CI, Windows. The figures in the notes below are those of their own branches.
+
 ### Sidecar step 7: review findings fixed (2026-12-30, same branch; **not yet re-reviewed**)
 
 Both reviews' findings on `files.rs` fixed: assets are copied only from bytes proved to be those first read; an empty file is waited for then `empty-file`, never overwritten; the old handle is closed before the swap; an edit that replaces the whole manifest is refused; no file over the read limit is written. Measured on macOS: 1592 / 2063 (`--all-features`), 0 failing; Linux 1584 / 2055 worked out. NOT RUN: Linux CI, Windows, exFAT/FAT, Rust 1.89, re-review. **Left open (no issue yet):** `preflight` cannot foresee access lists, delete-forbidding folders or an unwritable record store; `files` needs Rust 1.89, above the declared 1.82.
@@ -25,6 +29,13 @@ Both reviews' findings on `files.rs` fixed: assets are copied only from bytes pr
 ### Manifest lane merged in (2026-12-30; **not yet re-reviewed**)
 
 `work/140-lane-manifest` (plan steps 3 to 5) is merged into `work/issue-140-170-171-sidecar-and-store`. Measured on the merge, macOS: 1592 / 2037 (`--all-features`), 0 failing; Linux 1584 / 2029 worked out. The figures in the notes below are those of their own branches.
+### Step 10, fixes from Codex's review (2026-12-30; **not yet re-reviewed**)
+
+A written layout must now be read back as asked before the copy replaces the file; group members of different sizes are given one length where possible, otherwise the save is refused; I/O errors are retried (`save_with_typed_change`); refusals are diagnosed on the resolved file; `composition-mp4-save` turns `metadata` on. Measured on macOS: 1534 / 1999 (`--all-features`); Linux 1526 / 1990 worked out. Open, to be reported as issues: a same-length edit by another program with the time put back is not noticed by `save_with_change`; cancel is not checked during a long copy; the message for bytes after the last box is vague; the safe save's own media check still reports an I/O error as not confirmed.
+
+### Step 10, saving the MP4/MOV layout (2026-12-30, branch `work/140-lane-mp4-save`; **not yet reviewed**, needs its own Opus review)
+
+`meedya-composition::mp4_save` (feature `mp4-save`; `meedya-core` `composition-mp4-save`), D-066. Saves through `save_with_change`; the calculation is made from the copy; masked SHA-256. Tested on `ffmpeg` files (MP4 and MOV, `moov` first and last, H.264, HEVC, fragmented); `ffprobe`, `MP4Box`, `mediainfo`, `exiftool` agreed. Measured on macOS: 1531 / 1989 (`--all-features`); Linux 1523 / 1981 worked out. Not run: any player, Linux, Windows, CI. Not done here: updating the sidecar fingerprint after a save.
 
 ### Reader and files with no movie marks (issue #203, first point; 2026-12-30; **not yet reviewed**)
 
