@@ -71,6 +71,14 @@ impl WriteLimits {
         self
     }
 
+    /// The same settings, with the whole file held to at most `bytes`, even
+    /// below the lowest a person can set.
+    #[cfg(feature = "files")]
+    pub(crate) fn at_most(mut self, bytes: u64) -> Self {
+        self.file = self.file.min(bytes);
+        self
+    }
+
     /// The still-picture setting.
     pub fn still(&self) -> u64 {
         self.still

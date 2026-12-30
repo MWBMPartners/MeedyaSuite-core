@@ -1307,3 +1307,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `meedya-core` gains `sidecar-files` (in `full`).
 - Tests include two processes that both read before either writes, and both keep their entry.
 - Measured on macOS: 1592 default, 2052 `--all-features`, 0 failing. Linux 1584 / 2044 worked out; CI has not run.
+
+## 2026-12-30 — `meedya-sidecar` `files`: review findings fixed (#140; not yet re-reviewed)
+
+- Assets are hashed as they are copied and the whole old file compared, so a file put aside and changed cannot feed bad bytes into a save.
+- An empty file is waited for (about 2 s), then `empty-file`; one that is not JSON is read once more. The old handle is closed before the swap (Windows). An edit that replaces the manifest is refused (`manifest-replaced`).
+- `save` and `preflight` keep to the read limit; `reason()` passes nested reasons on; missing folder is `io` from both; the path must end `.meedyameta`; a short uneven pause before retries.
+- Restored U+2028 / U+2029 in `docs/API.md`, damaged by earlier count replacements.
+- Measured on macOS: 1592 default, 2063 `--all-features`. Linux 1584 / 2055 worked out.

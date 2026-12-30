@@ -309,7 +309,7 @@ fn the_check_beforehand_leaves_nothing_behind() {
         preflight(&held.file, u64::MAX, &settings)
             .unwrap_err()
             .code(),
-        "not-enough-space"
+        "not-produced"
     );
     // The same text in memory, so that the comparison above means something.
     assert!(Manifest::read(Cursor::new(one().into_bytes()), &ReadLimits::default()).is_ok());
@@ -370,4 +370,174 @@ fn two_processes_each_keep_their_own_entry() {
         // The sidecar and the two signals.
         assert_eq!(f.names(), 3);
     }
+}
+
+/// A file holding one entry with a picture.
+fn with_picture() -> String {
+    let more = format!(
+        r#","pictures":[{{"role":"cover-front","asset":"{}"}}]"#,
+        key(PNG)
+    );
+    manifest(
+        &[entry(1, MEDIA, &more)],
+        &format!(r#","assets":{{{}}}"#, asset("image/png", PNG)),
+    )
+}
+
+#[test]
+fn bytes_are_never_copied_from_a_file_that_has_been_put_aside_and_changed() {
+    let f = Folder::holding(&with_picture());
+    let aside = f.dir.path().join("aside");
+    let mut calls = 0;
+    save(&f.file, &stamp(), &FileSettings::default(), |m| {
+        calls += 1;
+        if calls == 1 {
+            // Another program: the name gets an identical copy, and the file
+            // that was read is then changed, keeping its length.
+            std::fs::rename(&f.file, &aside).unwrap();
+            std::fs::copy(&aside, &f.file).unwrap();
+            let text = std::fs::read_to_string(&aside).unwrap();
+            let data = text.find(r#""data":""#).unwrap() + 8;
+            let mut bytes = text.into_bytes();
+            bytes[data] = if bytes[data] == b'A' { b'B' } else { b'A' };
+            std::fs::write(&aside, bytes).unwrap();
+        }
+        add(m, 2)
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    let mut loaded = load(&f.file, &ReadLimits::default()).unwrap().unwrap();
+    let found = loaded.manifest.read_asset(&key(PNG), &mut loaded.file);
+    assert_eq!(found.unwrap().bytes, PNG);
+}
+
+#[test]
+fn an_empty_file_is_waited_for() {
+    let f = Folder::holding("");
+    let path = f.file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let whole = path.with_file_name("whole");
+        std::fs::write(&whole, one()).unwrap();
+        std::fs::rename(whole, path).unwrap();
+    });
+    save(&f.file, &stamp(), &FileSettings::default(), |m| add(m, 2)).unwrap();
+    writer.join().unwrap();
+    assert_eq!(entries(&f.file), ["Clip.mkv", "Clip2.mkv"]);
+}
+
+#[test]
+fn a_file_that_stays_empty_is_named_so_and_never_written() {
+    let f = Folder::holding("");
+    let settings = FileSettings::default();
+    for error in [
+        load(&f.file, &ReadLimits::default()).unwrap_err(),
+        preflight(&f.file, 100, &settings).unwrap_err(),
+        refused_save(&f.file),
+    ] {
+        assert_eq!(error.code(), "empty-file");
+    }
+    assert_eq!(f.text(), "");
+    assert_eq!(f.names(), 1);
+}
+
+#[test]
+fn a_file_part_way_through_being_rewritten_is_read_again() {
+    let whole = one();
+    let f = Folder::holding(&whole[..whole.len() / 2]);
+    let path = f.file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(path, one()).unwrap();
+    });
+    let loaded = load(&f.file, &ReadLimits::default());
+    writer.join().unwrap();
+    assert!(loaded.unwrap().is_some());
+}
+
+#[test]
+fn an_edit_that_puts_another_manifest_in_place_is_refused() {
+    let f = Folder::holding(&one());
+    let earlier = load(&f.file, &ReadLimits::default())
+        .unwrap()
+        .unwrap()
+        .manifest;
+    for mut other in [
+        Some(earlier),
+        Some(Manifest::new(stamp().generator, stamp().written)),
+    ] {
+        let error = save(&f.file, &stamp(), &FileSettings::default(), |m| {
+            *m = other.take().unwrap();
+            add(m, 2)
+        })
+        .unwrap_err();
+        assert!(matches!(error, FilesError::Replaced), "{error}");
+        assert_eq!(f.text(), one());
+    }
+    assert_eq!(f.names(), 1);
+}
+
+#[test]
+fn nothing_larger_than_the_read_limit_is_written_or_passed() {
+    let f = Folder::holding(&one());
+    let max = one().len() as u64 + 10;
+    let settings = FileSettings {
+        read: ReadLimits::default().with_max_file_bytes(max),
+        ..FileSettings::default()
+    };
+    let error = save(&f.file, &stamp(), &settings, |m| add(m, 2)).unwrap_err();
+    assert_eq!(error.code(), "not-produced", "{error}");
+    let error = preflight(&f.file, max + 1, &settings).unwrap_err();
+    assert_eq!(error.code(), "not-produced", "{error}");
+    assert!(preflight(&f.file, max, &settings).is_ok());
+    assert_eq!(f.text(), one());
+    assert_eq!(f.names(), 1);
+}
+
+#[test]
+fn a_missing_folder_is_refused_the_same_way_by_both() {
+    let f = Folder::new();
+    let path = f.file.with_file_name("gone").join("a.meedyameta");
+    let checked = preflight(&path, 100, &FileSettings::default()).unwrap_err();
+    assert_eq!(checked.code(), "io");
+    assert_eq!(refused_save(&path).code(), "io");
+    assert_eq!(f.names(), 0);
+}
+
+#[test]
+fn a_path_that_does_not_end_meedyameta_is_refused() {
+    let f = Folder::new();
+    let path = f.file.with_file_name("Concert.mkv");
+    std::fs::write(&path, "media").unwrap();
+    let settings = FileSettings::default();
+    for error in [
+        load(&path, &ReadLimits::default()).unwrap_err(),
+        preflight(&path, 100, &settings).unwrap_err(),
+        refused_save(&path),
+    ] {
+        assert_eq!(error.code(), "not-sidecar-name");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"media");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_protected_folder_is_refused_the_same_way_by_both() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Folder::holding(&one());
+    let set = |mode| {
+        std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set(0o500);
+    if std::fs::write(f.dir.path().join("probe"), b"").is_ok() {
+        set(0o700);
+        println!("NOT RUN: this user can write to a protected folder");
+        return;
+    }
+    let checked = preflight(&f.file, 100, &FileSettings::default()).map_err(|e| e.code());
+    let saved = refused_save(&f.file).code();
+    set(0o700);
+    assert_eq!(checked, Err("read-only"));
+    assert_eq!(saved, "read-only");
+    assert_eq!(f.text(), one());
 }

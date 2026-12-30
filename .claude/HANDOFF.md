@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar step 7: review findings fixed (2026-12-30, same branch; **not yet re-reviewed**)
+
+Both reviews' findings on `files.rs` fixed: assets are copied only from bytes proved to be those first read; an empty file is waited for then `empty-file`, never overwritten; the old handle is closed before the swap; an edit that replaces the whole manifest is refused; no file over the read limit is written. Measured on macOS: 1592 / 2063 (`--all-features`), 0 failing; Linux 1584 / 2055 worked out. NOT RUN: Linux CI, Windows, exFAT/FAT, Rust 1.89, re-review. **Left open (no issue yet):** `preflight` cannot foresee access lists, delete-forbidding folders or an unwritable record store; `files` needs Rust 1.89, above the declared 1.82.
+
 ### Sidecar plan, step 7: the disk part (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
 `meedya_sidecar::files` (feature `files`; core `sidecar-files`): `load`, `save` (re-reads and repeats the caller's change up to 3 more times), `preflight`; D-060. Measured on macOS: 1592 / 2052 (`--all-features`), 0 failing; Linux 1584 / 2044 worked out. NOT RUN: Linux CI, Windows, exFAT/FAT, Rust 1.89, cargo-hack, coverage, review. Note: `files` needs Rust 1.89 (from `meedya-metadata`), above the workspace's 1.82. Next: step 9's old-sidecar part, then steps 10 to 14 as the plan orders.

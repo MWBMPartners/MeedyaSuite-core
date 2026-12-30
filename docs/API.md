@@ -53,16 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 742 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
-| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 100 | Provisional — format not yet reviewed (#140) |
+| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 111 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 189 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1584 tests** with default features, **2044** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1592 / 2052, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
+**Total: 1584 tests** with default features, **2055** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1592 / 2063, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 353 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 100 · `meedya-tags-extended` 189 (add up to 2052 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1584 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 353 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 742 · `meedya-providers` 201 · `meedya-sidecar` 111 · `meedya-tags-extended` 189 (add up to 2063 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1584 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -792,12 +792,12 @@ Single quotes are used when every character may appear in them, double quotes wi
 otherwise. One exception: text holding a line break that the YAML library writes as a block
 (`plain: |-` followed by the lines) stays a block — no YAML reader reads a block as anything but
 text, and it keeps multi-line lyrics readable and editable one line per line, as LRCGET writes
-them. Text holding a carriage return, NEXT LINE (U+0085), LINE SEPARATOR (U+2052) or PARAGRAPH
-SEPARATOR (U+2044) is never left as a block, though: a block holds such a character as it is,
+them. Text holding a carriage return, NEXT LINE (U+0085), LINE SEPARATOR (U+2028) or PARAGRAPH
+SEPARATOR (U+2029) is never left as a block, though: a block holds such a character as it is,
 and readers disagree about it (a YAML 1.1 reader turns some into a plain line break; js-yaml, a
-YAML 1.2 reader, read the next line's indent into the text after U+2052, or failed), so it is
-quoted, the character written as an escape (`\u2052`) — found by Codex's review of revisions
-5–7; measured before the fix, the library wrote `"a\nb\u{2052}c"` as a block holding the
+YAML 1.2 reader, read the next line's indent into the text after U+2028, or failed), so it is
+quoted, the character written as an escape (`\u2028`) — found by Codex's review of revisions
+5–7; measured before the fix, the library wrote `"a\nb\u{2028}c"` as a block holding the
 character. Checked with PyYAML 6.0.3 and serde_yaml: 65 awkward values (the review's 55 plus ten
 line-break cases), each in all ten text fields and in the language, read back as the text
 written; and 20 values holding those four characters (alone, and before and after an ordinary
@@ -1547,14 +1547,23 @@ pub enum Preflight { New, Update }
 pub struct FileSettings<'a> { pub read: ReadLimits, pub write: WriteLimits,
                               pub save: SaveSettings<'a>, pub new_files: PublishSettings<'a> }  // Default
 pub enum FilesError { Refused(Reason), ReadOnly(Reason), Edit(EditError), Write(WriteError),
-                      Disk(CompanionError), KeptChanging { attempts: u32 } }   // code(), reason()
+                      Disk(CompanionError), KeptChanging { attempts: u32 },
+                      Empty, NotSidecarName, Replaced }                        // code(), reason()
 pub const RETRIES: u32 = 3;
 // Re-exported from meedya-metadata: CompanionFile, SaveSettings, PublishSettings.
 ```
 
 - All disk access goes through `meedya_metadata::companion`: a link at the name is never followed, a file with several names is not written (D-070), a read-only one is not written.
 - **`save` calls `edit` again** after re-reading if the file changed before the swap, at most 3 more times, so `edit` must match its entry afresh each time and make only its own change. Then `kept-changing`, and the file is left as it is. An error from `edit` writes nothing.
-- A missing file is made (`stamp` says by whom); `edit` must then add an entry, or nothing can be written.
+- A missing file is made; `edit` must then add an entry, or nothing can be written. **The entry's stamp decides what is saved:** `add_entry` replaces the file-level generator and time with the entry's, for a new file as for any other, so `save`'s `stamp` is only what a new manifest holds before `edit`.
+- **`edit` must change the manifest it is given.** Putting another one in its place (`*m = other`, loaded earlier or `Manifest::new`) would drop what is on disk, so it is refused (`Replaced`, code `manifest-replaced`) with nothing written.
+- Assets are copied only from bytes proved to be the ones first read: they are hashed as they are copied, so an old file changed meanwhile (even after being renamed away) makes `save` start again. The old file is closed before the swap.
+- **An empty file** is taken to be a name still being reserved for a new file: `load`, `save` and `preflight` look again for about 2 s, then report `Empty` (code `empty-file`, no `reason()`), and never overwrite it. One that is not JSON is read once more after 100 ms before `bad-json` is reported.
+- The path must end `.meedyameta`, in any letter case (`NotSidecarName`, code `not-sidecar-name`).
+- A missing folder is `io` from both `save` and `preflight`; a folder that cannot be written to is `read-only` from both.
+- `save` never writes a file over the read limit, and `preflight` refuses `needed_bytes` over it or over the write limit (`not-produced`, `WriteError::TooLarge`).
+- `reason()` also gives the reason inside `Edit` and `Write` errors.
+- A short wait of uneven length comes before each new try.
 - A newer or `mustUnderstand` file is never given to `edit` (`ReadOnly`); a damaged one is `Refused`. Anything but an ordinary file is `Refused(Reason::NotRegularFile)`; one over the read limit `Refused(Reason::TooLarge)`.
 - **A new file on exFAT or FAT32 (macOS)** needs `new_files.journal`, and the app must run `meedya_metadata::publish::recover_all` at start-up.
 - `preflight` refuses the same things and a folder or space problem, and leaves nothing behind. Its answer can be out of date at once; only `save` decides.

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use crate::asset::ReadLimits;
@@ -121,6 +122,14 @@ pub struct Manifest {
     /// Worked out when a GIF or TIFF is first asked for.
     pub(crate) refused_pictures: OnceLock<HashSet<String>>,
     pub(crate) write_limits: crate::write::WriteLimits,
+    /// Tells one reading (or making) from another; a clone keeps it. `files`
+    /// uses it to see that an edit did not put another manifest in place.
+    pub(crate) origin: u64,
+}
+
+fn next_origin() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// One entry of a manifest.
@@ -233,6 +242,7 @@ impl Manifest {
             limits: *limits,
             refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
+            origin: next_origin(),
         })
     }
 
@@ -252,6 +262,7 @@ impl Manifest {
             limits: ReadLimits::default(),
             refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
+            origin: next_origin(),
         }
     }
 
