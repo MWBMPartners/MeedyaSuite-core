@@ -328,12 +328,10 @@ fn exact_positions_in_both_versions_and_both_header_sizes() {
                 t.version = version;
                 t.large = large;
             }
-            // The first picture also has a layer to tidy, and the movie
-            // matrix moves everything, so every positioned field is met.
+            // The first picture also has a layer to tidy.
             f.tracks[0].layer = 7;
             f.mvhd_version = version;
             f.mvhd_large = large;
-            f.movie = mx(0x10000, 100, 0);
             // A missing size makes width and height change too.
             f.tracks[1].group = 0;
             let (b, p, out) = edit(&f, move_inset);
@@ -345,38 +343,25 @@ fn exact_positions_in_both_versions_and_both_header_sizes() {
             } else {
                 (9, 52, 60)
             };
-            let movie_at = if version == 0 { 44 } else { 56 };
-            let mvhd = box_start(&b.file, b"mvhd", 0);
             for c in &out {
-                let want = match c.field {
-                    HeaderField::MovieMatrix => mvhd + movie_at + extra,
-                    field => {
-                        let n = if c.track == Some(tid(1)) { 0 } else { 1 };
-                        let start = box_start(&b.file, b"tkhd", n);
-                        start
-                            + extra
-                            + match field {
-                                HeaderField::Flags => flags,
-                                HeaderField::Layer => layer,
-                                HeaderField::Matrix => matrix,
-                                other => panic!("unexpected {other:?}"),
-                            }
-                    }
-                };
+                let n = if c.track == tid(1) { 0 } else { 1 };
+                let want = box_start(&b.file, b"tkhd", n)
+                    + extra
+                    + match c.field {
+                        HeaderField::Flags => flags,
+                        HeaderField::Layer => layer,
+                        HeaderField::Matrix => matrix,
+                        other => panic!("unexpected {other:?}"),
+                    };
                 assert_eq!(c.file_offset, want, "{version} {large} {:?}", c.field);
             }
             let fields: Vec<_> = out.iter().map(|c| c.field).collect();
-            for f in [
-                HeaderField::MovieMatrix,
-                HeaderField::Layer,
-                HeaderField::Matrix,
-            ] {
+            for f in [HeaderField::Layer, HeaderField::Matrix] {
                 assert!(fields.contains(&f), "{version} {large} {f:?}");
             }
             let after = apply(&b.file, &out, false);
             assert_eq!(header(&after, 2).matrix, mx(0x8000, 0, 0));
             assert_eq!(header(&after, 1).matrix, IDENT);
-            assert_eq!(read_layout(&after).unwrap().movie.matrix, IDENT);
         }
     }
 }
@@ -415,7 +400,7 @@ fn group_width_and_height_positions() {
             let start = box_start(&b.file, b"tkhd", 1) + extra;
             let at = |field| {
                 out.iter()
-                    .find(|c| c.field == field && c.track == Some(tid(2)))
+                    .find(|c| c.field == field && c.track == tid(2))
                     .unwrap()
                     .file_offset
             };
@@ -484,33 +469,317 @@ fn keeping_the_files_values_refuses_a_plan_that_asks_for_a_change() {
     let mut p = plan(&doc, &facts);
     assert_eq!(p.layout, LayoutAction::KeepFileValues);
     p.not_automatic.push(tid(4));
-    // The plan check catches it first (the writer has its own check behind).
+    // The plan check catches this one first.
     assert_eq!(run(&b, &doc, &p), Err(Mp4WriteError::PlanInvalid));
+
+    // Only the writer's own check catches a document changed after the plan.
+    p.not_automatic.pop();
+    let mut moved = doc.clone();
+    move_inset(&mut moved);
+    assert_eq!(
+        run(&b, &moved, &p),
+        Err(Mp4WriteError::PlanContradictsDocument)
+    );
+}
+
+fn clear_layout(d: &mut VideoPresentation) {
+    d.compositions.clear();
+    d.default_composition = None;
 }
 
 #[test]
-fn no_layout_resets_every_picture_and_the_movie_matrix() {
-    let mut second = Tk::inset(2);
+fn no_layout_resets_layers_and_keeps_identity_matrices() {
+    let mut second = Tk::video(2);
     second.flags = 2;
-    let mut first = Tk::inset(1);
+    second.layer = -1;
+    let mut first = Tk::video(1);
     first.layer = 3;
-    let mut f = File::new(vec![first, second, Tk::sound(3)]);
-    f.movie = mx(0x10000, 5, 5);
-    let (b, p, out) = edit(&f, |d| {
-        d.compositions.clear();
-        d.default_composition = None;
-    });
+    let f = File::new(vec![first, second, Tk::sound(3)]);
+    let (b, p, out) = edit(&f, clear_layout);
     assert_eq!(p.layout, LayoutAction::None);
     let after = apply(&b.file, &out.unwrap(), false);
     for n in [1, 2] {
-        let h = header(&after, n);
-        assert_eq!((h.matrix, h.layer), (IDENT, 0), "track {n}");
-        assert_eq!((h.width, h.height), (W, H));
+        assert_eq!(header(&after, n).layer, 0, "track {n}");
     }
     assert_eq!(header(&after, 1).flags, 3);
     assert_eq!(header(&after, 2).flags, 2);
     assert_eq!(header(&after, 3), header(&b.file, 3));
-    assert_eq!(read_layout(&after).unwrap().movie.matrix, IDENT);
+}
+
+#[test]
+fn no_layout_never_moves_a_picture_without_an_allowed_loss() {
+    let mut f = inset_file();
+    f.tracks[1].flags = 2;
+    let b = f.build();
+    let (mut doc, facts) = read(&b);
+    clear_layout(&mut doc);
+    let p = plan(&doc, &facts);
+    assert_eq!(p.layout, LayoutAction::None);
+    assert_eq!(code(run(&b, &doc, &p)), "difference_not_accepted");
+
+    // With a loss on that track that names the matrix (the planner gives one
+    // for a turned picture), it is reset.
+    let turned = {
+        let mut f = File::new(vec![Tk::video(1), Tk::video(2)]);
+        f.tracks[1].flags = 2;
+        f.tracks[1].m = [0, 0x10000, 0, -0x10000, 0, 0, 1080 << 16, 0, 0x4000_0000];
+        f.build()
+    };
+    let (mut doc, facts) = read(&turned);
+    clear_layout(&mut doc);
+    let p = plan(&doc, &facts);
+    let after = apply(&turned.file, &run(&turned, &doc, &p).unwrap(), false);
+    assert_eq!(header(&after, 2).matrix, IDENT);
+    let mut q = p.clone();
+    q.losses.retain(|l| !l.detail.iter().any(|d| d == "matrix"));
+    assert_ne!(q.losses.len(), p.losses.len());
+    assert!(matches!(
+        code(run(&turned, &doc, &q)),
+        "difference_not_accepted" | "plan_invalid"
+    ));
+}
+
+#[test]
+fn a_sound_change_leaves_every_picture_byte_alone() {
+    // A turned picture nobody can describe as a layout, a moved movie
+    // matrix, and stored values a rewrite would tidy.
+    for movie in [IDENT, mx(0x20000, 0, 0), mx(0x10000, 100, 0)] {
+        for angled in [false, true] {
+            let mut first = Tk::sound(3);
+            first.group = 1;
+            let mut second = Tk::sound(4);
+            second.group = 1;
+            second.flags = 2;
+            let mut picture = Tk::video(1);
+            picture.layer = 7;
+            if angled {
+                picture.m = [46341, 46341, 0, -46341, 46341, 0, 0, 0, 0x4000_0000];
+            }
+            let mut f = File::new(vec![picture, first, second]);
+            f.movie = movie;
+            let (b, _, out) = edit(&f, |d| {
+                d.companion_groups[0].default = Some(tid(4));
+            });
+            let out = out.unwrap();
+            assert_eq!(out.len(), 2, "{movie:?} {angled}");
+            assert!(out
+                .iter()
+                .all(|c| c.field == HeaderField::Flags && c.track != tid(1)));
+            let after = apply(&b.file, &out, false);
+            assert_eq!(header(&after, 1), header(&b.file, 1));
+        }
+    }
+}
+
+#[test]
+fn a_movie_matrix_stops_any_picture_being_written() {
+    for movie in [mx(0x20000, 0, 0), mx(0x10000, 100, 0)] {
+        let mut f = inset_file();
+        f.movie = movie;
+        assert_eq!(edit(&f, move_inset).2, Err(Mp4WriteError::MovieMatrixSet));
+        let mut one = f.clone();
+        one.tracks[1].flags = 2;
+        assert_eq!(
+            edit(&one, clear_layout).2,
+            Err(Mp4WriteError::MovieMatrixSet)
+        );
+    }
+    // Changed after the file was read.
+    let (_, doc, p) = ready();
+    let mut newer = inset_file();
+    newer.movie = mx(0x20000, 0, 0);
+    assert_eq!(code(run(&newer.build(), &doc, &p)), "movie_matrix_set");
+}
+
+#[test]
+fn an_unchanged_layout_is_never_moved_to_the_canvas_corner() {
+    // Two angles at the same place, 100 pixels in from the left.
+    let mut one = Tk::video(1);
+    one.group = 1;
+    one.m = mx(0x10000, 100, 0);
+    let mut two = one.clone();
+    two.id = 2;
+    two.flags = 2;
+    let f = File::new(vec![one, two]);
+    let (_, p, out) = edit(&f, |d| {
+        d.alternate_groups[0].default = Some(tid(2));
+    });
+    assert!(matches!(p.layout, LayoutAction::Write(_)));
+    assert_eq!(out, Err(Mp4WriteError::DifferenceNotAccepted));
+}
+
+#[test]
+fn a_view_left_with_nothing_switched_on_is_refused() {
+    // The inset marked "not chosen by itself" while the layout still shows it.
+    let (_, _, out) = edit(&inset_file(), |d| {
+        d.tracks[1]
+            .labels
+            .get_or_insert_with(TrackLabels::new)
+            .default = Some(Stated::new(false, Provenance::Meedya));
+    });
+    assert_eq!(out, Err(Mp4WriteError::PlanContradictsDocument));
+
+    // A plan made before the layout was changed to show a switched-off one.
+    let mut f = inset_file();
+    f.tracks[1].flags = 2;
+    let b = f.build();
+    let (mut doc, facts) = read(&b);
+    let mut p = plan(&doc, &facts);
+    p.layout = LayoutAction::Write(doc.compositions[0].id.clone());
+    p.not_automatic = vec![tid(2)];
+    let mut v = View::new(ViewSource::Track(tid(2)), rect(0, 0, 960, 540));
+    v.fit = Fit::Stretch;
+    doc.compositions[0].views.push(v);
+    assert!(matches!(
+        code(run(&b, &doc, &p)),
+        "plan_contradicts_document" | "plan_invalid"
+    ));
+}
+
+#[test]
+fn a_group_view_needs_its_group_stored() {
+    let f = File::new(vec![Tk::video(1), Tk::video(2)]);
+    let with = |provenance: Provenance| {
+        edit(&f, move |d| {
+            d.alternate_groups.push(AlternateGroup::new(
+                GroupId::new("angles").unwrap(),
+                provenance,
+                vec![tid(1), tid(2)],
+            ));
+            d.compositions[0].views.truncate(1);
+            d.compositions[0].views[0].source =
+                ViewSource::AlternateGroup(GroupId::new("angles").unwrap());
+        })
+        .2
+    };
+    let after = with(Provenance::Meedya).unwrap();
+    assert_eq!(
+        after
+            .iter()
+            .filter(|c| c.field == HeaderField::AlternateGroup)
+            .count(),
+        2
+    );
+    assert_eq!(
+        with(Provenance::Unknown),
+        Err(Mp4WriteError::PlanContradictsDocument)
+    );
+}
+
+#[test]
+fn no_layout_with_a_copied_layout_is_refused() {
+    let (b, doc, mut p) = ready();
+    p.layout = LayoutAction::None;
+    let p = OutputPlan::from_json(p.to_json().unwrap().as_bytes()).unwrap();
+    assert_eq!(code(run(&b, &doc, &p)), "plan_contradicts_document");
+}
+
+#[test]
+fn a_new_sound_group_is_refused() {
+    let f = File::new(vec![Tk::video(1), Tk::inset(2), Tk::sound(3), {
+        let mut s = Tk::sound(4);
+        s.flags = 2;
+        s
+    }]);
+    let (_, _, out) = edit(&f, |d| {
+        move_inset(d);
+        let mut g = AlternateGroup::new(
+            GroupId::new("sounds").unwrap(),
+            Provenance::Meedya,
+            vec![tid(3), tid(4)],
+        );
+        g.default = Some(tid(3));
+        d.companion_groups.push(g);
+    });
+    assert_eq!(out.unwrap_err().code(), "needs_remux");
+}
+
+#[test]
+fn a_chosen_sound_outside_the_movie_is_refused() {
+    for flags in [0u32, 4] {
+        let mut first = Tk::sound(3);
+        first.group = 1;
+        let mut second = Tk::sound(4);
+        second.group = 1;
+        second.flags = flags;
+        let f = File::new(vec![Tk::video(1), first, second]);
+        let (_, p, out) = edit(&f, |d| {
+            d.companion_groups[0].default = Some(tid(4));
+        });
+        assert!(!p.not_automatic.contains(&tid(4)));
+        assert_eq!(out.unwrap_err().code(), "needs_remux", "{flags}");
+    }
+}
+
+#[test]
+fn a_chosen_picture_is_put_in_the_movie() {
+    let mut second = Tk::video(2);
+    second.flags = 4;
+    let b = File::new(vec![Tk::video(1), second]).build();
+    let (doc, facts) = read(&b);
+    let mut o = options();
+    o.mode = OutputMode::AlternatesOnly;
+    o.main_video = Some(tid(2));
+    let p = plan_output(&doc, &facts, &Target::new(facts.container.clone()), &o).unwrap();
+    assert!(p.can_proceed(), "{:?}", p.blockers);
+    let after = apply(&b.file, &run(&b, &doc, &p).unwrap(), false);
+    assert_eq!(header(&after, 2).flags, 7);
+    assert_eq!(header(&after, 1).flags & 1, 0);
+}
+
+#[test]
+fn a_long_file_type_box_is_refused_before_it_is_copied() {
+    let (b, doc, p) = ready();
+    let brands = |n: usize| {
+        let mut c = b"isom   ".to_vec();
+        c.extend(b"isom".repeat(n));
+        bx(b"ftyp", &c, true)
+    };
+    let call = |ftyp: Vec<u8>| plan_mp4_changes(&ftyp, &b.moov, b.moov_offset, &doc, &p);
+    assert!(call(brands(1024)).is_ok());
+    assert_eq!(code(call(brands(1025))), "file_type_box_too_large");
+}
+
+#[test]
+fn a_fragmented_movie_changes_only_header_fields() {
+    let mut b = inset_file().build();
+    let mut inner = b.moov[8..].to_vec();
+    inner.extend(bx(b"mvex", &bx(b"trex", &[0u8; 24], false), false));
+    let moov = bx(b"moov", &inner, false);
+    b.file = [b.ftyp.clone(), moov.clone(), bx(b"moof", &[0u8; 16], false)].concat();
+    b.moov = moov;
+    assert!(read_layout(&b.file).unwrap().fragmented);
+    let (mut doc, facts) = read(&b);
+    move_inset(&mut doc);
+    let out = run(&b, &doc, &plan(&doc, &facts)).unwrap();
+    let after = apply(&b.file, &out, false);
+    assert_eq!(header(&after, 2).matrix, mx(0x8000, 0, 0));
+    assert_eq!(apply(&after, &out, true), b.file);
+}
+
+#[test]
+fn quarter_turns_are_written_and_read_back() {
+    for turn in [Rotation::Rotate90, Rotation::Rotate270] {
+        let (b, _, out) = edit(&inset_file(), |d| {
+            let v = &mut d.compositions[0].views[1];
+            assert_eq!(v.source, ViewSource::Track(tid(2)));
+            v.rect = rect(0, 0, 540, 960);
+            v.rotation = turn;
+        });
+        let after = apply(&b.file, &out.unwrap(), false);
+        let m = header(&after, 2).matrix;
+        let s = if turn == Rotation::Rotate90 { 1 } else { -1 };
+        assert_eq!((m[0], m[1], m[3], m[4]), (0, s * 0x8000, -s * 0x8000, 0));
+        let again = read(&Built {
+            file: after,
+            ftyp: b.ftyp.clone(),
+            moov: b.moov.clone(),
+            moov_offset: b.moov_offset,
+        })
+        .0;
+        let v = &again.compositions[0].views[1];
+        assert_eq!((v.rect, v.rotation), (rect(0, 0, 540, 960), turn));
+    }
 }
 
 #[test]
@@ -577,6 +846,11 @@ fn flag_eight_is_refused_outside_quicktime() {
     let (b, _, out) = edit(&f, move_inset);
     let after = apply(&b.file, &out.unwrap(), false);
     assert_eq!(header(&after, 2).flags, 0xB);
+
+    // A picture whose matrix and size stay is not in the way.
+    let mut other = inset_file();
+    other.tracks[0].flags = 0xB;
+    assert!(edit(&other, move_inset).2.is_ok());
 
     // On a sound track, or with nothing to write, it does not matter.
     let mut f = inset_file();
@@ -881,6 +1155,8 @@ fn codes_are_fixed() {
         E::CompressedMovieHeader,
         E::UnreadableFile,
         E::BadMovieHeader,
+        E::MovieMatrixSet,
+        E::FileTypeBoxTooLarge,
         E::BadTrackHeader,
         E::BadTrackNumber,
         E::TracksDiffer,
@@ -906,6 +1182,8 @@ fn codes_are_fixed() {
             "compressed_movie_header",
             "unreadable_file",
             "bad_movie_header",
+            "movie_matrix_set",
+            "file_type_box_too_large",
             "bad_track_header",
             "bad_track_number",
             "tracks_differ",
@@ -926,7 +1204,6 @@ fn codes_are_fixed() {
         HeaderField::Matrix,
         HeaderField::Width,
         HeaderField::Height,
-        HeaderField::MovieMatrix,
     ];
     assert_eq!(
         fields.map(|f| f.code()),
@@ -936,8 +1213,7 @@ fn codes_are_fixed() {
             "alternate_group",
             "matrix",
             "width",
-            "height",
-            "movie_matrix"
+            "height"
         ]
     );
 }
@@ -980,9 +1256,6 @@ fn apply_read_translate_gives_the_planned_layout() {
         let mut f = File::new(tracks);
         f.moov_last = rng.next(2) == 1;
         f.mvhd_version = rng.next(2) as u8;
-        if rng.next(2) == 1 {
-            f.movie = mx(0x10000, rng.next(50) as i32, rng.next(50) as i32);
-        }
         let mut wanted = Vec::new();
         for n in 1..=count {
             // The first view fills the canvas, so MP4 can keep the canvas.

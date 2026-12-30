@@ -9,10 +9,19 @@
 //!
 //! **Only fixed-size header fields change**, so no box changes size and no
 //! file position moves: in each `tkhd` the flag bits `0x1` and `0x2`, the
-//! layer, the alternates number, the matrix, the width and the height, and in
-//! `mvhd` the matrix. Every other byte stays. Sound, subtitle and other
-//! tracks only ever have bit `0x1` or their alternates number changed. Flag
-//! bits `0x4`, `0x8` and unknown bits are never changed.
+//! layer, the alternates number, the matrix, the width and the height. Every
+//! other byte stays, **including the movie (`mvhd`) matrix**. Sound, subtitle
+//! and other tracks only ever have flag bit `0x1` changed: a change to their
+//! groups, or switching one on that is not marked in the movie (bit `0x2`),
+//! is refused. Flag bits `0x4`, `0x8` and unknown bits are never changed.
+//!
+//! **Pictures are left alone** when the document's pictures, groups and
+//! layouts are those read from the file and no picture is switched on or off:
+//! a change to the sound then changes no picture byte. Otherwise the movie
+//! matrix must be the "no change" matrix (the document keeps no record of it,
+//! so this code cannot tell whether it changed after the file was read), and a
+//! picture the written layout does not show keeps its matrix unless the plan
+//! allows its loss.
 //!
 //! **When unsure, refuse.** Anything that would need a size change (edit
 //! lists, languages, titles, links, another timescale, new or dropped tracks,
@@ -29,13 +38,13 @@
 //!
 //! **Flag `0x8`** means "in poster" in QuickTime and, said from second-hand
 //! text of ISO 14496-12 (NOT CONFIRMED), "width and height are only a shape,
-//! not pixels". In a file that is not QuickTime, a picture with this bit is
-//! never positioned. No player was tested.
+//! not pixels". In a file that is not QuickTime, the matrix and size of a
+//! picture with this bit are never changed. No player was tested.
 
 use crate::capability::{Container, CAPABILITY_VERSION};
 use crate::id::{CompositionId, GroupId, TrackId};
-use crate::isobmff::{read_layout, MAX_BOXES};
-use crate::labels::TrackLabels;
+use crate::isobmff::{read_layout, MAX_BOXES, MAX_COMPATIBLE_BRANDS};
+use crate::labels::{CompanionKind, TrackLabels};
 use crate::model::{VideoPresentation, ViewSource};
 use crate::mp4_links::translate_layout_with_links;
 use crate::mp4_translate::{plan_headers, Difference, PlannedHeader};
@@ -66,8 +75,6 @@ pub enum HeaderField {
     Width,
     /// The height of a `tkhd`.
     Height,
-    /// The matrix of the `mvhd`.
-    MovieMatrix,
 }
 
 impl HeaderField {
@@ -80,7 +87,6 @@ impl HeaderField {
             Self::Matrix => "matrix",
             Self::Width => "width",
             Self::Height => "height",
-            Self::MovieMatrix => "movie_matrix",
         }
     }
 }
@@ -98,8 +104,8 @@ pub struct ByteChange {
     pub new_bytes: Vec<u8>,
     /// Which field.
     pub field: HeaderField,
-    /// The track; `None` for the movie header.
-    pub track: Option<TrackId>,
+    /// The track.
+    pub track: TrackId,
 }
 
 /// Why nothing may be written.
@@ -119,6 +125,10 @@ pub enum Mp4WriteError {
     /// The bytes given are not one whole `ftyp` box.
     #[error("there is no file type box")]
     NoFileTypeBox,
+    /// The `ftyp` box is longer than one with
+    /// [`MAX_COMPATIBLE_BRANDS`] brands.
+    #[error("the file type box is too large")]
+    FileTypeBoxTooLarge,
     /// The bytes given hold no `moov` box.
     #[error("there is no movie box")]
     NoMovieBox,
@@ -138,6 +148,10 @@ pub enum Mp4WriteError {
     /// length.
     #[error("the movie header is not one this can change")]
     BadMovieHeader,
+    /// The movie matrix is not the "no change" matrix and a picture would be
+    /// written.
+    #[error("the movie matrix moves every picture, so none can be written")]
+    MovieMatrixSet,
     /// A `tkhd` is missing, repeated, of an unknown version or the wrong
     /// length.
     #[error("a track header is not one this can change")]
@@ -187,12 +201,14 @@ impl Mp4WriteError {
             Self::PlanInvalid => "plan_invalid",
             Self::WrongContainer => "wrong_container",
             Self::NoFileTypeBox => "no_file_type_box",
+            Self::FileTypeBoxTooLarge => "file_type_box_too_large",
             Self::NoMovieBox => "no_movie_box",
             Self::MovieBoxRepeated => "movie_box_repeated",
             Self::MovieBoxTooLarge => "movie_box_too_large",
             Self::CompressedMovieHeader => "compressed_movie_header",
             Self::UnreadableFile => "unreadable_file",
             Self::BadMovieHeader => "bad_movie_header",
+            Self::MovieMatrixSet => "movie_matrix_set",
             Self::BadTrackHeader => "bad_track_header",
             Self::BadTrackNumber => "bad_track_number",
             Self::TracksDiffer => "tracks_differ",
@@ -261,7 +277,6 @@ struct TrackAt {
 }
 
 struct Positions {
-    movie_matrix: usize,
     tracks: Vec<TrackAt>,
 }
 
@@ -296,8 +311,7 @@ fn positions(moov: &[u8]) -> Result<Positions, Mp4WriteError> {
     let (Some(mvhd), None) = (mvhds.next(), mvhds.next()) else {
         return Err(E::BadMovieHeader);
     };
-    let version = version_of(moov, mvhd, 108, 120).ok_or(E::BadMovieHeader)?;
-    let movie_matrix = mvhd.start + (mvhd.header - 8) + if version == 0 { 44 } else { 56 };
+    version_of(moov, mvhd, 108, 120).ok_or(E::BadMovieHeader)?;
 
     let mut tracks: Vec<TrackAt> = Vec::new();
     let mut numbers = HashSet::new();
@@ -333,10 +347,7 @@ fn positions(moov: &[u8]) -> Result<Positions, Mp4WriteError> {
             height: base + width + 4,
         });
     }
-    Ok(Positions {
-        movie_matrix,
-        tracks,
-    })
+    Ok(Positions { tracks })
 }
 
 // ------------------------------------------------------------------ changes
@@ -354,7 +365,7 @@ impl Changes<'_> {
         at: usize,
         new: &[u8],
         field: HeaderField,
-        track: Option<&TrackId>,
+        track: &TrackId,
     ) -> Result<(), Mp4WriteError> {
         let old = self
             .moov
@@ -370,7 +381,7 @@ impl Changes<'_> {
                 old_bytes: old.to_vec(),
                 new_bytes: new.to_vec(),
                 field,
-                track: track.cloned(),
+                track: track.clone(),
             });
         }
         Ok(())
@@ -395,7 +406,10 @@ fn fixed_labels(labels: Option<&TrackLabels>) -> TrackLabels {
 struct Matched<'a> {
     id: TrackId,
     video: bool,
+    /// `None` for a picture.
+    kind: Option<CompanionKind>,
     header: &'a Mp4TrackHeader,
+    /// Switched off in the file as read (not in the edited document).
     file_off: bool,
     at: TrackAt,
 }
@@ -443,8 +457,9 @@ fn match_tracks<'a>(
         out.push(Matched {
             id: t.id.clone(),
             video: true,
+            kind: None,
             header,
-            file_off: file_off_video(t),
+            file_off: file_off_video(r),
             at: at(&t.native_id)?,
         });
     }
@@ -464,8 +479,9 @@ fn match_tracks<'a>(
         out.push(Matched {
             id: t.id.clone(),
             video: false,
+            kind: Some(t.kind),
             header,
-            file_off: file_off_companion(t),
+            file_off: file_off_companion(r),
             at: at(&t.native_id)?,
         });
     }
@@ -549,6 +565,30 @@ fn group_numbers(
     Ok(numbers)
 }
 
+/// The tracks a view may show.
+fn view_members<'a>(doc: &'a VideoPresentation, source: &'a ViewSource) -> Vec<&'a TrackId> {
+    match source {
+        ViewSource::Track(t) => vec![t],
+        ViewSource::AlternateGroup(g) => doc
+            .alternate_groups
+            .iter()
+            .find(|x| &x.id == g)
+            .map(|x| x.members.iter().collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// An allowed loss on this picture that names its matrix.
+fn matrix_loss_allowed(plan: &OutputPlan, track: &TrackId) -> bool {
+    let item = ItemRef::Track(track.clone());
+    plan.losses.iter().any(|l| {
+        l.item == item
+            && l.code == LossCode::TrackFieldLost
+            && l.allowed_by.is_some()
+            && l.detail.iter().any(|d| d == "matrix")
+    })
+}
+
 /// The headers for the composition, every difference accepted by the plan.
 fn headers_for(
     doc: &VideoPresentation,
@@ -590,15 +630,21 @@ fn headers_for(
         .ok_or(Mp4WriteError::PlanContradictsDocument)?;
     let mut taken: HashSet<i16> = HashSet::new();
     for view in &comp.views {
-        let members: Vec<&TrackId> = match &view.source {
-            ViewSource::Track(t) => vec![t],
-            ViewSource::AlternateGroup(g) => doc
+        let members = view_members(doc, &view.source);
+        // A group view needs its alternatives stored as alternatives.
+        if let ViewSource::AlternateGroup(g) = &view.source {
+            let stored = doc
                 .alternate_groups
                 .iter()
-                .find(|x| &x.id == g)
-                .map(|x| x.members.iter().collect())
-                .unwrap_or_default(),
-        };
+                .any(|x| &x.id == g && x.provenance.is_actionable())
+                && carried(plan, &ItemRef::AlternateGroup(g.clone()));
+            let shared: HashSet<Option<i16>> =
+                members.iter().map(|t| numbers.get(*t).copied()).collect();
+            if !stored || shared.len() != 1 || matches!(shared.iter().next(), Some(None | Some(0)))
+            {
+                return Err(Mp4WriteError::PlanContradictsDocument);
+            }
+        }
         let mine: HashSet<i16> = members
             .iter()
             .filter_map(|t| numbers.get(*t).copied())
@@ -639,6 +685,11 @@ pub fn plan_mp4_changes(
         return Err(E::NeedsRemux {
             what: "a new track",
         });
+    }
+    // A 16-byte box header, the major brand and version, and the brands.
+    // Checked before `ftyp` is copied.
+    if ftyp.len() > 16 + 8 + 4 * MAX_COMPATIBLE_BRANDS {
+        return Err(E::FileTypeBoxTooLarge);
     }
     match boxes(ftyp, 0, ftyp.len()).as_deref() {
         Some([f]) if f.kind == *b"ftyp" => {}
@@ -702,102 +753,173 @@ pub fn plan_mp4_changes(
             }
             return Ok(Vec::new());
         }
-        LayoutAction::Write(c) => Some(c),
-        LayoutAction::None => None,
+        LayoutAction::Write(c) => {
+            if !carried(plan, &ItemRef::Composition(c.clone())) {
+                return Err(E::PlanContradictsDocument);
+            }
+            Some(c)
+        }
+        LayoutAction::None => {
+            // It would undo a layout the plan says it keeps.
+            if plan
+                .items
+                .iter()
+                .any(|i| matches!(&i.item, ItemRef::Composition(c) if carried(plan, &ItemRef::Composition(c.clone()))))
+            {
+                return Err(E::PlanContradictsDocument);
+            }
+            None
+        }
     };
+    if tracks.iter().any(|t| !t.video && renumbered(t)) {
+        return Err(E::NeedsRemux {
+            what: "a change to a sound or subtitle group",
+        });
+    }
+
+    let pictures_untouched = doc.compositions == read.compositions
+        && doc.alternate_groups == read.alternate_groups
+        && tracks.iter().all(|t| !t.video || off(t) == t.file_off)
+        && match composition {
+            // The layout the reader would choose for this file.
+            Some(c) => match &read.default_composition {
+                Some(d) => d == c,
+                None => matches!(read.compositions.as_slice(), [only] if &only.id == c),
+            },
+            None => read.compositions.is_empty(),
+        };
+    if !pictures_untouched && layout.movie.matrix != Mp4TrackHeader::IDENTITY_MATRIX {
+        return Err(E::MovieMatrixSet);
+    }
 
     let headers = match composition {
-        Some(c) => headers_for(doc, plan, c, &numbers)?,
-        None => Vec::new(),
+        Some(c) if !pictures_untouched => headers_for(doc, plan, c, &numbers)?,
+        _ => Vec::new(),
     };
+    let layout_as_read = composition.is_some_and(|c| {
+        let find = |d: &VideoPresentation| d.compositions.iter().find(|x| &x.id == c).cloned();
+        find(doc) == find(read)
+    });
     let quicktime = *container == Container::Mov;
+
+    // The new flags of every track.
+    let mut flags: Vec<u32> = tracks
+        .iter()
+        .map(|t| {
+            let mut flags = t.header.flags;
+            if t.video && pictures_untouched {
+                return flags;
+            }
+            let shown = headers.iter().any(|h| h.track == t.id);
+            if t.video && composition.is_some() {
+                // A picture the composition does not show is only switched off.
+                if shown {
+                    flags |= 0x3;
+                }
+                if !shown || off(t) {
+                    flags &= !0x1;
+                }
+            } else if off(t) {
+                flags &= !0x1;
+            } else {
+                flags |= 0x1;
+            }
+            flags
+        })
+        .collect();
+    // A track chosen (switched on, or left on while another of its kind is
+    // switched off) must be in the movie, or nothing plays.
+    let switched_off: Vec<Option<CompanionKind>> = tracks
+        .iter()
+        .zip(&flags)
+        .filter(|(t, f)| t.header.flags & 0x1 != 0 && **f & 0x1 == 0)
+        .map(|(t, _)| t.kind)
+        .collect();
+    for (t, f) in tracks.iter().zip(flags.iter_mut()) {
+        let chosen = *f & 0x1 != 0 && (t.header.flags & 0x1 == 0 || switched_off.contains(&t.kind));
+        if chosen && *f & 0x2 == 0 {
+            if !t.video {
+                return Err(E::NeedsRemux {
+                    what: "a sound or subtitle track outside the movie",
+                });
+            }
+            *f |= 0x2;
+        }
+    }
+
+    // Every view must still have something to show.
+    if let Some(c) = composition {
+        let comp = doc
+            .compositions
+            .iter()
+            .find(|x| &x.id == c)
+            .ok_or(E::PlanContradictsDocument)?;
+        for view in &comp.views {
+            let members = view_members(doc, &view.source);
+            if !tracks
+                .iter()
+                .zip(&flags)
+                .any(|(t, f)| members.contains(&&t.id) && f & 0x3 == 0x3)
+            {
+                return Err(E::PlanContradictsDocument);
+            }
+        }
+    }
+
     let mut changes = Changes {
         moov,
         offset: moov_offset,
         list: Vec::new(),
     };
-    for t in &tracks {
-        let header = headers.iter().find(|h| h.track == t.id);
-        let positioned = t.video && (composition.is_none() || header.is_some());
-        if positioned && !quicktime && t.header.flags & 0x8 != 0 {
-            return Err(E::SizeMayNotBePixels);
-        }
-        let mut flags = t.header.flags;
-        match (t.video, composition.is_some(), header) {
-            // A picture the composition does not show is only switched off.
-            (true, true, None) => flags &= !0x1,
-            (true, true, Some(_)) => {
-                flags |= 0x3;
-                if off(t) {
-                    flags &= !0x1;
-                }
-            }
-            _ => {
-                if off(t) {
-                    flags &= !0x1;
-                } else {
-                    flags |= 0x1;
-                }
-            }
-        }
-        let id = Some(&t.id);
+    for (t, flags) in tracks.iter().zip(&flags) {
+        let id = &t.id;
         changes.put(
             t.at.flags,
             &flags.to_be_bytes()[1..],
             HeaderField::Flags,
             id,
         )?;
-        if let Some(h) = header {
-            changes.put(t.at.layer, &h.layer.to_be_bytes(), HeaderField::Layer, id)?;
-        } else if positioned {
-            changes.put(t.at.layer, &0i16.to_be_bytes(), HeaderField::Layer, id)?;
+        if !t.video || pictures_untouched {
+            continue;
         }
-        // A picture not shown keeps every byte but its switch.
-        if t.video && composition.is_some() && header.is_none() {
+        let header = headers.iter().find(|h| h.track == t.id);
+        // A picture the composition does not show keeps every other byte.
+        if composition.is_some() && header.is_none() {
             if renumbered(t) {
                 return Err(E::PlanContradictsDocument);
             }
-        } else {
-            let n = numbers
-                .get(&t.id)
-                .copied()
-                .unwrap_or(t.header.alternate_group);
-            changes.put(
-                t.at.group,
-                &n.to_be_bytes(),
-                HeaderField::AlternateGroup,
-                id,
-            )?;
+            continue;
         }
-        if let Some(h) = header {
-            changes.put(
-                t.at.matrix,
-                &matrix_bytes(&h.matrix),
-                HeaderField::Matrix,
-                id,
-            )?;
-            changes.put(t.at.width, &h.width.to_be_bytes(), HeaderField::Width, id)?;
-            changes.put(
-                t.at.height,
-                &h.height.to_be_bytes(),
-                HeaderField::Height,
-                id,
-            )?;
-        } else if positioned {
-            changes.put(
-                t.at.matrix,
-                &matrix_bytes(&Mp4TrackHeader::IDENTITY_MATRIX),
-                HeaderField::Matrix,
-                id,
-            )?;
+        let n = numbers
+            .get(&t.id)
+            .copied()
+            .unwrap_or(t.header.alternate_group);
+        changes.put(
+            t.at.group,
+            &n.to_be_bytes(),
+            HeaderField::AlternateGroup,
+            id,
+        )?;
+        let layer = header.map_or(0, |h| h.layer);
+        changes.put(t.at.layer, &layer.to_be_bytes(), HeaderField::Layer, id)?;
+        let matrix = header.map_or(Mp4TrackHeader::IDENTITY_MATRIX, |h| h.matrix);
+        let (width, height) =
+            header.map_or((t.header.width, t.header.height), |h| (h.width, h.height));
+        // Only a layout that differs from the file's own asks for a new
+        // matrix (the file's own can still differ here, by being moved to
+        // start at the canvas corner).
+        let asked = header.is_some() && !layout_as_read;
+        if !asked && matrix != t.header.matrix && !matrix_loss_allowed(plan, id) {
+            return Err(E::DifferenceNotAccepted);
         }
+        let resized = (width, height) != (t.header.width, t.header.height);
+        if !quicktime && t.header.flags & 0x8 != 0 && (matrix != t.header.matrix || resized) {
+            return Err(E::SizeMayNotBePixels);
+        }
+        changes.put(t.at.matrix, &matrix_bytes(&matrix), HeaderField::Matrix, id)?;
+        changes.put(t.at.width, &width.to_be_bytes(), HeaderField::Width, id)?;
+        changes.put(t.at.height, &height.to_be_bytes(), HeaderField::Height, id)?;
     }
-    changes.put(
-        found.movie_matrix,
-        &matrix_bytes(&Mp4TrackHeader::IDENTITY_MATRIX),
-        HeaderField::MovieMatrix,
-        None,
-    )?;
     let mut list = changes.list;
     list.sort_by_key(|c| c.file_offset);
     Ok(list)

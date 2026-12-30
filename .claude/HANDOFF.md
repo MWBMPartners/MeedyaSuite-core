@@ -16,7 +16,7 @@
 
 ### Sidecar plan, step 8: MP4/MOV byte calculation (2026-12-30, branch `work/140-lane-mp4-bytes`, not yet reviewed)
 
-`meedya-composition` feature `mp4-write`, module `mp4_write` (`plan_mp4_changes`): works out which header bytes must change; saves nothing. Measured on macOS: 1506 / 1932 (`--all-features`), 0 failing; Linux 1498 / 1924 worked out (macOS minus 8); CI has not run on this branch. **Needs its own Opus review.** For step 10: the caller must make sure the file has exactly one `moov`, and add the `meedya-core` feature. For steps 11 and 14: the writer accepts only the reader's track identifiers (`track-<number>`), so a document carried from a record with other identifiers is refused.
+`meedya-composition` feature `mp4-write`, module `mp4_write` (`plan_mp4_changes`): works out which header bytes must change; saves nothing. **The step 8 review findings are fixed (not yet re-reviewed).** The movie matrix is never changed (a non-identity one refuses any picture write); plan part 2.3 is corrected. Measured on macOS: 1506 / 1945 (`--all-features`), 0 failing; Linux 1498 / 1937 worked out (macOS minus 8); CI has not run on this branch. Follow-ups needing `output_rules`: adding or removing a sound or subtitle group is refused; subtitles do not follow a changed canvas; removing a layout from placed pictures is refused without a recorded loss. For step 10: the caller must make sure the file has exactly one `moov`.
 
 ### Lanes merged (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`, not yet reviewed)
 

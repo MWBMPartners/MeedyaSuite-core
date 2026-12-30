@@ -27,7 +27,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-sidecar`](crates/meedya-sidecar) | **Provisional** reader and writer for the draft `.meedyameta` companion file (issue #140; decision D-059). So far only the strict JSON scanner, the ordered value it returns and the reason codes: it does not yet read a manifest or touch the disk. Opt-in `sidecar` feature of `meedya-core`. | Provisional | 22 |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1498 tests passing** (1924 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1506 / 1932; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
+**Total: 1498 tests passing** (1937 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1506 / 1945; macOS runs 8 more tests that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -35,7 +35,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1498 tests; 1924 with --all-features)
+# Run the full test suite (1498 tests; 1937 with --all-features)
 cargo test --workspace
 
 # Build a single crate

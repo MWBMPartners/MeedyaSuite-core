@@ -20,7 +20,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
   Codex's review of revision 11 (`cd3ca07..0e43b14`); commits after `0e43b14` are not yet
   reviewed. See `.claude/HANDOFF.md` §0.0.
 - 2026-12-30, branch `work/140-lane-model`: step 1 of `docs/plans/issue-140-170-171-plan.md` (model fixes in `meedya-composition`) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
-- 2026-12-30, branch `work/140-lane-mp4-bytes`: step 8 (MP4/MOV byte calculation, `mp4_write`) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
+- 2026-12-30, branch `work/140-lane-mp4-bytes`: step 8 (MP4/MOV byte calculation, `mp4_write`) is built; its review findings are fixed, not yet re-reviewed. See `.claude/HANDOFF.md` §0.
 - Full status board and open questions: `.claude/HANDOFF.md` §0.
 
 `.meedyameta` work (issues #140, #170, #171; plan `docs/plans/issue-140-170-171-plan.md`): see
