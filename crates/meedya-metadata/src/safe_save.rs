@@ -327,7 +327,7 @@ impl Stamp {
 /// anything else (companion files only). A time and a length do not show
 /// every change: some drives keep coarse times or none that cannot be put
 /// back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Content {
     pub(crate) size: u64,
     pub(crate) sha256: [u8; 32],
@@ -781,14 +781,9 @@ impl Target {
         self.changed = Some(seen);
     }
 
-    /// From now on, also compare the file's content before it is replaced,
-    /// and again before every name of it is.
+    /// From now on, also compare the file's content before it is replaced.
     pub(crate) fn expect_content(&mut self, content: Content) {
         self.content = Some(content);
-    }
-
-    pub(crate) fn expected_content(&self) -> Option<Content> {
-        self.content
     }
 
     /// For a named target: the name must still be the file that was opened.
@@ -821,20 +816,24 @@ impl Target {
             self.changed
                 .is_none_or(|seen| change_time(&self.real).is_ok_and(|now| now == seen))
         };
+        // The content first: reading it takes as long as the file is big, and
+        // whatever happens meanwhile must be seen by the checks after it.
+        if let Some(content) = self.content {
+            let same = companion::holds_content(&self.real, content)
+                .map_err(|e| io_error(&self.given, "read the file again", e))?;
+            if !same {
+                return Err(SaveError::Changed {
+                    path: self.given.clone(),
+                });
+            }
+            fault::at(Step::Hashed)
+                .map_err(|e| io_error(&self.given, "look at the file again", e))?;
+        }
+        // Name, identity, length, times and link count last: only the rename
+        // follows.
         self.check_name()?;
         match stamp(&self.real) {
-            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => {
-                let same = self
-                    .content
-                    .map_or(Ok(true), |c| companion::holds_content(&self.real, c))
-                    .map_err(|e| io_error(&self.given, "read the file again", e))?;
-                match same {
-                    true => Ok(()),
-                    false => Err(SaveError::Changed {
-                        path: self.given.clone(),
-                    }),
-                }
-            }
+            Ok(now) if now == (self.stamp, self.live_links()) && same_change_time() => Ok(()),
             Ok(_) => Err(SaveError::Changed {
                 path: self.given.clone(),
             }),
@@ -850,18 +849,26 @@ fn is_name_of(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
 }
 
 /// [`may_write`] for a name that must not be followed or waited for.
-fn may_write_named(real: &Path, given: &Path) -> Result<(), SaveError> {
-    match companion::open_named(real, true) {
-        Ok(_) => Ok(()),
-        // A link or a pipe put there since the last look.
-        Err(_) if !is_plain_file(real).unwrap_or(false) => {
-            Err(SaveError::Changed { path: given.into() })
+pub(crate) fn may_write_named(real: &Path, given: &Path) -> Result<(), SaveError> {
+    let changed = || SaveError::Changed { path: given.into() };
+    let failed = |e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            SaveError::ReadOnly { path: given.into() }
         }
-        Err(e) => Err(match e.kind() {
-            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-                SaveError::ReadOnly { path: given.into() }
-            }
-            _ => io_error(given, "open the file", e),
+        _ => io_error(given, "open the file", e),
+    };
+    match companion::open_named(real, true) {
+        // A pipe can be opened for both, so ask what was opened.
+        Ok(file) => match file.metadata() {
+            Ok(m) if m.is_file() => Ok(()),
+            Ok(_) => Err(changed()),
+            Err(e) => Err(failed(e)),
+        },
+        Err(open) => Err(match is_plain_file(real) {
+            // A link or a pipe put there since the last look, or nothing.
+            Ok(false) => changed(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => changed(),
+            _ => failed(open),
         }),
     }
 }
@@ -950,9 +957,16 @@ fn save_with_copy(
     access_rules::check_before_copying(&original, &target.real, &still_the_original, folder)
         .map_err(|reason| target.refusal(&reason))?;
 
-    // The system's copy opens by name, so look again just before it.
-    target.check_name()?;
-    copy(&target.real, temp.path()).map_err(|e| io_error(path, "copy the file", e))?;
+    // A companion file is copied from the handle already open and checked, so
+    // that nothing put at its name meanwhile is followed or waited for.
+    if target.named {
+        target.check_name()?;
+        step(Step::Copying, "copy the file")?;
+        copy_open_file(&original, &target.real, temp.path())
+    } else {
+        copy(&target.real, temp.path())
+    }
+    .map_err(|e| io_error(path, "copy the file", e))?;
     step(Step::Copied, "copy the file")?;
 
     // Just after the copy exists, before a byte is changed in it: whatever
@@ -1083,6 +1097,10 @@ pub(crate) fn publish_copy(
         Ok(()) => flush_folder(folder),
         // The drive cannot replace a file in one step.
         Err(e) if cannot_replace(&e) && temp.path().exists() && target.real.exists() => {
+            // A companion file is never saved in two (decision D-070).
+            if target.named {
+                return Err(SaveError::NoOneStep { path: path.into() });
+            }
             replace_in_two_steps(target, temp, settings)?;
         }
         Err(e) => return Err(io_error(path, "swap the new file in", e)),
@@ -1103,6 +1121,92 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     // the creation time, extended attributes and access lists and takes no
     // extra space until written.
     std::fs::copy(from, to).map(|_| ())
+}
+
+/// Copy the file open as `from` to the new name `to`. On macOS a clone, as
+/// [`copy_file`] makes, where the drive can. The other details are put on by
+/// [`keep_details`] and `access_rules`.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn copy_open_file(from: &File, _name: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::io::Errno;
+        match rustix::fs::fclonefileat(from, rustix::fs::CWD, to, rustix::fs::CloneFlags::empty()) {
+            Ok(()) => return Ok(()),
+            // This drive cannot clone.
+            Err(Errno::NOTSUP | Errno::XDEV | Errno::INVAL) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    copy_open_bytes(from, to)
+}
+
+/// The content, and on macOS the extended attributes (on Linux
+/// [`keep_details`] carries those), into a new file only its owner may read.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn copy_open_bytes(mut from: &File, to: &Path) -> io::Result<()> {
+    use std::io::Seek;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    from.rewind()?;
+    io::copy(&mut from, &mut copy)?;
+    #[cfg(target_os = "macos")]
+    {
+        use xattr::FileExt;
+        match from.list_xattr() {
+            Ok(names) => {
+                for name in names {
+                    let Some(value) = from.get_xattr(&name)? else {
+                        continue;
+                    };
+                    match copy.set_xattr(&name, &value) {
+                        Ok(()) => {}
+                        // Ones only the system may set.
+                        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The system's copy, which keeps extra data streams, opens by name. So hold
+/// the file meanwhile in a way that stops its name being renamed, removed or
+/// given to anything else.
+#[cfg(windows)]
+fn copy_open_file(from: &File, name: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(name)?;
+    if fsx::identity_of(&held)? != fsx::identity_of(from)? {
+        return Err(io::Error::other("another file was given the name"));
+    }
+    std::fs::copy(name, to).map(|_| ())
+}
+
+/// `companion::open_named` refuses here, so this is not reached.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
+fn copy_open_file(_: &File, _: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Put the original's creation date on the copy (macOS and Windows).
@@ -1181,6 +1285,28 @@ mod tests {
     use super::*;
 
     const ORIGINAL: &[u8] = b"the original content";
+
+    /// Where a drive cannot clone, the copy made from the open file holds the
+    /// same content and (on macOS) extended attributes, and is private.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_copy_from_an_open_file_keeps_content_and_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Folder::new();
+        #[cfg(target_os = "macos")]
+        xattr::set(&f.file, "com.example.tag", b"kept").unwrap();
+        let open = File::open(&f.file).unwrap();
+        let to = f.file.with_file_name("copy");
+        copy_open_bytes(&open, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), ORIGINAL);
+        let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            xattr::get(&to, "com.example.tag").unwrap().as_deref(),
+            Some(&b"kept"[..])
+        );
+    }
 
     struct Folder {
         dir: tempfile::TempDir,

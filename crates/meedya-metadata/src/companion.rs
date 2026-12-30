@@ -12,13 +12,17 @@
 //!   *folder* on the way is followed, as the safe save does (decision D-069).
 //! - A file that no longer holds what the caller read is refused
 //!   ([`CompanionError::Changed`]): its length and SHA-256 are compared again
-//!   before the swap, and before each name of a hard-linked file is replaced.
-//!   A gap between that last comparison and the rename remains. Nothing is
-//!   retried here: the caller reads again, repeats its own change and tries
-//!   again.
+//!   before the swap, and then its name, identity, length, times and link
+//!   count, just before the rename. Nothing is retried here: the caller reads
+//!   again, repeats its own change and tries again.
 //! - Replacing an existing file is the ordinary safe save (`safe_save`): the
-//!   same lock, temporary copy, checks and swap, and every name of a
-//!   hard-linked file or none.
+//!   same lock, temporary copy, checks and swap. It is copied from the handle
+//!   already opened without following.
+//! - A file with more than one name (hard links) is read, but never written
+//!   ([`CompanionError::HardLinked`]), and neither is one on a drive that
+//!   cannot swap a file in one step ([`CompanionError::NoOneStep`]): a
+//!   companion file never uses the two-step or several-name save (decision
+//!   D-070).
 //! - Making a new file is `publish::publish_one`, which never overwrites. A
 //!   drive that can neither rename nor link without overwriting (exFAT and
 //!   FAT32 on macOS) needs the record store in [`PublishSettings::journal`],
@@ -28,10 +32,14 @@
 //! one atomic step.
 //!
 //! Limits:
-//! - A change made by a program that does not take this library's lock,
-//!   between the last comparison and the rename that follows it, cannot be
-//!   seen and is overwritten. Writers that use this library take the same
-//!   lock and are kept apart.
+//! - A change by a program that does not take this library's lock is
+//!   overwritten, and the write returns `Ok`, if it comes after the last look
+//!   at the name and details and before the rename; or if it comes while the
+//!   content is being compared, keeps the file, its length and its times, and
+//!   the drive keeps no change time (or, on Windows, the program puts that
+//!   back). A further name made in that last gap goes unnoticed too, and keeps
+//!   the old content. Writers that use this library take the same lock and are
+//!   kept apart.
 //! - A temporary left by a killed process carries the usual name, so clean-up
 //!   finds it. Because clean-up can only prove audio files whole, it keeps
 //!   (and reports) such a temporary while the companion file exists. It does
@@ -79,6 +87,20 @@ pub enum CompanionError {
     /// removed by someone else. Read it again before writing.
     #[error("{} changed since it was read; it was left as it is", path.display())]
     Changed { path: PathBuf },
+    /// The file has more than one name (hard links). Writing it would leave
+    /// the other names holding the old content, so it is not written.
+    #[error(
+        "{} has {names} names (hard links), so it was left as it is; \
+         remove the other names, or make a separate copy, and try again",
+        path.display()
+    )]
+    HardLinked { path: PathBuf, names: u64 },
+    /// The drive cannot swap a file in one step.
+    #[error(
+        "the drive holding {} cannot replace a file in one step, so it was left as it is",
+        path.display()
+    )]
+    NoOneStep { path: PathBuf },
     /// The app asked to stop.
     #[error("writing {} was cancelled; nothing was changed", path.display())]
     Cancelled { path: PathBuf },
@@ -115,6 +137,8 @@ impl CompanionError {
             Self::TooLarge { .. } => "too-large",
             Self::CloudOnly { .. } => "cloud-only",
             Self::Changed { .. } => "changed",
+            Self::HardLinked { .. } => "hard-linked",
+            Self::NoOneStep { .. } => "no-one-step",
             Self::Cancelled { .. } => "cancelled",
             Self::Write { .. } => "write-failed",
             Self::NotEnoughSpace { .. } => "not-enough-space",
@@ -131,6 +155,7 @@ impl From<SaveError> for CompanionError {
     fn from(error: SaveError) -> Self {
         match error {
             SaveError::Changed { path } => Self::Changed { path },
+            SaveError::NoOneStep { path } => Self::NoOneStep { path },
             SaveError::NotEnoughSpace { path } => Self::NotEnoughSpace { path },
             SaveError::ReadOnly { path } => Self::ReadOnly { path },
             SaveError::CloudOnly { path } => Self::CloudOnly { path },
@@ -374,11 +399,15 @@ fn replace(
     write: &mut dyn FnMut(&mut dyn Write) -> Result<(), String>,
 ) -> Result<(), CompanionError> {
     let changed = || CompanionError::Changed { path: path.into() };
+    let hard_linked = |names| CompanionError::HardLinked {
+        path: path.into(),
+        names,
+    };
     let gone = || matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
     // Of what stands at the name itself, never of what a link leads to.
     let named = match fsx::identity_at(path) {
         Ok(identity) => identity,
-        Err(_) if gone() => return Err(changed()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(changed()),
         Err(source) => {
             return Err(CompanionError::Io {
                 path: path.into(),
@@ -390,20 +419,22 @@ fn replace(
     fault::at(Step::Named).map_err(|e| io_error(path, "look at the file", e))?;
     let mut target = match Target::open_named(path, settings) {
         Ok(target) => target,
-        Err(_) if gone() => return Err(changed()),
+        Err(e) if is_not_found(&e) && gone() => return Err(changed()),
         Err(e) => return Err(e.into()),
     };
     // Another file may have been given the name since we looked.
     if target.stamp().identity != named {
         return Err(changed());
     }
+    if target.links() > 1 {
+        return Err(hard_linked(target.links()));
+    }
     // Noted before the content is compared, so that any change after this is
     // seen by the save's last check, even one that puts the time back.
     let seen =
         change_time(target.path()).map_err(|e| io_error(path, "read the file details", e))?;
     target.watch_change_time(seen);
-    // Compared again before every rename: not every drive keeps a change
-    // time, and a hard-linked file's names are replaced one by one.
+    // Compared again before the rename: not every drive keeps a change time.
     target.expect_content(Content { size, sha256 });
     match read_companion(target.path(), size) {
         Ok(Some(now)) if now.size == size && now.sha256 == sha256 => {}
@@ -443,17 +474,12 @@ fn replace(
             path: path.into(),
             reason,
         },
-        // The file was removed meanwhile, whichever step noticed it. The two
-        // errors kept say where a part-finished save stands.
-        (_, error)
-            if gone()
-                && !matches!(
-                    error,
-                    SaveError::Incomplete { .. } | SaveError::RecordMismatch { .. }
-                ) =>
-        {
-            changed()
-        }
+        // The file was removed meanwhile and that is what was noticed. Any
+        // other failure is reported as it is, with all it says (a temporary
+        // copy that could not be deleted, say).
+        (_, error) if is_not_found(&error) && gone() => changed(),
+        // Given a further name meanwhile.
+        (_, SaveError::Changed { .. }) if names(path) > 1 => hard_linked(names(path)),
         // Refused because the name was given to something else meanwhile.
         (_, SaveError::NotConfirmed { .. })
             if !fsx::identity_at(path).is_ok_and(|now| now == named) =>
@@ -462,6 +488,20 @@ fn replace(
         }
         (_, error) => error.into(),
     })
+}
+
+/// Whether the failure is that something was not there.
+fn is_not_found(error: &SaveError) -> bool {
+    matches!(error, SaveError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
+}
+
+/// How many names the ordinary file at this name has. 0: it cannot be told,
+/// or the name is not an ordinary file.
+fn names(path: &Path) -> u64 {
+    match fsx::link_kind(path) {
+        Ok(LinkKind::Plain) => safe_save::stamp(path).map_or(0, |(_, links)| links),
+        _ => 0,
+    }
 }
 
 /// Make a new file, never over anything.
@@ -510,9 +550,18 @@ fn create(
         });
     }
     at(Step::Verified, "check the temporary file")?;
+    // Either flag, set at any time up to here.
+    if settings.is_cancelled() || new_files.is_cancelled() {
+        return Err(CompanionError::Cancelled { path: path.into() });
+    }
+    // The record of a publish must still mean the same place in another
+    // process, started somewhere else. The final name is not followed.
+    let destination = std::path::absolute(folder_of(path))
+        .map_err(failed("find the folder"))?
+        .join(name);
     let mut publish = new_files.clone();
     publish.cancel = new_files.cancel.or(settings.cancel);
-    publish_one(temp.path(), path, &publish)?;
+    publish_one(temp.path(), &destination, &publish)?;
     Ok(())
 }
 
@@ -668,7 +717,12 @@ pub fn check_writable(
             if file.permissions().readonly() {
                 return Err(CompanionError::ReadOnly { path });
             }
-            safe_save::may_write(&path, &path)?;
+            let held = names(&path);
+            if held > 1 {
+                return Err(CompanionError::HardLinked { path, names: held });
+            }
+            fault::at(Step::Named).map_err(|e| io(&path, "look at the file", e))?;
+            safe_save::may_write_named(&path, &path)?;
             existing = file.len();
         }
         _ => {

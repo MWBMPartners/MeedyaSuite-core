@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Round 2 of review fixes, companion files (2026-12-30; built, **not yet re-reviewed**)
+
+Measured on macOS: 1525 / 1931 (`--all-features`), 0 failing, 3 ignored; Linux 1517 / 1923 worked out. A companion with several names, or on a drive that cannot swap in one step, is refused (D-070; the several-name changes of the last round in `hard_links.rs` are undone). Also: name and details are looked at after the content comparison; the copy is made from the open handle; a new file's record holds a full path; both cancel flags stop publishing; only "file gone" is reported as changed; `check_writable` does not follow or wait. The automatic-selection design choice below is still open.
+
 ### Review fixes on the merged branch (2026-12-30; built, **not yet re-reviewed**)
 
 Measured on macOS with these fixes: 1520 / 1926 (`--all-features`), 0 failing; Linux 1512 / 1918 worked out. Fixed from the Codex and Opus findings: companion content re-compared before every rename (also when an interrupted save is finished); no-follow, non-blocking opening of the companion name; `write_companion` and `check_writable` take `PublishSettings` (record store for exFAT/FAT32, checked on a real exFAT image); scanner capped at 4,000,000 values; removed-during-save is `changed`; D-069; view `id: null` refused, a view id no longer changes an output plan, `rebind` refuses MP4 and Matroska mixed in one asset.

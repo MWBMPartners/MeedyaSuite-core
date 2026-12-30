@@ -74,3 +74,4 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-059 | 2026-12-30 | [The `.meedyameta` reader and writer is a crate of its own, `meedya-sidecar`, with its own strict scanner](059-sidecar-crate-with-its-own-strict-scanner.md) | Current |
 | D-068 | 2026-12-30 | [The shared `.meedyameta` example files are copied into Core: the data only, with their origin and a checksum of each](068-shared-sidecar-example-files.md) | Current |
 | D-069 | 2026-12-30 | [A linked folder on the way to a companion file is followed, by the check as by the write; a link at the file's own name is not](069-companion-linked-folders-followed.md) | Current |
+| D-070 | 2026-12-30 | [A companion file with more than one name is read but never written, and is never saved in two steps](070-companion-with-several-names-refused.md) | Current |

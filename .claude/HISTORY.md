@@ -1199,3 +1199,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - Model: `id: null` refused; view ids ignored by output planning; `rebind` refuses mixed MP4 and Matroska schemes. AUTO-010 tie-breaks after `rebind` left open (design).
 - Each fix was reverted in a scratch copy and its test seen to fail.
 - Measured on macOS: 1520 default, 1926 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-30 — round 2 of companion review fixes (not yet re-reviewed)
+
+- D-070 (applied from principles): a companion with several names is read but never written, and is never saved in two steps. `hard_links.rs` is back to how it was before the last round.
+- `check_not_changed` compares content first, then name, identity, length, times and link count. The copy is made from the handle already open (macOS `fclonefileat`; on Windows the name is held while the system copies it).
+- Journalled creation records a full path; both cancel flags are read again before publishing; an error other than "not found" is no longer reported as `changed`; `check_writable` opens without following or waiting.
+- Each fix was undone in place and its test seen to fail. Measured on macOS: 1525 default, 1931 `--all-features`, 0 failing.

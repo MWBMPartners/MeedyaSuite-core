@@ -14,6 +14,12 @@ pub(crate) enum Step {
     /// A companion file has been looked at by name and is about to be opened
     /// for replacing.
     Named,
+    /// A companion file has been checked for the last time before it is
+    /// copied (from the handle already open).
+    Copying,
+    /// A companion file's content has been compared; its name, details and
+    /// link count are about to be looked at again.
+    Hashed,
     /// The temporary name is reserved; nothing has been copied.
     Reserved,
     /// The copy is made.

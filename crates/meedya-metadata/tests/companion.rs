@@ -301,16 +301,26 @@ fn permissions_are_kept_and_a_read_only_file_is_left() {
     assert_eq!(f.entries(), 1);
 }
 
-/// Another name of the file must never be left holding the old content, and
-/// without the app's folders it cannot be found.
+/// A file with more than one name is read, but never written: the other name
+/// would be left holding the old content (decision D-070).
 #[cfg(any(unix, windows))]
 #[test]
-fn a_file_with_another_name_is_not_split() {
+fn a_file_with_another_name_is_read_but_never_written() {
     let f = Folder::holding(b"old");
     std::fs::hard_link(&f.file, f.path("other")).unwrap();
-    let error = write(&f.file, &expected(&f.file), b"new").unwrap_err();
-    assert_eq!(error.code(), "save-refused", "{error}");
+    let want = expected(&f.file);
+    let error = write(&f.file, &want, b"new").unwrap_err();
+    assert_eq!(error.code(), "hard-linked", "{error}");
+    let checked = check_writable(
+        f.dir.path(),
+        f.file.file_name().unwrap(),
+        1,
+        &PublishSettings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(checked.code(), "hard-linked", "{checked}");
     assert_eq!(std::fs::read(&f.file).unwrap(), b"old");
+    assert_eq!(std::fs::read(f.path("other")).unwrap(), b"old");
     assert_eq!(f.entries(), 2);
 }
 

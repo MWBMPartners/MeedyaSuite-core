@@ -341,6 +341,11 @@ fn the_codes_are_fixed() {
         CompanionError::CloudOnly { path: path() },
         CompanionError::Cancelled { path: path() },
         CompanionError::Changed { path: path() },
+        CompanionError::HardLinked {
+            path: path(),
+            names: 2,
+        },
+        CompanionError::NoOneStep { path: path() },
         CompanionError::Write {
             path: path(),
             reason: String::new(),
@@ -364,6 +369,8 @@ fn the_codes_are_fixed() {
             "cloud-only",
             "cancelled",
             "changed",
+            "hard-linked",
+            "no-one-step",
             "write-failed",
             "not-enough-space",
             "read-only",
@@ -399,165 +406,239 @@ fn an_unseen_change_is_found_by_its_content() {
     }
 }
 
-#[derive(Default)]
-struct Links(RefCell<Vec<crate::LinkRecord>>);
-
-impl crate::LinkJournal for Links {
-    fn save(&self, record: &crate::LinkRecord) -> io::Result<()> {
-        let mut records = self.0.borrow_mut();
-        records.retain(|r| r.id() != record.id());
-        records.push(record.clone());
-        Ok(())
-    }
-    fn remove(&self, id: &str) -> io::Result<()> {
-        self.0.borrow_mut().retain(|r| r.id() != id);
-        Ok(())
-    }
-    fn records(&self) -> io::Result<Vec<crate::LinkRecord>> {
-        Ok(self.0.borrow().clone())
-    }
-}
-
-/// Write a hard-linked companion with `hook` acting as the other program.
-fn write_linked(
-    hook: impl FnMut(Step) -> io::Result<()> + 'static,
-    f: &Folder,
-    store: &Links,
-) -> Option<Result<(), CompanionError>> {
-    let settings = SaveSettings {
-        link_folders: vec![f.dir.path().to_path_buf()],
-        journal: Some(store),
-        ..Default::default()
-    };
-    let expected = f.expected();
-    fault::with(hook, || {
-        write_companion(
-            &f.file,
-            &expected,
-            &settings,
-            &PublishSettings::default(),
-            &mut put_new,
-        )
-    })
-}
-
-fn linked() -> (Folder, PathBuf) {
+/// A drive that cannot swap a file in one step: a companion file is not saved
+/// in two, even with a record store and two-step saving allowed.
+#[test]
+fn a_drive_without_a_one_step_swap_is_refused() {
     let f = Folder::new();
-    let other = f.file.with_file_name("other");
-    std::fs::hard_link(&f.file, &other).unwrap();
-    (f, other)
+    let result = during_failing(&f, Step::Swap(0), io::ErrorKind::Unsupported);
+    assert_eq!(result.unwrap_err().code(), "no-one-step");
+    assert_eq!(f.bytes(), OLD);
+    assert_eq!(f.entries(), 1);
 }
 
-#[test]
-fn an_unseen_change_to_a_hard_linked_file_is_kept() {
-    // `Renamed(0)`: after one name already holds the new file.
-    for step in [
-        Step::Found,
-        Step::Recorded,
-        Step::Rename(0),
-        Step::Renamed(0),
-    ] {
-        let (f, other) = linked();
-        let store = Links::default();
-        let file = f.file.clone();
-        let second = other.clone();
-        let mut done = false;
-        let result = write_linked(
-            move |at| {
-                if at == step && !done {
-                    done = true;
-                    // Whichever name still holds the old file.
-                    let old = [&file, &second]
-                        .into_iter()
-                        .find(|p| std::fs::read(p).is_ok_and(|b| b == OLD))
-                        .unwrap();
-                    change_unseen(old);
-                }
-                Ok(())
-            },
-            &f,
-            &store,
-        )
-        .unwrap();
-        assert_eq!(result.unwrap_err().code(), "changed", "{step:?}");
-        assert_eq!(f.bytes(), br#"{"odd":true}"#, "{step:?}");
-        assert_eq!(std::fs::read(&other).unwrap(), br#"{"odd":true}"#);
-        assert_eq!(f.entries(), 2, "{step:?}");
-    }
-}
-
-/// The drive cannot swap in one step: the content is compared again before
-/// the old file is moved aside, and again before the new one takes the name.
-#[test]
-fn an_unseen_change_during_a_two_step_swap_is_kept() {
-    for step in [Step::Swap(0), Step::Aside(0)] {
-        let (f, other) = linked();
-        let store = Links::default();
-        let file = f.file.clone();
-        let second = other.clone();
-        let reached = std::rc::Rc::new(RefCell::new(Vec::new()));
-        let log = reached.clone();
-        let result = write_linked(
-            move |at| {
-                log.borrow_mut().push(at);
-                if at == step {
-                    // At `Aside` the first name is away; the second still
-                    // leads to the old file.
-                    change_unseen(if file.exists() { &file } else { &second });
-                }
-                match at {
-                    Step::Swap(0) => Err(io::ErrorKind::Unsupported.into()),
-                    _ => Ok(()),
-                }
-            },
-            &f,
-            &store,
-        )
-        .unwrap();
-        assert_eq!(result.unwrap_err().code(), "changed", "{step:?}");
-        // Seen before the old file is moved aside, or else before the new one
-        // takes its name.
-        let reached = reached.borrow();
-        assert_eq!(
-            reached.contains(&Step::Aside(0)),
-            step == Step::Aside(0),
-            "{step:?}"
-        );
-        assert!(!reached.contains(&Step::Renamed(0)), "{step:?}");
-        assert_eq!(f.bytes(), br#"{"odd":true}"#, "{step:?}");
-        assert_eq!(std::fs::read(&other).unwrap(), br#"{"odd":true}"#);
-    }
-}
-
-/// The record keeps what the content must be, so finishing an interrupted
-/// save does not replace an edit made meanwhile either.
-#[test]
-fn finishing_an_interrupted_save_keeps_an_unseen_change() {
-    let (f, other) = linked();
-    let store = Links::default();
-    assert!(write_linked(
-        |at| {
-            if at == Step::Rename(0) {
-                fault::crash();
-            }
-            Ok(())
+fn during_failing(f: &Folder, step: Step, kind: io::ErrorKind) -> Result<(), CompanionError> {
+    let expected = f.expected();
+    fault::with(
+        move |at| match at == step {
+            true => Err(kind.into()),
+            false => Ok(()),
         },
-        &f,
-        &store,
+        || write(&f.file, &expected),
     )
-    .is_none());
-    change_unseen(&f.file);
-    let record = crate::LinkJournal::records(&store).unwrap().remove(0);
-    let settings = SaveSettings {
+    .unwrap()
+}
+
+/// A further name made while the file is being saved stops the save.
+#[test]
+fn a_further_name_made_during_the_write_is_refused() {
+    for coarse in [false, true] {
+        for step in [Step::Named, Step::Reserved, Step::Changed, Step::Rename(0)] {
+            let f = Folder::new();
+            let expected = f.expected();
+            let other = f.file.with_file_name("other");
+            let to = other.clone();
+            fault::play_coarse_times(coarse);
+            let result = during(&f, expected, step, move |file| {
+                std::fs::hard_link(file, &to).unwrap()
+            });
+            fault::play_coarse_times(false);
+            assert_eq!(result.unwrap_err().code(), "hard-linked", "{step:?}");
+            assert_eq!(f.bytes(), OLD, "{step:?}");
+            assert_eq!(std::fs::read(&other).unwrap(), OLD, "{step:?}");
+            assert_eq!(f.entries(), 2, "{step:?}");
+        }
+    }
+}
+
+/// Changed after its content was compared, before the rename: the checks that
+/// follow the comparison see it.
+#[test]
+fn a_change_after_the_content_is_compared_is_seen() {
+    fn replaced(file: &Path) {
+        let other = file.with_file_name("new");
+        std::fs::write(&other, br#"{"odd":true}"#).unwrap();
+        std::fs::rename(other, file).unwrap();
+    }
+    fn edited(file: &Path) {
+        std::fs::write(file, br#"{"odd":true,"and":"longer"}"#).unwrap();
+    }
+    for act in [replaced as fn(&Path), edited] {
+        let f = Folder::new();
+        let expected = f.expected();
+        let result = during(&f, expected, Step::Hashed, act);
+        assert_eq!(result.unwrap_err().code(), "changed");
+        assert_ne!(f.bytes(), NEW);
+        assert_ne!(f.bytes(), OLD);
+        assert_eq!(f.entries(), 1);
+    }
+}
+
+/// A failure that is something other than "the file is gone" is reported as
+/// it is, even when the file has gone too.
+#[test]
+fn another_failure_is_not_reported_as_a_change() {
+    let f = Folder::new();
+    let expected = f.expected();
+    let file = f.file.clone();
+    let result = fault::with(
+        move |at| match at {
+            Step::Reserved => {
+                std::fs::remove_file(&file).unwrap();
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            _ => Ok(()),
+        },
+        || write(&f.file, &expected),
+    )
+    .unwrap();
+    assert_eq!(result.unwrap_err().code(), "not-enough-space");
+    assert_eq!(f.entries(), 0);
+}
+
+/// The check before a write does not follow a link or wait for a pipe put at
+/// the name after it has looked.
+#[cfg(unix)]
+#[test]
+fn check_writable_does_not_follow_or_wait_for_what_appears() {
+    use std::os::unix::fs::PermissionsExt;
+    for pipe in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.meedyameta");
+        std::fs::write(&file, OLD).unwrap();
+        // Following the link would report this file's "read only" instead.
+        let other = dir.path().join("other");
+        std::fs::write(&other, OLD).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let made = dir.path().join("made");
+        match pipe {
+            true => {
+                let status = fault::starting_program(|| {
+                    std::process::Command::new("mkfifo").arg(&made).status()
+                });
+                assert!(status.unwrap().success());
+            }
+            false => std::os::unix::fs::symlink(&other, &made).unwrap(),
+        }
+        let folder = dir.path().to_path_buf();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let at_name = folder.join("a.meedyameta");
+            let result = fault::with(
+                move |at| {
+                    if at == Step::Named {
+                        std::fs::rename(&made, &at_name).unwrap();
+                    }
+                    Ok(())
+                },
+                || {
+                    let name = OsStr::new("a.meedyameta");
+                    check_writable(&folder, name, 1, &PublishSettings::default())
+                },
+            );
+            let _ = send.send(result.unwrap().map_err(|e| e.code()));
+        });
+        let result = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("pipe {pipe}: {e}"));
+        assert_eq!(result, Err("changed"), "pipe {pipe}");
+    }
+}
+
+/// The record of a new file's publish says where it goes in full, whatever
+/// path the caller gave.
+#[test]
+fn a_relative_path_is_recorded_in_full() {
+    // Inside the build folder, so that it can be named from the crate's own.
+    let dir = tempfile::tempdir_in("../../target").unwrap();
+    let file = Path::new("../../target")
+        .join(dir.path().file_name().unwrap())
+        .join("Concert.meedyameta");
+    assert!(file.is_relative());
+    let store = Writes::default();
+    let new_files = PublishSettings {
         journal: Some(&store),
         ..Default::default()
     };
-    assert!(crate::finish_interrupted_save(&record, &settings).is_err());
-    assert_eq!(f.bytes(), br#"{"odd":true}"#);
-    assert_eq!(std::fs::read(&other).unwrap(), br#"{"odd":true}"#);
-    crate::force_finish_interrupted_save(&record, &settings).unwrap();
-    assert_eq!(f.bytes(), br#"{"odd":true}"#);
-    assert_eq!(std::fs::read(&other).unwrap(), br#"{"odd":true}"#);
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let records = &store;
+    let result = fault::with(
+        move |at| match at {
+            Step::Publish => Err(io::ErrorKind::Other.into()),
+            _ => Ok(()),
+        },
+        || {
+            write_companion(
+                &file,
+                &Expected::Absent,
+                &SaveSettings::default(),
+                &PublishSettings {
+                    journal: Some(&Noting(records, log)),
+                    ..new_files.clone()
+                },
+                &mut put_new,
+            )
+        },
+    )
+    .unwrap();
+    assert!(result.is_err());
+    let seen = seen.borrow();
+    assert!(!seen.is_empty());
+    for path in seen.iter() {
+        assert!(path.is_absolute(), "{path:?}");
+        assert_eq!(path.file_name().unwrap(), "Concert.meedyameta");
+    }
+}
+
+/// Notes where each record says the file goes.
+struct Noting<'a>(&'a Writes, std::rc::Rc<RefCell<Vec<PathBuf>>>);
+
+impl WriteJournal for Noting<'_> {
+    fn save(&self, record: &WriteRecord) -> io::Result<()> {
+        if let WriteRecord::Publish(publish) = record {
+            self.1.borrow_mut().push(publish.final_name.clone());
+        }
+        WriteJournal::save(self.0, record)
+    }
+    fn remove(&self, id: &str) -> io::Result<()> {
+        WriteJournal::remove(self.0, id)
+    }
+    fn records(&self) -> io::Result<Vec<WriteRecord>> {
+        WriteJournal::records(self.0)
+    }
+}
+
+/// Either cancel flag, set while the content is being written, stops a new
+/// file from being published.
+#[test]
+fn a_cancel_during_the_writing_stops_a_new_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for save_flag in [true, false] {
+        let f = Folder::empty();
+        let flags = [AtomicBool::new(false), AtomicBool::new(false)];
+        let settings = SaveSettings {
+            cancel: Some(&flags[0]),
+            ..Default::default()
+        };
+        let new_files = PublishSettings {
+            cancel: Some(&flags[1]),
+            ..Default::default()
+        };
+        let error = write_companion(
+            &f.file,
+            &Expected::Absent,
+            &settings,
+            &new_files,
+            &mut |out| {
+                flags[usize::from(!save_flag)].store(true, Ordering::Relaxed);
+                put_new(out)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "cancelled", "save flag {save_flag}");
+        assert_eq!(f.entries(), 0, "save flag {save_flag}");
+    }
 }
 
 /// A link put at the name before the file is opened is not followed: here to
@@ -586,7 +667,7 @@ fn a_link_put_there_before_the_open_is_not_followed() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_put_at_the_name_is_not_waited_for() {
-    for step in [Step::Named, Step::Reserved, Step::Rename(0)] {
+    for step in [Step::Named, Step::Reserved, Step::Copying, Step::Rename(0)] {
         // Made beforehand: starting a program waits for the tests that hold
         // starts off, which must not count against the write's time.
         let pipes = tempfile::tempdir().unwrap();
