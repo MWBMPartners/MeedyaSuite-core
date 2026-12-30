@@ -109,6 +109,10 @@ id_type!(
     /// Names one composition.
     CompositionId
 );
+id_type!(
+    /// Names one view, unique within its composition only.
+    ViewId
+);
 
 #[cfg(test)]
 mod tests {

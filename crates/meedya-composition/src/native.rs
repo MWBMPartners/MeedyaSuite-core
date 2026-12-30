@@ -16,7 +16,8 @@ pub enum NativeTrackId {
         track_id: u32,
     },
     /// Matroska/WebM `TrackUID` (not 0), written in JSON as decimal text so
-    /// the full 64-bit range is exact in every reader.
+    /// the full 64-bit range is exact in every reader. Reading refuses "0"
+    /// and any leading zero.
     Matroska {
         /// The `TrackUID`.
         #[serde(with = "u64_text")]
@@ -60,8 +61,12 @@ mod u64_text {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         let text = String::deserialize(d)?;
-        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(serde::de::Error::custom("expected decimal digits as text"));
+        // One spelling per value, 1 or more: no leading zero (so no "0"
+        // and no "007"), no sign, no spaces.
+        if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(serde::de::Error::custom(
+                "expected a number of 1 or more as decimal text without a leading zero",
+            ));
         }
         text.parse().map_err(serde::de::Error::custom)
     }

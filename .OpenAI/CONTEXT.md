@@ -19,6 +19,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
   language policy MWBM-MEDIA-LANG (issue #99). Its latest round is revision 12, acting on
   Codex's review of revision 11 (`cd3ca07..0e43b14`); commits after `0e43b14` are not yet
   reviewed. See `.claude/HANDOFF.md` §0.0.
+- 2026-12-30, branch `work/140-lane-model`: step 1 of `docs/plans/issue-140-170-171-plan.md` (model fixes in `meedya-composition`) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
 - Full status board and open questions: `.claude/HANDOFF.md` §0.
 
 ## Languages, tracks, subtitles and lyrics (mandatory)

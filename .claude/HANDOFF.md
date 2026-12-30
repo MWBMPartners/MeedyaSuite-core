@@ -5,7 +5,7 @@
 > **Update rule**: amend this file *as work lands*, not at the end. If a session is interrupted, this file is the only thing that survives.
 > Codex / other AIs: start at [`../AGENTS.md`](../AGENTS.md), which points here.
 
-**Last updated**: 2026-12-29 (multiview slices 5 to 7 added in §0; the language-policy notes in §0.0 are as of 2026-10-05)
+**Last updated**: 2026-12-30 (sidecar plan step 1 added in §0; before that multiview slices 5 to 7 added in §0; the language-policy notes in §0.0 are as of 2026-10-05)
 **Active branch**: `feature/work-in-progress` — the one and only working branch
 **Eventual PR target**: `main` (owner re-confirmed 2026-09-23)
 **Open PR**: none
@@ -13,6 +13,10 @@
 ---
 
 ## 0. CURRENT POSITION — read this first
+
+### Sidecar plan, step 1: model fixes (2026-12-30, branch `work/140-lane-model`, not yet reviewed)
+
+Step 1 of [docs/plans/issue-140-170-171-plan.md](../docs/plans/issue-140-170-171-plan.md) is built in `meedya-composition`: a `TrackUID` of `"0"` or with a leading zero is refused; `View.id` (optional `ViewId`, unique within its composition); `rebind` (all or nothing). Measured on macOS: 1463 / 1868 (`--all-features`), 0 failing; Linux 1455 / 1860 worked out (macOS minus 8); CI has not run on this branch. Waits for review. For a later step: `output_rules.rs` compares whole views and compositions with the file as read, so a view id added after reading would count as a changed layout or lost schedule (nothing sets one yet).
 
 ### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
 

@@ -775,3 +775,83 @@ fn an_unknown_rotation_word_is_refused() {
     d.compositions.push(comp("c", vec![a, b]));
     assert_eq!(codes(&d), vec!["same_slot_shown_twice"]);
 }
+
+// ---- 16. Matroska identifiers as text; view identifiers ------------------------
+
+#[test]
+fn a_track_uid_has_one_spelling_and_is_at_least_one() {
+    let read = |uid: &str| {
+        serde_json::from_str::<NativeTrackId>(&format!(
+            r#"{{"scheme":"matroska","track_uid":"{uid}"}}"#
+        ))
+    };
+    for bad in ["0", "007", "00", "01", "18446744073709551616", ""] {
+        assert!(read(bad).is_err(), "{bad:?} was accepted");
+    }
+    for (good, n) in [("1", 1), ("10", 10), ("18446744073709551615", u64::MAX)] {
+        assert_eq!(
+            read(good).unwrap(),
+            NativeTrackId::Matroska { track_uid: n }
+        );
+    }
+    // The whole document is refused, checked or not.
+    let doc = |uid: &str| {
+        format!(
+            r#"{{"schema_version":1,"assets":[{{"id":"a"}}],"tracks":[{{"id":"v1","asset":"a","native_id":{{"scheme":"matroska","track_uid":"{uid}"}}}}]}}"#
+        )
+    };
+    assert!(from_json_unchecked(doc("007").as_bytes()).is_err());
+    assert!(from_json(doc("7").as_bytes()).is_ok());
+}
+
+fn view_named(track: &str, id: &str) -> View {
+    let mut v = view_t(track, full());
+    v.id = Some(ViewId::new(id).unwrap());
+    v
+}
+
+#[test]
+fn view_ids_are_unique_within_one_composition_only() {
+    let mut d = base(2);
+    d.compositions.push(comp(
+        "c",
+        vec![view_named("v1", "x"), view_named("v2", "x")],
+    ));
+    assert_eq!(
+        d.validate().errors,
+        vec![ModelError::DuplicateViewId {
+            composition: cid("c"),
+            id: ViewId::new("x").unwrap(),
+            first_view: 0,
+            second_view: 1
+        }]
+    );
+    assert_eq!(codes(&d), ["duplicate_view_id"]);
+
+    let mut ok = base(2);
+    ok.compositions.push(comp(
+        "c",
+        vec![view_named("v1", "x"), view_named("v2", "y")],
+    ));
+    ok.compositions.push(comp("d", vec![view_named("v1", "x")]));
+    assert!(ok.validate().is_ok());
+    let text = to_json(&ok).unwrap();
+    assert!(text.contains(r#""views":[{"id":"x","source":"#));
+    assert_eq!(from_json(text.as_bytes()).unwrap().0, ok);
+}
+
+#[test]
+fn a_bad_view_id_is_refused() {
+    let json = |id: &str| {
+        format!(
+            r#"{{"schema_version":1,"assets":[{{"id":"a"}}],"tracks":[{{"id":"v1","asset":"a"}}],"compositions":[{{"id":"c","provenance":"meedya","canvas":{{"width":"1","height":"1"}},"views":[{{"id":{id},"source":{{"track":"v1"}},"rect":{{"x":"0","y":"0","width":"1","height":"1"}}}}]}}]}}"#
+        )
+    };
+    assert!(from_json(json(r#""main""#).as_bytes()).is_ok());
+    for bad in [r#""""#, r#""a b""#, "5"] {
+        assert!(
+            from_json(json(bad).as_bytes()).is_err(),
+            "{bad} was accepted"
+        );
+    }
+}

@@ -4,7 +4,7 @@
 //! Checking a document. Everything wrong is reported, in document order;
 //! hash maps are used throughout, never nested searches.
 
-use crate::id::{AssetId, CompositionId, GroupId, TrackId};
+use crate::id::{AssetId, CompositionId, GroupId, TrackId, ViewId};
 use crate::labels::{CompanionKind, CompanionTrack, Stated, TrackLabels};
 use crate::links::{LinkKind, LinkTarget};
 use crate::model::{Composition, VideoPresentation, ViewSource};
@@ -159,6 +159,19 @@ pub enum ModelError {
         /// Index of the later view.
         second_view: usize,
     },
+    /// Two views of one composition share a view identifier. (The same
+    /// identifier in two compositions is fine.)
+    #[error("composition {composition}: views {first_view} and {second_view} both have the identifier {id}")]
+    DuplicateViewId {
+        /// The composition.
+        composition: CompositionId,
+        /// The identifier.
+        id: ViewId,
+        /// Index of the earlier view.
+        first_view: usize,
+        /// Index of the later view.
+        second_view: usize,
+    },
     /// Canvas sides must be above 0 and at most 65,536.
     #[error("composition {composition} has an invalid canvas")]
     InvalidCanvas {
@@ -273,6 +286,7 @@ impl ModelError {
             Self::DefaultNotInGroup { .. } => "default_not_in_group",
             Self::EmptyComposition { .. } => "empty_composition",
             Self::SameSlotShownTwice { .. } => "same_slot_shown_twice",
+            Self::DuplicateViewId { .. } => "duplicate_view_id",
             Self::InvalidCanvas { .. } => "invalid_canvas",
             Self::InvalidRect { .. } => "invalid_rect",
             Self::EmptyTimeMap { .. } => "empty_time_map",
@@ -787,7 +801,21 @@ impl VideoPresentation {
                 });
             }
             let mut slots: HashMap<Slot<'_>, usize> = HashMap::new();
+            let mut view_ids: HashMap<&str, usize> = HashMap::new();
             for (i, v) in c.views.iter().enumerate() {
+                if let Some(id) = &v.id {
+                    match view_ids.entry(id.as_str()) {
+                        Entry::Occupied(o) => errors.push(ModelError::DuplicateViewId {
+                            composition: c.id.clone(),
+                            id: id.clone(),
+                            first_view: *o.get(),
+                            second_view: i,
+                        }),
+                        Entry::Vacant(e) => {
+                            e.insert(i);
+                        }
+                    }
+                }
                 let slot = match &v.source {
                     ViewSource::Track(t) => {
                         if tracks.contains_key(t.as_str()) {
