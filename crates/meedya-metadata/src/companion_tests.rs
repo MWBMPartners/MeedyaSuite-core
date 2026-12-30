@@ -549,11 +549,10 @@ fn check_writable_does_not_follow_or_wait_for_what_appears() {
 /// path the caller gave.
 #[test]
 fn a_relative_path_is_recorded_in_full() {
-    // Inside the build folder, so that it can be named from the crate's own.
-    let dir = tempfile::tempdir_in("../../target").unwrap();
-    let file = Path::new("../../target")
-        .join(dir.path().file_name().unwrap())
-        .join("Concert.meedyameta");
+    // In the crate's own folder, where tests run, so that it can be named
+    // from there. (Not the build folder: it may be somewhere else.)
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let file = Path::new(dir.path().file_name().unwrap()).join("Concert.meedyameta");
     assert!(file.is_relative());
     let store = Writes::default();
     let new_files = PublishSettings {

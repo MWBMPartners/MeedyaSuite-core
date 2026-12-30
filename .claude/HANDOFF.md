@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 8 merged in, and two fixes (2026-12-30; **not yet reviewed**)
+
+`work/140-lane-mp4-bytes` (tip `5fa508a`) is merged here. Since then: in an MP4/MOV file where no track has flag `0x2` or `0x4` (Apple `avconvert`), `mp4_write` neither requires nor adds `0x2`; and the relative-path companion test no longer assumes `../../target`. Measured on macOS: 1525 / 1967 (`--all-features`), 0 failing; Linux 1517 / 1959 worked out. Open: the reader reads no layout from such a file, even one just written (it needs `0x1` and `0x2`). Older totals below are of their own dates.
+
 ### Round 2 of review fixes, companion files (2026-12-30; built, **not yet re-reviewed**)
 
 Measured on macOS: 1525 / 1931 (`--all-features`), 0 failing, 3 ignored; Linux 1517 / 1923 worked out. A companion with several names, or on a drive that cannot swap in one step, is refused (D-070; the several-name changes of the last round in `hard_links.rs` are undone). Also: name and details are looked at after the content comparison; the copy is made from the open handle; a new file's record holds a full path; both cancel flags stop publishing; only "file gone" is reported as changed; `check_writable` does not follow or wait. The automatic-selection design choice below is still open.

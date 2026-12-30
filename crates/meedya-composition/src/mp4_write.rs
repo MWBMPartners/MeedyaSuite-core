@@ -15,6 +15,12 @@
 //! groups, or switching one on that is not marked in the movie (bit `0x2`),
 //! is refused. Flag bits `0x4`, `0x8` and unknown bits are never changed.
 //!
+//! **A file that marks no track** as in the movie (`0x2`) or preview (`0x4`),
+//! such as an `.mp4` or `.m4v` from Apple's `avconvert`, uses only bit `0x1`:
+//! `0x2` is then neither needed nor added. This crate's reader still counts a
+//! picture as shown only with both `0x1` and `0x2`, so it does not read a
+//! layout back from such a file.
+//!
 //! **Pictures are left alone** when the document's pictures, groups and
 //! layouts are those read from the file and no picture is switched on or off:
 //! a change to the sound then changes no picture byte. Otherwise the movie
@@ -801,6 +807,10 @@ pub fn plan_mp4_changes(
         find(doc) == find(read)
     });
     let quicktime = *container == Container::Mov;
+    // Whether this file marks tracks as in the movie (or preview) at all. One
+    // that marks none plays every track with `0x1`, so none is asked for.
+    let marks = tracks.iter().any(|t| t.header.flags & 0x6 != 0);
+    let on: u32 = if marks { 0x3 } else { 0x1 };
 
     // The new flags of every track.
     let mut flags: Vec<u32> = tracks
@@ -814,7 +824,7 @@ pub fn plan_mp4_changes(
             if t.video && composition.is_some() {
                 // A picture the composition does not show is only switched off.
                 if shown {
-                    flags |= 0x3;
+                    flags |= on;
                 }
                 if !shown || off(t) {
                     flags &= !0x1;
@@ -827,8 +837,9 @@ pub fn plan_mp4_changes(
             flags
         })
         .collect();
-    // A track chosen (switched on, or left on while another of its kind is
-    // switched off) must be in the movie, or nothing plays.
+    // In a file that uses the mark, a track chosen (switched on, or left on
+    // while another of its kind is switched off) must be in the movie, or
+    // nothing plays.
     let switched_off: Vec<Option<CompanionKind>> = tracks
         .iter()
         .zip(&flags)
@@ -837,7 +848,7 @@ pub fn plan_mp4_changes(
         .collect();
     for (t, f) in tracks.iter().zip(flags.iter_mut()) {
         let chosen = *f & 0x1 != 0 && (t.header.flags & 0x1 == 0 || switched_off.contains(&t.kind));
-        if chosen && *f & 0x2 == 0 {
+        if marks && chosen && *f & 0x2 == 0 {
             if !t.video {
                 return Err(E::NeedsRemux {
                     what: "a sound or subtitle track outside the movie",
@@ -859,7 +870,7 @@ pub fn plan_mp4_changes(
             if !tracks
                 .iter()
                 .zip(&flags)
-                .any(|(t, f)| members.contains(&&t.id) && f & 0x3 == 0x3)
+                .any(|(t, f)| members.contains(&&t.id) && f & on == on)
             {
                 return Err(E::PlanContradictsDocument);
             }

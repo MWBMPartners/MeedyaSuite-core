@@ -711,6 +711,73 @@ fn a_chosen_sound_outside_the_movie_is_refused() {
     }
 }
 
+/// Apple's `avconvert` writes no `.mp4`/`.m4v` track with flag `0x2` or
+/// `0x4`: tracks are only on (flags 1) or off (flags 0).
+fn unmarked(mut tracks: Vec<Tk>) -> File {
+    for t in &mut tracks {
+        t.flags &= 1;
+    }
+    File::new(tracks)
+}
+
+#[test]
+fn a_file_with_no_movie_marks_can_have_another_sound_chosen() {
+    let mut first = Tk::sound(3);
+    first.group = 1;
+    let mut second = Tk::sound(4);
+    second.group = 1;
+    second.flags = 0;
+    let f = unmarked(vec![Tk::video(1), first, second]);
+    let (b, _, out) = edit(&f, |d| {
+        d.companion_groups[0].default = Some(tid(4));
+    });
+    let after = apply(&b.file, &out.unwrap(), false);
+    assert_eq!(header(&after, 3).flags, 0);
+    assert_eq!(header(&after, 4).flags, 1);
+    assert_eq!(header(&after, 1), header(&b.file, 1));
+}
+
+#[test]
+fn a_file_with_no_movie_marks_can_have_its_pictures_edited() {
+    // A layout made for two pictures: neither gains a mark.
+    let f = unmarked(vec![Tk::video(1), Tk::inset(2), Tk::sound(3)]);
+    let b = f.build();
+    let (mut doc, facts) = read(&b);
+    let mut comp = Composition::new(
+        CompositionId::new("made").unwrap(),
+        Provenance::Meedya,
+        Canvas::new(r(1920), r(1080)),
+        Vec::new(),
+    );
+    for (n, at) in [(1, rect(0, 0, 1920, 1080)), (2, rect(0, 0, 960, 540))] {
+        let mut v = View::new(ViewSource::Track(tid(n)), at);
+        v.fit = Fit::Stretch;
+        comp.views.push(v);
+    }
+    doc.default_composition = Some(comp.id.clone());
+    doc.compositions = vec![comp];
+    let out = run(&b, &doc, &plan(&doc, &facts)).unwrap();
+    assert!(out.iter().any(|c| c.field == HeaderField::Matrix));
+    let after = apply(&b.file, &out, false);
+    for n in [1, 2, 3] {
+        assert_eq!(header(&after, n).flags, 1, "track {n}");
+    }
+
+    // Another picture chosen: switched on without a mark.
+    let mut second = Tk::video(2);
+    second.flags = 0;
+    let b = unmarked(vec![Tk::video(1), second]).build();
+    let (doc, facts) = read(&b);
+    let mut o = options();
+    o.mode = OutputMode::AlternatesOnly;
+    o.main_video = Some(tid(2));
+    let p = plan_output(&doc, &facts, &Target::new(facts.container.clone()), &o).unwrap();
+    assert!(p.can_proceed(), "{:?}", p.blockers);
+    let after = apply(&b.file, &run(&b, &doc, &p).unwrap(), false);
+    assert_eq!(header(&after, 2).flags, 1);
+    assert_eq!(header(&after, 1).flags, 0);
+}
+
 #[test]
 fn a_chosen_picture_is_put_in_the_movie() {
     let mut second = Tk::video(2);

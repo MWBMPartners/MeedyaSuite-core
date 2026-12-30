@@ -1226,3 +1226,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `HeaderField::MovieMatrix` is removed and `ByteChange.track` is no longer optional (nothing released used them).
 - Follow-ups, not fixed here (they need `output_rules`): adding or removing a sound or subtitle group is refused; subtitles do not follow a changed canvas; taking a layout away from placed pictures is refused unless the plan records the loss. A movie matrix changed to "no change" after the file was read is not noticed (nothing of it is overwritten).
 - Measured on macOS: 1506 default, 1945 `--all-features`, 0 failing. Linux 1498 / 1937 worked out; CI has not run. NOT RUN: Windows, coverage, any player, saving, a second review.
+
+---
+
+## 2026-12-30 — step 8 merged into the sidecar branch; files with no movie marks (not yet reviewed)
+
+- Merged `work/140-lane-mp4-bytes` (tip `5fa508a`); only documents conflicted, both sides kept.
+- `mp4_write`: when no track has flag `0x2` or `0x4`, choosing another sound or subtitle track, or editing a picture, neither refuses for the missing `0x2` nor adds it. Both new tests failed before the change. The reader still needs `0x1` and `0x2` to show a picture (not changed).
+- `a_relative_path_is_recorded_in_full` makes its folder in the crate's own, not in `../../target`; run with `CARGO_TARGET_DIR` outside the repository.
+- Measured on macOS: 1525 default, 1967 `--all-features`, 0 failing. Linux 1517 / 1959 worked out; CI has not run.
