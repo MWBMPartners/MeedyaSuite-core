@@ -12,6 +12,8 @@ description = "MeedyaSuite Core — provisional reader and writer for the draft 
 base64 = { workspace = true }
 # Entry IDs are 128 random bits (specification 6.1).
 getrandom = "0.3"
+# Language tags being written must be canonical (LANG-001).
+meedya-lang = { workspace = true }
 sha2 = "0.10"
 thiserror = { workspace = true }
 # File names are compared in normalisation form C (specification section 3).

@@ -34,7 +34,7 @@ pub fn asset(mime: &str, bytes: &[u8]) -> String {
     )
 }
 
-pub const MEDIA: &str = r#"{"fileName":"Clip.mkv","container":"matroska","sizeBytes":1,"durationNs":0,"fingerprint":{"algorithm":"sha256-ht4m","value":"aa"}}"#;
+pub const MEDIA: &str = r#"{"fileName":"Clip.mkv","container":"matroska","sizeBytes":1,"durationNs":0,"fingerprint":{"algorithm":"sha256-ht4m","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
 
 /// An entry; `more` is further members, starting with a comma.
 pub fn entry(id: u32, media: &str, more: &str) -> String {

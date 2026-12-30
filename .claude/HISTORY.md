@@ -1262,3 +1262,12 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - All 45 stored, 11 generated, 8 matching and 7 fingerprint cases pass. The SVG case gives `svg-not-supported`, as its note says a reader without a cleaner must.
 - New dependency of this crate: `getrandom`. New test-only: `meedya-metadata`, `serde_json`, `tempfile`.
 - Measured on macOS: 1559 default, 2001 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, coverage, cargo-hack, Rust 1.82, review.
+
+## 2026-12-30 — `meedya-sidecar`: review findings on reading, matching and editing fixed (issue #140; same branch, not yet re-reviewed)
+
+- Edits no longer lose data: unknown roles and scope kinds, unknown members of moved chapters and reordered chapter references, `scope` on non-tag records, external assets, and unmeasured media facts are kept.
+- An edit re-checks that the matched entry is still the only one for the file, and records a renamed file's name.
+- Refused on writing: unnamed supplied assets, opaque bytes reused as a picture, GIF or TIFF not carried or kept, non-canonical new languages (new dependency of this crate on `meedya-lang`). `sha256-ht4m` values must be 64 lower-case hex.
+- Also: checked chunk arithmetic for 32-bit, HEIC no longer passes as MP4, `differences_from` no longer quadratic, non-ASCII bytes not copied, indented output stops at the limit.
+- The plan step 3 bounded-memory read test was already there.
+- Measured on macOS: 1577 default, 2019 `--all-features`, 0 failing. NOT RUN: Linux CI, Windows, a 32-bit build, coverage, cargo-hack, Rust 1.82, re-review.

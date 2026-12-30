@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar review findings fixed (2026-12-30, same branch, not yet re-reviewed)
+
+The Codex and second review findings on steps 3 to 5 are fixed. Measured on macOS: 1577 / 2019 (`--all-features`), 0 failing; Linux 1569 / 2011 worked out. **Left, to go on an issue:** whole-manifest copies in memory on every edit and write; limits found only at write time, so an edit can succeed that can never be written; `-0` and escape normalisation on rewrite. Also open: `losses` and `omitted` come only from the caller (the draft lists no closed set of their words); a well-formed but unregistered language such as `eng` counts as canonical, because `meedya-lang` says so.
+
 ### Sidecar plan, step 5: editing, writing, shared examples (2026-12-30, same branch, not yet reviewed)
 
 Steps 3, 4 and 5 are built on `work/140-lane-manifest`, waiting for review. The shared examples are copied to `tests/vectors/meedyameta/` (D-068; its "Implemented in" line still says "not yet", as records are not edited) and every case passes. Measured on macOS: 1559 / 2001 (`--all-features`), 0 failing; Linux 1551 / 1993 worked out. **For step 7:** give `not-regular-file` from the library itself (the two generated cases now ask `meedya_metadata::companion` from the test); compare the old file's SHA-256 before the swap. Still open from #201: count limits apply before the version is known.

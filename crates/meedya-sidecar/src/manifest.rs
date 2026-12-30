@@ -7,8 +7,9 @@
 //! that writing back loses nothing (draft specification section 13). Asset
 //! bytes are not held; only where they are in the file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::OnceLock;
 
 use crate::asset::ReadLimits;
 use crate::check;
@@ -117,6 +118,8 @@ pub struct Manifest {
     /// Where each asset is in the `assets` object.
     pub(crate) asset_index: HashMap<String, usize>,
     pub(crate) limits: ReadLimits,
+    /// Worked out when a GIF or TIFF is first asked for.
+    pub(crate) refused_pictures: OnceLock<HashSet<String>>,
     pub(crate) write_limits: crate::write::WriteLimits,
 }
 
@@ -228,6 +231,7 @@ impl Manifest {
             state,
             source_len: len,
             limits: *limits,
+            refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
         })
     }
@@ -246,6 +250,7 @@ impl Manifest {
             asset_index: HashMap::new(),
             source_len: 0,
             limits: ReadLimits::default(),
+            refused_pictures: OnceLock::new(),
             write_limits: Default::default(),
         }
     }

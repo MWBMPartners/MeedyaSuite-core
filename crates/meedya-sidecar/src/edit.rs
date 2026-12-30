@@ -8,18 +8,33 @@
 //! a [`SameFile`], which only a real match gives. Every change is made on a
 //! copy and checked; when it fails, the manifest is as it was.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::asset::{check_bytes, hex, references, Class, ReadLimits};
 use crate::check;
 use crate::identity::MediaIdentity;
 use crate::manifest::{index_assets, member, text_of, Manifest, ReadState, Stamp};
-use crate::matching::{is_same_file, EntryId, SameFile};
+use crate::matching::{is_same_file, nfc, EntryId, SameFile};
 use crate::reason::Reason;
 use crate::tree::Tree;
 use crate::write::WriteLimits;
 
 type Members = Vec<(String, Tree)>;
+
+// The words version 1.0 defines (sections 7, 9 and 10). A record with another
+// word is one this code does not understand, so it is never dropped.
+const SCOPE_KINDS: &[&str] = &["file", "track", "edition", "chapter", "attachment"];
+const PICTURE_ROLES: &[&str] = &[
+    "cover-front",
+    "cover-back",
+    "cover-other",
+    "cover-animated",
+    "chapter",
+    "logo",
+    "fanart",
+    "thumbnail-sheet",
+];
+const ATTACHMENT_ROLES: &[&str] = &["booklet", "font", "lyrics", "nfo", "cue-sheet", "other"];
 
 const MAX_ENTRIES: usize = 64;
 /// Nesting an app's own value may have; the file's limit is checked again when
@@ -50,6 +65,8 @@ const MEDIA: &[&str] = &[
     "contentDigest",
     "streams",
 ];
+/// Parts of `media` an app may leave out without meaning to remove them.
+const MEASURED: &[&str] = &["sha256", "segmentUid", "contentDigest", "streams"];
 const TAG: &[&str] = &["scope", "name", "standard", "values", "source", "inMedia"];
 const SCOPE: &[&str] = &[
     "kind",
@@ -106,6 +123,9 @@ pub enum EditError {
     /// The matched entry is no longer as it was; match again.
     #[error("the matched entry is not there as it was")]
     NoSuchEntry,
+    /// Another entry now claims this media file too.
+    #[error("more than one entry is for this media file")]
+    Conflict,
     /// Several entries share the matched entry's ID.
     #[error("more than one entry has this ID")]
     AmbiguousEntry,
@@ -115,6 +135,15 @@ pub enum EditError {
     /// A 65th entry would be needed.
     #[error("the file already holds 64 entries")]
     TooManyEntries,
+    /// Supplied bytes that nothing in the entry names.
+    #[error("nothing in the entry names the supplied asset {0}")]
+    UnnamedAsset(String),
+    /// The bytes are already held as something never interpreted.
+    #[error("asset {0} is already held as an opaque item and is left as it is")]
+    AssetTypeConflict(String),
+    /// A language being written is not a canonical BCP 47 tag (LANG-001).
+    #[error("{0} is not a canonical language tag")]
+    NotCanonicalLanguage(String),
     /// A record names an asset that is neither held nor supplied.
     #[error("no asset {0} is held or supplied")]
     MissingAsset(String),
@@ -316,80 +345,326 @@ fn put(members: &mut Members, name: &str, value: Tree) {
     }
 }
 
+/// A value as text that does not depend on the order of object members.
+fn canon(value: &Tree) -> String {
+    match value {
+        Tree::Object(members) => {
+            let mut parts: Vec<String> = members
+                .iter()
+                .map(|(n, v)| format!("{n:?}:{}", canon(v)))
+                .collect();
+            parts.sort();
+            format!("{{{}}}", parts.join(","))
+        }
+        Tree::List(items) => {
+            let parts: Vec<String> = items.iter().map(canon).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn canon_of(value: Option<&Tree>) -> String {
+    value.map(canon).unwrap_or_default()
+}
+
+/// A chapter reference (section 8.3): its UID, else edition, path and start.
+fn chapter_key(reference: Option<&Tree>) -> String {
+    let part = |name| canon_of(reference.and_then(|r| r.get(name)));
+    match reference.and_then(|r| r.get("uid")) {
+        Some(uid) => format!("u{}", canon(uid)),
+        None => format!("p{}/{}/{}", part("edition"), part("path"), part("start")),
+    }
+}
+
+fn scope_key(scope: Option<&Tree>) -> String {
+    SCOPE
+        .iter()
+        .map(|&n| {
+            let value = scope.and_then(|s| s.get(n));
+            let text = match value {
+                Some(_) if n == "chapter" => chapter_key(value),
+                _ => canon_of(value),
+            };
+            format!("{text};")
+        })
+        .collect()
+}
+
 /// What identifies a record across a rewrite (section 13.3). `at` is its place
 /// in the list.
 fn record_key(list: &str, record: &Tree, at: usize) -> String {
-    let part = |name: &str| format!("{:?}", record.get(name));
+    let part = |name: &str| canon_of(record.get(name));
     match list {
-        "tags" => {
-            let scope = SCOPE
-                .iter()
-                .map(|n| format!("{:?}", record.get("scope").and_then(|s| s.get(n))))
-                .collect::<String>();
-            format!("{scope}{}{}", part("name"), part("standard"))
-        }
-        "editions" | "chapters" | "children" => match record.get("uid") {
+        "tags" => format!(
+            "{}|{}|{}",
+            scope_key(record.get("scope")),
+            part("name"),
+            part("standard")
+        ),
+        "editions" => match record.get("uid") {
             Some(Tree::Text(uid)) => format!("u{uid}"),
             _ => format!("i{at}"),
         },
         "pictures" => format!(
-            "{}{}{}{}",
+            "{}|{}|{}|{}",
             part("role"),
             part("variant"),
-            part("chapter"),
+            record
+                .get("chapter")
+                .map(|c| chapter_key(Some(c)))
+                .unwrap_or_default(),
             part("asset")
         ),
-        _ => format!("{}{}", part("role"), part("asset")),
+        _ => format!("{}|{}", part("role"), part("asset")),
     }
 }
 
-/// The new records of `list`, each with the unknown members of the old record
-/// of the same key. Chapters are followed down.
-fn carry_list(list: &str, old: Option<&Tree>, new: Tree) -> Tree {
-    let (Some(Tree::List(old)), Tree::List(new)) = (old, &new) else {
+/// The members of a record that 1.0 defines, chapters aside: two records with
+/// the same view are the same record.
+fn known_view(record: &Tree, known: &[&str]) -> String {
+    known
+        .iter()
+        .filter(|&&n| n != "chapters")
+        .map(|&n| match (n, record.get(n)) {
+            ("scope", scope) => scope_key(scope),
+            (_, value) => format!("{};", canon_of(value)),
+        })
+        .collect()
+}
+
+/// Whether 1.0 does not define the record's role or scope kind, so that the
+/// app cannot have meant to delete it.
+fn not_understood(list: &str, record: &Tree) -> bool {
+    let (word, words) = match list {
+        "tags" => (record.get("scope").and_then(|s| s.get("kind")), SCOPE_KINDS),
+        "pictures" => (record.get("role"), PICTURE_ROLES),
+        "attachments" => (record.get("role"), ATTACHMENT_ROLES),
+        _ => return false,
+    };
+    text_of(word).is_some_and(|w| !words.contains(&w))
+}
+
+/// Every old chapter that has a UID, wherever it is: by UID, then by edition.
+type ByUid<'a> = HashMap<&'a str, BTreeMap<usize, VecDeque<&'a Members>>>;
+
+fn index_chapters<'a>(list: Option<&'a Tree>, edition: usize, out: &mut ByUid<'a>) {
+    let Some(Tree::List(chapters)) = list else {
+        return;
+    };
+    for chapter in chapters {
+        if let Tree::Object(members) = chapter {
+            if let Some(uid) = text_of(member(members, "uid")) {
+                out.entry(uid)
+                    .or_default()
+                    .entry(edition)
+                    .or_default()
+                    .push_back(members);
+            }
+            index_chapters(member(members, "children"), edition, out);
+        }
+    }
+}
+
+/// The old chapter with this UID, preferably from the same edition.
+fn take_chapter<'a>(
+    by_uid: &mut ByUid<'a>,
+    uid: &str,
+    edition: Option<usize>,
+) -> Option<&'a Members> {
+    let editions = by_uid.get_mut(uid)?;
+    let at = edition
+        .filter(|e| editions.contains_key(e))
+        .or_else(|| editions.keys().next().copied())?;
+    let queue = editions.get_mut(&at)?;
+    let found = queue.pop_front();
+    if queue.is_empty() {
+        editions.remove(&at);
+    }
+    found
+}
+
+/// The new chapters, each with the unknown members of the old one: by UID
+/// across the whole entry, else by its place under the matched parent.
+fn carry_chapters(
+    siblings: Option<&Tree>,
+    new: Tree,
+    edition: Option<usize>,
+    by_uid: &mut ByUid<'_>,
+) -> Tree {
+    let Tree::List(new) = new else {
         return new;
+    };
+    let siblings = match siblings {
+        Some(Tree::List(l)) => l.as_slice(),
+        _ => &[],
+    };
+    let chapters = new.into_iter().enumerate().map(|(at, chapter)| {
+        let Tree::Object(mut now) = chapter else {
+            return chapter;
+        };
+        let was = match text_of(member(&now, "uid")) {
+            Some(uid) => take_chapter(by_uid, uid, edition),
+            None => match siblings.get(at) {
+                Some(Tree::Object(w)) if text_of(member(w, "uid")).is_none() => Some(w),
+                _ => None,
+            },
+        };
+        if let Some(v) = take(&mut now, "children") {
+            let below = was.and_then(|w| member(w, "children"));
+            put(
+                &mut now,
+                "children",
+                carry_chapters(below, v, edition, by_uid),
+            );
+        }
+        match was {
+            Some(was) => Tree::Object(carry(was, now, CHAPTER)),
+            None => Tree::Object(now),
+        }
+    });
+    Tree::List(chapters.collect())
+}
+
+/// The new records of `list`, each with the unknown members of the old record
+/// of the same key; identical records are paired first. Old records that 1.0
+/// does not define and that no new record replaced are kept.
+fn carry_list(list: &str, old: Option<&Tree>, new: Vec<Tree>) -> Vec<Tree> {
+    let old = match old {
+        Some(Tree::List(l)) => l.as_slice(),
+        _ => &[],
     };
     let known = match list {
         "tags" => TAG,
         "editions" => EDITION,
         "pictures" => PICTURE,
-        "attachments" => ATTACHMENT,
-        "chapters" | "children" => CHAPTER,
-        _ => return Tree::List(new.clone()),
+        _ => ATTACHMENT,
     };
-    // By key, each old record used once, in order.
-    let mut by_key = std::collections::HashMap::<String, std::collections::VecDeque<&Tree>>::new();
+    // By key, and by key with content, each old record used once, in order.
+    let mut by_key = HashMap::<String, VecDeque<usize>>::new();
+    let mut identical = HashMap::<(String, String), VecDeque<usize>>::new();
+    let mut by_uid = ByUid::new();
     for (at, record) in old.iter().enumerate() {
-        by_key
-            .entry(record_key(list, record, at))
+        let key = record_key(list, record, at);
+        identical
+            .entry((key.clone(), known_view(record, known)))
             .or_default()
-            .push_back(record);
+            .push_back(at);
+        by_key.entry(key).or_default().push_back(at);
+        if list == "editions" {
+            index_chapters(record.get("chapters"), at, &mut by_uid);
+        }
     }
-    let records = new.iter().enumerate().map(|(at, record)| {
-        let found = by_key
-            .get_mut(&record_key(list, record, at))
-            .and_then(std::collections::VecDeque::pop_front);
-        let (Some(Tree::Object(was)), Tree::Object(now)) = (found, record) else {
-            return record.clone();
-        };
-        let mut now = now.clone();
-        for below in ["chapters", "children"] {
-            if let Some(v) = take(&mut now, below) {
-                put(&mut now, below, carry_list(below, member(was, below), v));
+    let keys: Vec<String> = new
+        .iter()
+        .enumerate()
+        .map(|(at, record)| record_key(list, record, at))
+        .collect();
+    let mut used = vec![false; old.len()];
+    let mut claim = |queue: Option<&mut VecDeque<usize>>| {
+        let queue = queue?;
+        while let Some(at) = queue.pop_front() {
+            if !std::mem::replace(&mut used[at], true) {
+                return Some(at);
             }
         }
-        if let (Some(was_scope), Some(Tree::Object(scope))) =
-            (member(was, "scope"), take(&mut now, "scope"))
-        {
-            let scope = match was_scope {
-                Tree::Object(w) => carry(w, scope, SCOPE),
-                _ => scope,
-            };
-            put(&mut now, "scope", Tree::Object(scope));
+        None
+    };
+    let mut found: Vec<Option<usize>> = new
+        .iter()
+        .zip(&keys)
+        .map(|(record, key)| claim(identical.get_mut(&(key.clone(), known_view(record, known)))))
+        .collect();
+    for (slot, key) in found.iter_mut().zip(&keys) {
+        if slot.is_none() {
+            *slot = claim(by_key.get_mut(key));
         }
-        Tree::Object(carry(was, now, known))
-    });
-    Tree::List(records.collect())
+    }
+    let mut records: Vec<Tree> = new
+        .into_iter()
+        .zip(found)
+        .map(|(record, found)| {
+            let Tree::Object(mut now) = record else {
+                return record;
+            };
+            let was = match found.map(|at| &old[at]) {
+                Some(Tree::Object(w)) => Some(w),
+                _ => None,
+            };
+            if list == "editions" {
+                if let Some(v) = take(&mut now, "chapters") {
+                    let siblings = was.and_then(|w| member(w, "chapters"));
+                    put(
+                        &mut now,
+                        "chapters",
+                        carry_chapters(siblings, v, found, &mut by_uid),
+                    );
+                }
+            }
+            let Some(was) = was else {
+                return Tree::Object(now);
+            };
+            // Only tags have a scope to merge; elsewhere the name is unknown.
+            if list == "tags" {
+                if let (Some(Tree::Object(was_scope)), Some(Tree::Object(scope))) =
+                    (member(was, "scope"), member(&now, "scope"))
+                {
+                    let scope = carry(was_scope, scope.clone(), SCOPE);
+                    put(&mut now, "scope", Tree::Object(scope));
+                }
+            }
+            Tree::Object(carry(was, now, known))
+        })
+        .collect();
+    records.extend(
+        old.iter()
+            .zip(used)
+            .filter(|(record, used)| !used && not_understood(list, record))
+            .map(|(record, _)| record.clone()),
+    );
+    records
+}
+
+fn items(value: Option<&Tree>) -> &[Tree] {
+    match value {
+        Some(Tree::List(l)) => l,
+        _ => &[],
+    }
+}
+
+/// Every language an entry states for a tag value, an edition or a chapter.
+fn languages(entry: &Tree) -> Vec<&str> {
+    fn named<'a>(holder: &'a Tree, out: &mut Vec<&'a str>) {
+        for name in items(holder.get("names")) {
+            out.extend(text_of(name.get("language")));
+        }
+        for below in ["chapters", "children"] {
+            items(holder.get(below)).iter().for_each(|c| named(c, out));
+        }
+    }
+    let mut out = Vec::new();
+    for tag in items(entry.get("tags")) {
+        for value in items(tag.get("values")) {
+            out.extend(text_of(value.get("language")));
+        }
+    }
+    items(entry.get("editions"))
+        .iter()
+        .for_each(|e| named(e, &mut out));
+    out
+}
+
+/// Refuses a language that is not a canonical tag, unless the entry already
+/// held it: existing data is kept as it is.
+fn canonical_languages(new: &Tree, old: Option<&Tree>) -> Result<(), EditError> {
+    let held: HashSet<&str> = old.map(languages).unwrap_or_default().into_iter().collect();
+    for language in languages(new) {
+        let canonical = meedya_lang::tag::canonicalise(language);
+        if !held.contains(language) && (canonical.is_malformed() || canonical.tag != language) {
+            return Err(EditError::NotCanonicalLanguage(language.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses to replace an extension by an older version of itself: a section a
@@ -447,11 +722,20 @@ impl Manifest {
             .entries()
             .enumerate()
             .filter(|(_, e)| e.id() == Some(at.id.0.as_str()));
-        match (found.next(), found.next()) {
-            (Some((i, e)), None) if e.media().as_ref() == Some(&at.media) => Ok(i),
-            (Some(_), Some(_)) => Err(EditError::AmbiguousEntry),
-            _ => Err(EditError::NoSuchEntry),
+        let i = match (found.next(), found.next()) {
+            (Some((i, e)), None) if e.media().is_some_and(|m| at.recorded(&m)) => i,
+            (Some(_), Some(_)) => return Err(EditError::AmbiguousEntry),
+            _ => return Err(EditError::NoSuchEntry),
+        };
+        // Another writer may have added an entry since the match.
+        let claiming = self
+            .entries()
+            .filter(|e| e.media().is_some_and(|m| is_same_file(&m, &at.file)))
+            .count();
+        if claiming > 1 {
+            return Err(EditError::Conflict);
         }
+        Ok(i)
     }
 
     /// Refuses when an entry other than the one at `except` is for `media`.
@@ -481,6 +765,7 @@ impl Manifest {
         }
         let mut next = self.clone();
         let out = make(&mut next)?;
+        next.refused_pictures = Default::default();
         // The digest no longer matches the text (section 17.3).
         next.root.retain(|(n, _)| n != "integrity");
         check::manifest(&next.root).map_err(EditError::Invalid)?;
@@ -503,6 +788,10 @@ impl Manifest {
         new: &[NewAsset],
         limits: &WriteLimits,
     ) -> Result<(), EditError> {
+        let mut named = HashSet::new();
+        strings(entry, &mut |s| {
+            named.insert(s);
+        });
         for asset in new {
             let key = asset_key(&asset.bytes);
             let (class, size) =
@@ -512,6 +801,9 @@ impl Manifest {
             if bytes > limit {
                 return Err(EditError::OverSetting { key, bytes, limit });
             }
+            if !named.contains(key.as_str()) {
+                return Err(EditError::UnnamedAsset(key));
+            }
             self.store(key, asset, size)?;
         }
         let mut missing = None;
@@ -520,7 +812,23 @@ impl Manifest {
                 missing = Some(key.to_owned());
             }
         });
-        missing.map_or(Ok(()), |key| Err(EditError::MissingAsset(key)))
+        if let Some(key) = missing {
+            return Err(EditError::MissingAsset(key));
+        }
+        // GIF and TIFF only as copied from a file (section 11.1).
+        for picture in items(entry.get("pictures")) {
+            if carried_or_kept(picture) {
+                continue;
+            }
+            let carried = ["asset", "still"]
+                .iter()
+                .filter_map(|n| text_of(picture.get(n)))
+                .any(|key| self.is_gif_or_tiff(key));
+            if carried {
+                return Err(EditError::ItemRefused(Reason::TypeNotAllowed));
+            }
+        }
+        Ok(())
     }
 
     /// Puts one checked asset into the pool.
@@ -543,8 +851,13 @@ impl Manifest {
             return Err(EditError::AssetHeldExternally(key));
         }
         // The claimed type of a held copy stays when the bytes bear it out.
-        let holds = text_of(member(&members, "type"))
-            .is_some_and(|t| check_bytes(t, &asset.bytes, &ReadLimits::default()).is_ok());
+        let held = text_of(member(&members, "type"));
+        let holds =
+            held.is_some_and(|t| check_bytes(t, &asset.bytes, &ReadLimits::default()).is_ok());
+        let opaque = |t: &str| matches!(t, "application/octet-stream" | "text/plain");
+        if holds && held.is_some_and(opaque) && !opaque(&asset.media_type) {
+            return Err(EditError::AssetTypeConflict(key));
+        }
         if !holds {
             put(&mut members, "type", Tree::Text(asset.media_type.clone()));
         }
@@ -596,6 +909,11 @@ impl Manifest {
                 });
             }
         }
+        // The reserved external form is kept (section 11.5).
+        candidates.retain(|key| {
+            self.asset_members(key)
+                .is_none_or(|m| member(m, "external").is_none())
+        });
         if candidates.is_empty() {
             return;
         }
@@ -620,6 +938,7 @@ impl Manifest {
             getrandom::fill(&mut random).map_err(|_| EditError::NoRandom)?;
             let id = hex(&random);
             let tree = Tree::Object(entry.members(&id)?);
+            canonical_languages(&tree, None)?;
             m.store_assets(&tree, &entry.assets, &limits)?;
             m.entry_list()?.push(tree);
             m.stamp_file(&entry.stamp);
@@ -636,22 +955,35 @@ impl Manifest {
             let i = m.position(at)?;
             m.only_description(&entry.media, Some(i))?;
             let mut new = entry.members(&at.id.0)?;
+            let supplied_entry = Tree::Object(new.clone());
             let old = m.entry_list()?[i].clone();
             let Tree::Object(old_members) = &old else {
                 return Err(EditError::NoSuchEntry);
             };
+            canonical_languages(&supplied_entry, Some(&old))?;
             if let (Some(Tree::Object(was)), Some(Tree::Object(now))) =
                 (member(old_members, "media"), take(&mut new, "media"))
             {
-                put(&mut new, "media", Tree::Object(carry(was, now, MEDIA)));
+                // What an app did not measure again stays, for the same file.
+                let same = old
+                    .get("media")
+                    .and_then(MediaIdentity::from_tree)
+                    .is_some_and(|was| is_same_file(&was, &entry.media));
+                let known: Vec<&str> = MEDIA
+                    .iter()
+                    .copied()
+                    .filter(|n| !same || !MEASURED.contains(n))
+                    .collect();
+                put(&mut new, "media", Tree::Object(carry(was, now, &known)));
             }
             for list in ["tags", "editions", "pictures", "attachments"] {
-                if let Some(v) = take(&mut new, list) {
-                    put(
-                        &mut new,
-                        list,
-                        carry_list(list, member(old_members, list), v),
-                    );
+                let given = match take(&mut new, list) {
+                    Some(Tree::List(l)) => l,
+                    _ => Vec::new(),
+                };
+                let records = carry_list(list, member(old_members, list), given);
+                if !records.is_empty() {
+                    put(&mut new, list, Tree::List(records));
                 }
             }
             let extensions = take(&mut new, "extensions");
@@ -660,7 +992,7 @@ impl Manifest {
                 new.push(("extensions".into(), e));
             }
             let tree = Tree::Object(carry(old_members, new, ENTRY));
-            m.store_assets(&tree, &entry.assets, &limits)?;
+            m.store_assets(&supplied_entry, &entry.assets, &limits)?;
             m.entry_list()?[i] = tree;
             m.stamp_file(&entry.stamp);
             m.drop_orphans(&old);
@@ -690,6 +1022,17 @@ impl Manifest {
             }
             for (name, v) in stamp.members() {
                 put(&mut entry, &name, v);
+            }
+            // The same file under another name: record it (section 6.3).
+            if nfc(&at.file.file_name) != nfc(&at.media.file_name) {
+                if let Some(Tree::Object(mut media)) = member(&entry, "media").cloned() {
+                    put(
+                        &mut media,
+                        "fileName",
+                        Tree::Text(at.file.file_name.clone()),
+                    );
+                    put(&mut entry, "media", Tree::Object(media));
+                }
             }
             m.entry_list()?[i] = Tree::Object(entry);
             m.stamp_file(stamp);
@@ -746,5 +1089,38 @@ impl WriteLimits {
             Class::Pdf => self.pdf(),
             Class::Other => self.other(),
         }
+    }
+}
+
+/// Whether a picture record says its bytes were copied from a file.
+fn carried_or_kept(picture: &Tree) -> bool {
+    matches!(text_of(picture.get("origin")), Some("carried" | "kept"))
+}
+
+impl Manifest {
+    fn is_gif_or_tiff(&self, key: &str) -> bool {
+        let held = self.asset_members(key).and_then(|m| member(m, "type"));
+        matches!(text_of(held), Some("image/gif" | "image/tiff"))
+    }
+
+    /// The assets that pictures name, none of them as carried or kept: a GIF
+    /// or TIFF among these is unavailable (section 11.1).
+    pub(crate) fn pictures_not_copied(&self) -> &HashSet<String> {
+        self.refused_pictures.get_or_init(|| {
+            let (mut copied, mut other) = (HashSet::new(), HashSet::new());
+            for entry in self.entries() {
+                for picture in items(entry.tree.get("pictures")) {
+                    let into = if carried_or_kept(picture) {
+                        &mut copied
+                    } else {
+                        &mut other
+                    };
+                    for name in ["asset", "still"] {
+                        into.extend(text_of(picture.get(name)));
+                    }
+                }
+            }
+            other.difference(&copied).map(|k| (*k).to_owned()).collect()
+        })
     }
 }

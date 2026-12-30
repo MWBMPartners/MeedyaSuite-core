@@ -92,8 +92,18 @@ fn png(b: &[u8], out: &mut Picture) {
             b"acTL" => out.animated = be(b, at + 8, 4).is_some_and(|frames| frames > 1),
             _ => {}
         }
-        at = at.saturating_add(len as usize + 12);
+        let Some(next) = after(at, len, 12) else {
+            break;
+        };
+        at = next;
     }
+}
+
+/// The place after a chunk of `len` bytes and `extra` of framing that starts at
+/// `at`, or `None` when no place in memory is that far (32-bit targets).
+fn after(at: usize, len: u64, extra: usize) -> Option<usize> {
+    at.checked_add(usize::try_from(len).ok()?)?
+        .checked_add(extra)
 }
 
 fn jpeg(b: &[u8]) -> Option<(u64, u64)> {
@@ -112,7 +122,7 @@ fn jpeg(b: &[u8]) -> Option<(u64, u64)> {
             0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
                 return be(b, at + 7, 2).zip(be(b, at + 5, 2));
             }
-            _ => at += 2 + be(b, at + 2, 2)? as usize,
+            _ => at = after(at, be(b, at + 2, 2)?, 2)?,
         }
     }
 }
@@ -121,7 +131,7 @@ fn jpeg(b: &[u8]) -> Option<(u64, u64)> {
 fn sub_blocks(b: &[u8], mut at: usize) -> Option<usize> {
     loop {
         let len = *b.get(at)? as usize;
-        at += 1 + len;
+        at = after(at, len as u64, 1)?;
         if len == 0 {
             return Some(at);
         }
@@ -183,10 +193,10 @@ fn webp(b: &[u8], out: &mut Picture) {
 
 fn tiff(b: &[u8]) -> Option<(u64, u64)> {
     let number = if b.starts_with(b"MM") { be } else { le };
-    let ifd = number(b, 4, 4)? as usize;
+    let ifd = usize::try_from(number(b, 4, 4)?).ok()?;
     let (mut width, mut height) = (None, None);
     for i in 0..number(b, ifd, 2)? as usize {
-        let at = ifd + 2 + i * 12;
+        let at = ifd.checked_add(i.checked_mul(12)?.checked_add(2)?)?;
         let value = match number(b, at + 2, 2)? {
             3 => number(b, at + 8, 2),
             4 => number(b, at + 8, 4),
@@ -212,14 +222,14 @@ fn boxes(b: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
             size = be(b, at + 8, 8)?;
             header = 16;
         } else if size == 0 {
-            size = (b.len() - at) as u64;
+            size = b.len().checked_sub(at)? as u64;
         }
         if size < header {
             return None;
         }
         // A box that claims more than there is ends at the end.
         let end = (at as u64).saturating_add(size).min(b.len() as u64) as usize;
-        let body = b.get(at + header as usize..end)?;
+        let body = b.get(at.checked_add(header as usize)?..end)?;
         at = end;
         Some((kind, body))
     })
@@ -306,6 +316,16 @@ mod tests {
         b.extend(h.to_be_bytes());
         b.extend([8, colour, 0, 0, interlace, 0, 0, 0, 0]);
         b
+    }
+
+    #[test]
+    fn a_chunk_that_ends_past_memory_stops_the_walk() {
+        assert_eq!(after(8, 4, 12), Some(24));
+        assert_eq!(after(usize::MAX - 11, 0, 12), None);
+        assert_eq!(after(8, u64::MAX, 12), None);
+        let mut png = png_header(1, 1, 6, 0);
+        png.extend([0xFF; 8]);
+        assert!(!inspect("image/png", &png).too_large());
     }
 
     #[test]

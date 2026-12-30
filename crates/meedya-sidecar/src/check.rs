@@ -225,8 +225,14 @@ fn local_names(v: &Tree) -> Check {
 
 fn fingerprint(v: &Tree) -> Check {
     let m = object(v)?;
-    name_like(64)(required(m, "algorithm")?)?;
-    name_like(256)(required(m, "value")?)
+    let algorithm = text(required(m, "algorithm")?, 1, 64)?;
+    let value = required(m, "value")?;
+    // Only our own algorithm has a form we know (sections 6.2 and 14.2).
+    if algorithm == crate::identity::HT4M {
+        hex(64)(value)
+    } else {
+        name_like(256)(value)
+    }
 }
 
 pub(crate) fn media(v: &Tree) -> Check {

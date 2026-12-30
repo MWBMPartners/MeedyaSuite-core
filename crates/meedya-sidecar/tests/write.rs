@@ -17,7 +17,7 @@ use meedya_sidecar::{
 fn identity(name: &str, size: u64) -> MediaIdentity {
     let print = Fingerprint {
         algorithm: "sha256-ht4m".into(),
-        value: "aa".into(),
+        value: "a".repeat(64),
     };
     MediaIdentity::new(name, "matroska", size, Some(0), print)
 }

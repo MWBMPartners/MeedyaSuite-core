@@ -134,6 +134,26 @@ enum Place {
     Other,
 }
 
+/// Text held in memory, which fails as soon as it would pass `cap` bytes.
+struct Capped {
+    out: Vec<u8>,
+    cap: u64,
+}
+
+impl Write for Capped {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if (self.out.len() + bytes.len()) as u64 > self.cap {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 type Data<'a, W> = dyn FnMut(&Tree, &mut W) -> Result<(), WriteError> + 'a;
 
 fn string<W: Write>(out: &mut W, s: &str) -> io::Result<()> {
@@ -260,7 +280,7 @@ fn copy<S: Read + Seek, W: Write>(old: &mut S, span: Span, out: &mut W) -> Resul
         let want = left.min(buffer.len() as u64) as usize;
         old.read_exact(&mut buffer[..want]).map_err(changed)?;
         for &b in &buffer[..want] {
-            if b < 0x20 || (b == b'"' && !escaped) {
+            if !(0x20..0x80).contains(&b) || (b == b'"' && !escaped) {
                 return Err(WriteError::SourceChanged);
             }
             escaped = !escaped && b == b'\\';
@@ -287,8 +307,12 @@ impl Manifest {
     }
 
     /// The text without the asset data, and how long that data is.
-    fn skeleton(&self, indent: Option<usize>) -> Result<(Vec<u8>, u64), WriteError> {
-        let mut out = Vec::new();
+    /// Stops with an I/O error of kind `OutOfMemory` once past `cap` bytes.
+    fn skeleton(&self, indent: Option<usize>, cap: u64) -> Result<(Vec<u8>, u64), WriteError> {
+        let mut out = Capped {
+            out: Vec::new(),
+            cap,
+        };
         let mut data = 0u64;
         let root = Tree::Object(self.root.clone());
         value(&mut out, &root, Place::Top, indent, &mut |tree, _| {
@@ -299,8 +323,8 @@ impl Manifest {
             };
             Ok(())
         })?;
-        out.push(b'\n');
-        Ok((out, data))
+        out.write_all(b"\n")?;
+        Ok((out.out, data))
     }
 
     /// Writes the manifest. `old` is the file it was read from, needed when it
@@ -317,11 +341,13 @@ impl Manifest {
         // Indented, unless the white space would break the metadata limit.
         let limits = ScanLimits::default();
         let mut indent = Some(0);
-        let (mut skeleton, data) = self.skeleton(indent)?;
-        if skeleton.len() as u64 > limits.max_metadata_bytes() {
-            indent = None;
-            skeleton = self.skeleton(indent)?.0;
-        }
+        let (skeleton, data) = match self.skeleton(indent, limits.max_metadata_bytes()) {
+            Err(WriteError::Io(e)) if e.kind() == io::ErrorKind::OutOfMemory => {
+                indent = None;
+                self.skeleton(indent, u64::MAX)?
+            }
+            other => other?,
+        };
         let read_back = scan(skeleton.as_slice(), &limits).map_err(|e| match e {
             ScanError::Refused { reason, .. } => WriteError::Refused(reason),
             ScanError::Io(e) => WriteError::Io(e),
@@ -355,5 +381,27 @@ impl Manifest {
         out.write_all(b"\n")?;
         out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_past_its_cap_is_given_up_early() {
+        let generator = crate::Generator {
+            app: "a".into(),
+            version: None,
+            build: None,
+        };
+        let written = crate::Timestamp::parse("2030-01-02T03:04:05Z").unwrap();
+        let m = Manifest::new(generator, written);
+        let whole = m.skeleton(Some(0), u64::MAX).unwrap().0.len() as u64;
+        assert!(m.skeleton(Some(0), whole).is_ok());
+        assert!(matches!(
+            m.skeleton(Some(0), whole - 1),
+            Err(WriteError::Io(e)) if e.kind() == io::ErrorKind::OutOfMemory
+        ));
     }
 }

@@ -83,14 +83,14 @@ fn a_name_that_is_not_text_keeps_its_bytes() {
 
 fn media(name: &str, size: u64, duration: &str, more: &str) -> String {
     format!(
-        r#"{{"fileName":"{name}","container":"matroska","sizeBytes":{size},"durationNs":{duration},"fingerprint":{{"algorithm":"sha256-ht4m","value":"aa"}}{more}}}"#
+        r#"{{"fileName":"{name}","container":"matroska","sizeBytes":{size},"durationNs":{duration},"fingerprint":{{"algorithm":"sha256-ht4m","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}{more}}}"#
     )
 }
 
 fn file(name: &str, size: u64, duration: Option<u64>) -> MediaIdentity {
     let print = Fingerprint {
         algorithm: "sha256-ht4m".into(),
-        value: "aa".into(),
+        value: "a".repeat(64),
     };
     MediaIdentity::new(name, "matroska", size, duration, print)
 }

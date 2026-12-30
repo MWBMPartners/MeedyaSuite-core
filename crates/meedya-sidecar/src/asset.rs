@@ -210,7 +210,7 @@ fn matches_type(claimed: &str, head: &[u8]) -> bool {
         "image/gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
         "image/tiff" => head.starts_with(b"II*\0") || head.starts_with(b"MM\0*"),
         "video/quicktime" => major == Some(b"qt  "),
-        "video/mp4" => major.is_some_and(|m| m != b"qt  " && !is_heic(&m) && !avif),
+        "video/mp4" => major.is_some_and(|m| m != b"qt  ") && !brands.iter().any(is_heic) && !avif,
         "application/pdf" => head.starts_with(b"%PDF-"),
         "font/ttf" => head.starts_with(&[0, 1, 0, 0]) || head.starts_with(b"true"),
         "font/otf" => head.starts_with(b"OTTO"),
@@ -348,7 +348,10 @@ impl Manifest {
         if mime == SVG {
             return refused(Reason::SvgNotSupported);
         }
-        if !ALLOWED.contains(&mime) {
+        if !ALLOWED.contains(&mime)
+            || (matches!(mime, "image/gif" | "image/tiff")
+                && self.pictures_not_copied().contains(key))
+        {
             return refused(Reason::TypeNotAllowed);
         }
         let text = match member(members, "data") {
@@ -513,6 +516,8 @@ mod tests {
         assert!(!is("video/mp4", &[b"mif1", b"avif"]));
         assert!(is("image/heic", &[b"heic"]));
         assert!(!is("video/mp4", &[b"heic"]));
+        assert!(!is("video/mp4", &[b"mif1", b"heic"]));
+        assert!(is("image/heic", &[b"mif1", b"heic"]));
         assert!(!is("image/avif", &[b"isom"]));
     }
 }

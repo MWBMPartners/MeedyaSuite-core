@@ -32,6 +32,8 @@ pub struct SameFile {
     pub(crate) id: EntryId,
     /// The entry's identity as it was when matched.
     pub(crate) media: MediaIdentity,
+    /// The media file that was asked about.
+    pub(crate) file: MediaIdentity,
 }
 
 impl SameFile {
@@ -43,6 +45,18 @@ impl SameFile {
     /// The identity written in the entry, which may name the file differently.
     pub fn media(&self) -> &MediaIdentity {
         &self.media
+    }
+
+    /// Whether `now` is what the matched entry said, the file name aside when
+    /// an edit has since written the file's present one.
+    pub(crate) fn recorded(&self, now: &MediaIdentity) -> bool {
+        if now.file_name == self.file.file_name {
+            let mut now = now.clone();
+            now.file_name.clone_from(&self.media.file_name);
+            now == self.media
+        } else {
+            *now == self.media
+        }
     }
 }
 
@@ -76,7 +90,7 @@ pub struct MatchReport {
 }
 
 /// What differs between the used entry and another one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Difference {
     /// A file-level tag both have, by its name in capitals.
     Tag(String),
@@ -86,7 +100,7 @@ pub enum Difference {
     FrontCover,
 }
 
-fn nfc(s: &str) -> String {
+pub(crate) fn nfc(s: &str) -> String {
     s.nfc().collect()
 }
 
@@ -126,7 +140,8 @@ impl Manifest {
                 };
                 let id = EntryId(id.to_owned());
                 if is_same_file(&media, file) {
-                    same.push(SameFile { id, media });
+                    let file = file.clone();
+                    same.push(SameFile { id, media, file });
                 } else if media.content_digest.is_some()
                     && media.content_digest == file.content_digest
                 {
@@ -158,14 +173,14 @@ impl Manifest {
     /// `entries-differ`. Information only; nothing is changed.
     pub fn differences_from(&self, used: &SameFile, present: &[&str]) -> Vec<Difference> {
         let present: Vec<String> = present.iter().map(|n| nfc(n)).collect();
-        let Some(mine) = self
-            .entries()
-            .find(|e| e.id() == Some(used.id.as_str()) && e.media().as_ref() == Some(&used.media))
-        else {
+        let Some(mine) = self.entries().find(|e| {
+            e.id() == Some(used.id.as_str()) && e.media().is_some_and(|m| used.recorded(&m))
+        }) else {
             return Vec::new();
         };
         let own = nfc(&used.media.file_name);
         let mut out: Vec<Difference> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for other in self.entries() {
             let Some(name) = other.file_name().map(nfc) else {
                 continue;
@@ -174,7 +189,7 @@ impl Manifest {
                 continue;
             }
             for difference in compare(mine.tree, other.tree) {
-                if !out.contains(&difference) {
+                if seen.insert(difference.clone()) {
                     out.push(difference);
                 }
             }
