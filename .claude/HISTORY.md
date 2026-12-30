@@ -1164,3 +1164,12 @@ Round 3 found no serious fault; the round 2 tests only partly guarded the fixes.
 ### 2026-12-30 — sidecar plan step 1: model fixes (not yet reviewed)
 
 Branch `work/140-lane-model`. In `meedya-composition`: Matroska `TrackUID` text now refuses "0" and leading zeros (documents accepted before are refused now); `View` gained an optional `id` (`ViewId`, error `duplicate_view_id`); new `rebind` with `NewTrackId`, `TrackKind`, `RebindError`. The plan did not say how "wrong kind" reaches `rebind`, so each entry states the kind of track read from the new file. Follow-up for steps 11 to 13: whole-view comparisons in `output_rules.rs` would treat an added view id as a layout change. Measured on macOS: 1463 default, 1868 `--all-features` (the crate: 312), 0 failing.
+
+---
+
+## 2026-12-30 — `meedya-sidecar`, step 2 of the `.meedyameta` plan (issue #140; decision D-059; branch `work/140-lane-sidecar`, not yet reviewed)
+
+Built by Sonnet from `docs/plans/issue-140-170-171-plan.md` (parts 2.1, 3.1 and step 2) and the draft spec at MeedyaMuxer commit `243079a5`; no code copied. New crate with `scan` (one pass, no recursion), `Tree` and `Reason` (the 31 codes of section 21), 22 tests; `meedya-core` feature `sidecar`; CI `--each-feature` now covers it and `meedya-composition`.
+
+- Choices beyond the plan: `Tree::Data(Span)` stands for a skipped asset `data` string; the scanner applies the fixed count limits (it is where `too-many` can be refused before anything large is kept) but no text length limits; `-0` reads as 0; a separate enum for our own reason codes waits for the first such code.
+- Measured on macOS: `cargo test --workspace` 1473, `--all-features` 1878, 0 failing. Linux 1465 / 1870 worked out (macOS minus 8); CI has not run on this branch. `cargo hack` is not installed here (feature builds checked one by one with `cargo check`); coverage percentage NOT RUN.

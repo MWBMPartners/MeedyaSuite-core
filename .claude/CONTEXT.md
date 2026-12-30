@@ -38,13 +38,14 @@ Apps consume this via direct Cargo git dependency (Rust apps) or C FFI / WASM bi
 | [meedya-fingerprint](../crates/meedya-fingerprint/) | AcoustID client + ReplayGain EBU R128 analyser (bounded FFmpeg subprocess). Pure-Rust Chromaprint fingerprint generation (no fpcalc) behind the non-default `chromaprint` feature. | **Implemented** | 12 (17 all-features) |
 | [meedya-lang](../crates/meedya-lang/) | Shared implementation of the Media Language & BCP 47 Policy (`MWBM-MEDIA-LANG`): canonical tag parsing, stored order, presentation order, role ordering, preference matching (never guessing which of two same-ID tracks was meant — refuses with an error instead), sidecar naming. Conformance-tested against a 290-case fixture shared with the PHP implementation; the test runner also refuses a damaged case file, including a wrong type, a forbidden null or a list where an object belongs anywhere (21 tests prove it, three of them running tables of damaged copies). No feature flags — same test count either way. | **Implemented** | 120 |
 | [meedya-db](../crates/meedya-db/) | MeedyaDB API client + `Track`/`Album`/`Artist` models + `DbExporter` trait. | **Implemented** | 4 |
+| [meedya-sidecar](../crates/meedya-sidecar/) | **Provisional** `.meedyameta` companion file (issue #140; decision D-059; draft spec at MeedyaMuxer commit `243079a5`). So far only the strict scanner (`scan`, `Tree`, `Reason`): no manifest, matching or disk access yet. Opt-in `sidecar` feature of `meedya-core`, in `full`. Plan: `docs/plans/issue-140-170-171-plan.md`. | **Scanner only (provisional, not yet reviewed)** | 22 |
 | [meedya-core](../crates/meedya-core/) | Facade re-exporting all implemented crates behind feature flags. | **Implemented** | — |
 
-**Total: 1455 tests with default features, 1860 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1463 / 1868, 8 more tests exist only on macOS) on `work/140-lane-model`; CI has not yet confirmed them. Windows: not measured here.
+**Total: 1465 tests with default features, 1870 with `--all-features`** (the CI configuration), the Linux CI figures, worked out on 2026-12-30 from the macOS measurement (1473 / 1878, 8 more tests exist only on macOS) on `work/140-lane-sidecar`; CI has not yet confirmed them. Windows: not measured here.
 
 > **Measured, not carried forward.** Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (a test from main, untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 
-Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (adds up to 1868 on macOS).
+Per-crate, `--all-features`: `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-sidecar` 22 · `meedya-tags-extended` 183 (adds up to 1878 on macOS).
 
 > **Public API specification for partner apps**: see [`docs/API.md`](../docs/API.md). Keep that file in sync with public API changes — see the standing task in [CLAUDE.md](CLAUDE.md#standing-tasks).
 
@@ -143,7 +144,7 @@ quietly disagree.
 
 ### meedya-core
 
-Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `providers` / `tags-extended` / `library-import` / `db` / `keyring` / `full`). All implemented crates re-exported as top-level modules. `meedya_core::prelude` re-exports common types: `CommonTag`, `IdentifierType`, `MetadataError`, `TagRegistry`, `AudioCodec`, `ChannelConfig`, `CodecRegistry`, `ContainerFormat`, `SpatialType`, `MetadataProvider`, `ProviderCapabilities`, `CredentialStore`, `ProviderRateLimiter`, `ProviderResult`, `SearchQuery`, `Lyrics`, `LyricsProvider`, `SyncedLine`, `TrackQuery`, `TagFile`, `ExtendedTags`, `MusicalKey`, `KeyMode`, `Note`, `CuePoint`, `LoopPoint`, `BeatGrid`, `Source`, `LibraryEntry`, `EntryLocator`, `ImportReport`, `SourceInfo`.
+Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `providers` / `tags-extended` / `library-import` / `db` / `sidecar` / `keyring` / `full`). All implemented crates re-exported as top-level modules. `meedya_core::prelude` re-exports common types: `CommonTag`, `IdentifierType`, `MetadataError`, `TagRegistry`, `AudioCodec`, `ChannelConfig`, `CodecRegistry`, `ContainerFormat`, `SpatialType`, `MetadataProvider`, `ProviderCapabilities`, `CredentialStore`, `ProviderRateLimiter`, `ProviderResult`, `SearchQuery`, `Lyrics`, `LyricsProvider`, `SyncedLine`, `TrackQuery`, `TagFile`, `ExtendedTags`, `MusicalKey`, `KeyMode`, `Note`, `CuePoint`, `LoopPoint`, `BeatGrid`, `Source`, `LibraryEntry`, `EntryLocator`, `ImportReport`, `SourceInfo`.
 
 ## Key design decisions
 
@@ -167,9 +168,9 @@ Facade with feature flags (`metadata` / `codecs` / `fingerprint` / `lyrics` / `p
 ## Build / test
 
 ```bash
-cargo build --workspace          # all 13 crates
-cargo test  --workspace          # 1455 tests
-cargo test  --workspace --all-features   # 1860 tests (the CI configuration)
+cargo build --workspace          # all 14 crates
+cargo test  --workspace          # 1465 tests
+cargo test  --workspace --all-features   # 1870 tests (the CI configuration)
 cargo test  -p meedya-metadata   # single crate
 cargo doc   --workspace --no-deps --open  # exhaustive auto-generated reference
 ```

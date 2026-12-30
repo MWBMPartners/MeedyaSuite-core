@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (`meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-30 (`meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -26,6 +26,7 @@
   - [`meedya-lyrics`](#meedya-lyrics)
   - [`meedya-metadata`](#meedya-metadata)
   - [`meedya-providers`](#meedya-providers)
+  - [`meedya-sidecar`](#meedya-sidecar)
   - [`meedya-tags-extended`](#meedya-tags-extended)
 - [Common workflows](#common-workflows)
 - [Stability and versioning](#stability-and-versioning)
@@ -52,15 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 705 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
+| `meedya-sidecar` | `reason`, `scan`, `tree` (the strict scanner of the draft `.meedyameta` file only; opt-in `sidecar` feature on `meedya-core`) | 22 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 183 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1455 tests** with default features, **1860** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1463 / 1868, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
+**Total: 1465 tests** with default features, **1870** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1473 / 1878, nothing failed) minus the 8 tests that exist only on macOS; CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-tags-extended` 183 (add up to 1868 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1455 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 312 · `meedya-core` 0 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 705 · `meedya-providers` 201 · `meedya-sidecar` 22 · `meedya-tags-extended` 183 (add up to 1878 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-tags-extended`) and sum to 1465 on Linux (the per-crate figures above were measured on macOS, which runs 8 more tests that exist only there).
 
 ---
 
@@ -1411,6 +1413,32 @@ pub fn deduplicate(arts: &[CoverArtInfo]) -> Vec<CoverArtInfo>;
 ```
 
 ---
+
+### `meedya-sidecar`
+
+**PROVISIONAL.** The `.meedyameta` file beside a media file (issue #140; decision D-059). The format is a draft and unreviewed (MeedyaSuite-specs #15 and #17); the crate follows MeedyaMuxer's `docs/specs/meedyameta.md` at commit `243079a5`. Opt-in `sidecar` feature of `meedya-core` (in `full`, not `default`); no features of its own yet.
+
+**So far only the lowest layer exists.** It does not check `format` or the version, has no manifest, entry, asset or matching types, and never touches the disk.
+
+```rust
+pub fn scan<R: Read>(reader: R, limits: &ScanLimits) -> Result<Tree, ScanError>;
+
+pub struct ScanLimits { /* private */ }   // Default: 1 GiB file, 64 MiB metadata part
+// with_max_file_bytes(n), with_max_metadata_bytes(n): lower only; max_file_bytes(), max_metadata_bytes()
+
+pub enum ScanError { Refused { reason: Reason, offset: u64 }, Io(std::io::Error) }  // reason() -> Option<Reason>
+
+pub enum Tree { Null, Bool(bool), Int(i64), Text(String), List(Vec<Tree>),
+                Object(Vec<(String, Tree)>), Data(Span) }   // get(name) -> Option<&Tree>
+pub struct Span { pub start: u64, pub len: u64 }
+
+#[non_exhaustive] pub enum Reason { /* the 31 codes of the draft, section 21 */ }  // ALL, code(), Display
+```
+
+- One pass, no recursion, any JSON value at the top. Refuses: a byte-order mark (`bom`), bad UTF-8 or a lone surrogate (`bad-utf8`), anything not JSON or cut off (`bad-json`), a repeated member name (`duplicate-key`), `NaN`/`Infinity` (`non-finite-number`), a decimal point or exponent (`fraction-number`), more than 16 digits or beyond ±(2^53-1) (`integer-too-large`), more than 64 levels or chapters over 16 deep (`too-deep`), the fixed count limits (`too-many`), and the two size limits (`too-large`, `metadata-too-large`). `-0` is read as 0.
+- Count limits applied: 64 entries, 4,096 assets; per entry 50,000 tags, 256 editions, 100,000 chapters in all, 100,000 pictures, 4,096 attachments; 1,024 values per tag. **Text length limits are not applied here.**
+- The `data` string of an asset (`assets.<key>.data`) is checked as JSON but not kept: `Tree::Data` says where it is, counted from where reading started. It does not count towards the metadata limit. Base64 is not checked here.
+- An error holds a reason and a byte offset, never any of the file's content.
 
 ### `meedya-tags-extended`
 

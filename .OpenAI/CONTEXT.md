@@ -6,7 +6,7 @@
 
 ## What this is
 
-A Rust library (13 crates, a "workspace") shared by the MeedyaSuite apps — MeedyaDL,
+A Rust library (14 crates, a "workspace") shared by the MeedyaSuite apps — MeedyaDL,
 MeedyaManager, MeedyaConverter and others. It has **no web server and no web API**; partner apps
 use it as a code dependency. Its contract with those apps is [`docs/API.md`](../docs/API.md).
 
@@ -21,6 +21,9 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
   reviewed. See `.claude/HANDOFF.md` §0.0.
 - 2026-12-30, branch `work/140-lane-model`: step 1 of `docs/plans/issue-140-170-171-plan.md` (model fixes in `meedya-composition`) is built, not yet reviewed. See `.claude/HANDOFF.md` §0.
 - Full status board and open questions: `.claude/HANDOFF.md` §0.
+
+`.meedyameta` work (issues #140, #170, #171; plan `docs/plans/issue-140-170-171-plan.md`): see
+`.claude/HANDOFF.md` §0.
 
 ## Languages, tracks, subtitles and lyrics (mandatory)
 

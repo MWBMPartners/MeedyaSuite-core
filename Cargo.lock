@@ -1180,6 +1180,7 @@ dependencies = [
  "meedya-lyrics",
  "meedya-metadata",
  "meedya-providers",
+ "meedya-sidecar",
  "meedya-tags-extended",
 ]
 
@@ -1298,6 +1299,13 @@ dependencies = [
  "tokio",
  "tracing",
  "wiremock",
+]
+
+[[package]]
+name = "meedya-sidecar"
+version = "0.4.0"
+dependencies = [
+ "thiserror 2.0.18",
 ]
 
 [[package]]
