@@ -51,3 +51,6 @@ presentation = [
     "meedya-composition/matroska",
     "meedya-composition/output-plan",
 ]
+# Only for `tests/round_trip.rs`: the MP4 layout writer is needed there and
+# nowhere in this crate.
+round-trip-tests = ["files", "presentation", "meedya-composition/mp4-save"]

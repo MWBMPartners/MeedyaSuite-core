@@ -1405,3 +1405,7 @@ The plan promised records that could not be written. The check for what a sideca
 ## 2026-12-31 — step 13 re-check fix (not yet re-reviewed)
 
 `validate_plan` now checks the particular label's or time map's provenance before accepting a kept `record_lost`, so a stale saved plan cannot put a minor loss in place of a major one. Measured on macOS: 1594 / 2187, 0 failing.
+
+## 2026-12-31 — step 14: round trip and player measurement (not yet reviewed)
+
+The whole journey now has a test: MP4 with an inset → `mkvmerge` → MKV and sidecar → `ffmpeg` → MP4, with packet hashes and track headers compared. It showed that `mkvmerge` changes MPEG-4 Part 2 packets (H.264 is used), that `ffmpeg` gives the second picture an alternates number of its own (#203), and that an app has to copy a record's layout onto the new file itself (#213). Measured: VLC, Quick Look and AVFoundation show the main picture only for a written inset. Lesson: a layout written correctly is not a layout anybody sees; say so. Measured on macOS: 1594 / 2189, 0 failing.

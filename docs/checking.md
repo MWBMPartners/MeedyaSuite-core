@@ -297,3 +297,46 @@ MeedyaSuite-core stays MIT. It contains no FFmpeg code, links no FFmpeg library
 and ships no FFmpeg program: it runs the one the app supplies, as a separate
 program. An app that distributes FFmpeg takes on that build's licence (LGPL or
 GPL) itself.
+
+## Layouts in MP4 and MOV: what ordinary players show (measured)
+
+This part is not about the file check above. It records what was measured for
+issue #171 (plan step 14 of `docs/plans/issue-140-170-171-plan.md`): a layout
+written by this library into the file's own track headers.
+
+**Result: none of the three things measured showed the inset.** Each showed the
+main picture alone, at full size. So a written layout must not be described as
+"plays in" any of them; a person using one sees the main picture and not the
+second.
+
+Measured on 2026-12-31, macOS 27.3.1 (build 26C91), with no window opened.
+
+**Test file** (made from `ffmpeg` 9.1 test patterns and `mkvmerge` 104.0 by
+`crates/meedya-sidecar/tests/round_trip.rs`): H.264 MP4, a 320×240 `testsrc`
+picture, a 160×120 `testsrc2` picture placed at 120×90 in the top right corner,
+and sound. SHA-256
+`77988598dd821a3f4b1b310b714ee54ea049511c908324ccabeb969285920fd2`. The second
+file is the same after MP4 → MKV → MP4, its layout written again from the
+record: SHA-256
+`9e938df54a2bed71a7fdb9c3780e97b37153b83d18ed0f8b5e61908f89a3e5ea`. A later
+`ffmpeg` may make other bytes. `MP4Box -diso` showed the written values: track
+2 flags 3, scale 0.75 (a 120×90 picture), moved 200 to the right; track 1
+layer 1, track 2 layer 0 (in front).
+
+**Expected** of a player that obeys the layout: the main picture, with the
+second picture over its top right corner. **Seen**, the same for both files:
+
+| What | How it was asked | Seen | Picture |
+|---|---|---|---|
+| VLC 3.0.24 | `-I dummy --vout=dummy`, `scene` filter snapshot | main picture only | [inset-vlc.png](measurements/inset-vlc.png) |
+| Quick Look thumbnail (macOS 27.3.1) | `qlmanage -t` | main picture only | [inset-quicklook.png](measurements/inset-quicklook.png) |
+| AVFoundation: `AVPlayerItem` video output (macOS 27.3.1) | Swift script; it reported both picture tracks enabled | main picture only | [inset-avplayeritem.png](measurements/inset-avplayeritem.png) |
+| AVFoundation: `AVAssetImageGenerator` (macOS 27.3.1) | Swift script | main picture only | (as above) |
+
+The pictures are frames the programs wrote, not screen captures.
+
+**NOT RUN:** QuickTime Player 10.5 and IINA 1.5.2 (both can only be driven by
+opening windows on the screen, which was not done; the AVFoundation rows are
+**not** a QuickTime Player result). Also not run: any other player, any Windows,
+Linux, iOS or TV player, a turned inset, side-by-side layouts, and a MOV file.
+The capability table's `execute` column stays `NotMeasured` (#194).
