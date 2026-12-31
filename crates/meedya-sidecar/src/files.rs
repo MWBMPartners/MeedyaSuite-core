@@ -44,6 +44,8 @@ use sha2::{Digest, Sha256};
 use crate::asset::ReadLimits;
 use crate::edit::EditError;
 #[cfg(feature = "presentation")]
+use crate::edit::MAX_ENTRIES;
+#[cfg(feature = "presentation")]
 use crate::identity::MediaIdentity;
 use crate::manifest::{FileFault, Manifest, ReadState, Stamp};
 #[cfg(feature = "presentation")]
@@ -521,6 +523,12 @@ fn record_check(
             return Err(RecordProblem::ReadOnlyManifest);
         }
         size = loaded.file.size();
+    }
+    // A new entry needs a free place.
+    if matches!(entry, RecordEntry::SuppliedByApp)
+        && (loaded.as_ref()).is_some_and(|l| l.manifest.entries().count() >= MAX_ENTRIES)
+    {
+        return Err(RecordProblem::OverLimit);
     }
     if let RecordEntry::Matched(media) = entry {
         let manifest = &loaded.as_ref().ok_or(RecordProblem::NoEntry)?.manifest;

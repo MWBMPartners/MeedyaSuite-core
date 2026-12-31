@@ -32,9 +32,9 @@ use meedya_composition::matroska::{MkvLayout, MkvTrackFacts};
 use meedya_composition::mkv_translate::translate_matroska;
 use meedya_composition::output_plan::{record_document, Disposition, ItemRef, OutputPlan};
 use meedya_composition::{
-    from_json, rebind, to_json, AssetId, DocumentError, Link, LinkKind, LinkTarget, Mp4TrackHeader,
-    NativeTrackId, NewTrackId, Provenance, RawField, RebindError, TrackId, TrackKind,
-    VideoPresentation, VideoTrack,
+    from_json, rebind, to_json, unstorable, AssetId, DocumentError, Link, LinkKind, LinkTarget,
+    Mp4TrackHeader, NativeTrackId, NewTrackId, Provenance, RawField, RebindError, TrackId,
+    TrackKind, Unstorable, VideoPresentation, VideoTrack,
 };
 
 use crate::edit::{EditError, ExtensionKey};
@@ -582,6 +582,15 @@ fn written_against(file: &FileFacts<'_>, found: &[(&TrackId, &Observed)]) -> Tre
 /// the format cannot hold.
 fn document_tree(doc: &VideoPresentation) -> Result<Tree, RecordError> {
     let text = to_json(doc)?;
+    // The planner asks the same, before it promises a record.
+    if let Some(found) = unstorable(doc) {
+        return Err(RecordError::Unstorable(match found {
+            Unstorable::Fraction => Reason::FractionNumber,
+            Unstorable::IntegerTooLarge => Reason::IntegerTooLarge,
+            Unstorable::TooDeep => Reason::TooDeep,
+            _ => Reason::TooLarge,
+        }));
+    }
     scan(text.as_bytes(), &ScanLimits::default()).map_err(|e| match e {
         ScanError::Refused { reason, .. } => RecordError::Unstorable(reason),
         // Reading from memory does not fail.

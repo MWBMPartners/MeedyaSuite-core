@@ -612,6 +612,21 @@ mod record_places {
         );
     }
 
+    #[test]
+    fn a_new_entry_needs_a_free_place() {
+        let entries: Vec<String> = (1..=64).map(|n| entry(n, MEDIA, "")).collect();
+        let full = Folder::holding(&manifest(&entries, ""));
+        assert_eq!(
+            place(&full.file, RecordEntry::SuppliedByApp),
+            no(RecordProblem::OverLimit)
+        );
+        let room = Folder::holding(&manifest(&entries[1..], ""));
+        assert_eq!(
+            place(&room.file, RecordEntry::SuppliedByApp),
+            RecordPlace::Ready
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_written_to_is_named() {

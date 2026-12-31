@@ -1397,3 +1397,7 @@ Simplified rather than special-cased: the record's reference-only groups, links,
 ## 2026-12-31 — step 13: the layout record joins the output plan (D-067)
 
 The plan now says when something is kept only in the record, and still lists it as a loss. Found while building: (1) a hybrid with a newly drawn picture left that picture and its "stands in for" link out of the record, so `derive_record` now takes the picture's identifier and adds both; (2) a layout that lost a view would have been promised to the record and then removed from it, so the removal rule moved into `meedya-composition` and the planner and the record writer share it. Added a `newer_record` problem the plan did not list. Not yet reviewed. Measured on macOS: 1594 / 2178.
+
+## 2026-12-31 — step 13 review fixes (not yet re-reviewed)
+
+The plan promised records that could not be written. The check for what a sidecar cannot store now lives in one function that both the planner and the writer call, and the limits a fallback picture can break are counted before the promise. Also fixed: the entry limit, retained labels, swapped loss codes in a saved plan, and a needless block with no record offered. Lesson: a plan that promises a later write must ask the writer's own questions. Measured on macOS: 1594 / 2186, 0 failing.

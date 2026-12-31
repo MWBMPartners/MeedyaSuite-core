@@ -1124,3 +1124,49 @@ fn a_composition_the_record_loses_gets_no_link_but_keeps_the_drawn_picture() {
     assert_eq!(record.document.tracks.len(), 3);
     assert!(record.document.links.is_empty());
 }
+
+#[test]
+fn the_planner_and_the_writer_agree_on_what_a_record_can_hold() {
+    let file = layout(&[(1, 0), (2, 1)]);
+    let facts = FileFacts::Mp4(&file);
+    // The value of the extra field is one level below the document.
+    for (lists, storable) in [(MAX_STORED_DEPTH - 1, true), (MAX_STORED_DEPTH, false)] {
+        let doc = with_field(&format!("{}{}", "[".repeat(lists), "]".repeat(lists)));
+        assert_eq!(unstorable(&doc).is_none(), storable);
+        let mut options = OutputOptions::new();
+        options.mode = OutputMode::TracksWithRecord;
+        options.record = RecordPlace::Ready;
+        let target = Target::new(Container::Matroska);
+        let plan = plan_output(&doc, &SourceFacts::new(Container::Mp4), &target, &options);
+        let output = mkv(&[(11, 1), (22, 1)]);
+        let ids = new_ids([uid(11), uid(22)]);
+        let derived = derive_record(&Job {
+            source: &doc,
+            source_record: None,
+            output: FileFacts::Matroska(&output),
+            plan: &plan.unwrap(),
+            new_ids: &ids,
+            fallback: None,
+            timeline: Timeline::Unchanged,
+        });
+        // As stored, the source sits deepest.
+        let (mut m, at) = blank();
+        match derived {
+            Ok(record) => {
+                assert!(storable);
+                embed_record(&mut m, &at, &record, &stamp()).unwrap();
+                read(&written(&m)).unwrap();
+            }
+            Err(error) => {
+                assert!(!storable, "{error}");
+                assert_eq!(error.code(), "unstorable");
+            }
+        }
+    }
+    // A record whose layout is at the limit embeds, as it is read back.
+    let deep = MAX_STORED_DEPTH - 1;
+    let doc = with_field(&format!("{}{}", "[".repeat(deep), "]".repeat(deep)));
+    let (mut m, at) = blank();
+    let record = Record::new(doc, &facts).unwrap();
+    embed_record(&mut m, &at, &record, &stamp()).unwrap();
+}

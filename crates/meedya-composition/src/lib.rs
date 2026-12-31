@@ -113,7 +113,8 @@ mod validate;
 
 pub use id::{AssetId, CompositionId, GroupId, IdError, TrackId, ViewId};
 pub use json::{
-    from_json, from_json_unchecked, to_json, DocumentError, MAX_DOCUMENT_BYTES, SCHEMA_VERSION,
+    from_json, from_json_unchecked, to_json, unstorable, DocumentError, Unstorable,
+    MAX_DOCUMENT_BYTES, MAX_STORED_DEPTH, SCHEMA_VERSION,
 };
 pub use labels::{
     read_language, CompanionKind, CompanionTrack, LabelledTrack, Stated, TrackLabels,

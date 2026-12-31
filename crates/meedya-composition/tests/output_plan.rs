@@ -1022,6 +1022,7 @@ fn every_record_problem_gives_its_own_blocker() {
         "over_limit",
         "read_only_manifest",
         "unreadable",
+        "unstorable",
     ];
     assert_eq!(codes.into_iter().collect::<Vec<_>>(), fixed);
 }
@@ -1144,6 +1145,253 @@ fn a_saved_plan_of_the_old_version_is_refused() {
         OutputPlan::from_json(old).unwrap_err().code(),
         "unsupported_version"
     );
+}
+
+/// The inset with one more field on its second track, which `track-2` keeps.
+fn inset_with_field(value: &str) -> (VideoPresentation, SourceFacts) {
+    let (doc, facts) = inset();
+    let text = to_json(&doc).unwrap().replacen(
+        r#""id":"track-2""#,
+        &format!(r#""id":"track-2","x-test":{value}"#),
+        1,
+    );
+    (from_json(text.as_bytes()).unwrap().0, facts)
+}
+
+fn nested(lists: usize) -> String {
+    format!("{}{}", "[".repeat(lists), "]".repeat(lists))
+}
+
+fn blocked_by(p: &OutputPlan, problem: RecordProblem) {
+    assert!(
+        (p.blockers).contains(&Blocker::RecordUnavailable { problem }),
+        "{:?}",
+        p.blockers
+    );
+    assert!(p.losses.iter().all(|l| !l.kept_in_record));
+    assert!((p.items.iter()).all(|i| i.disposition != Disposition::KeptAsRecord));
+}
+
+#[test]
+fn nothing_is_said_to_be_kept_in_a_record_that_cannot_be_stored() {
+    let o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    let (good, facts) = inset_with_field("2");
+    let kept = plan(&good, &facts, Container::Matroska, &o);
+    assert!(kept.losses.iter().any(|l| l.kept_in_record));
+    // The document, a track and a list are three levels above the value.
+    let (deepest, too_deep) = (nested(MAX_STORED_DEPTH - 3), nested(MAX_STORED_DEPTH - 2));
+    let (doc, facts) = inset_with_field(&deepest);
+    assert_eq!(unstorable(&doc), None);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert!(p.losses.iter().any(|l| l.kept_in_record));
+    for (value, why) in [
+        ("1.5", Unstorable::Fraction),
+        ("1152921504606846976", Unstorable::IntegerTooLarge),
+        ("-9007199254740992", Unstorable::IntegerTooLarge),
+        (too_deep.as_str(), Unstorable::TooDeep),
+    ] {
+        let (doc, facts) = inset_with_field(value);
+        assert_eq!(unstorable(&doc), Some(why), "{value}");
+        blocked_by(
+            &plan(&doc, &facts, Container::Matroska, &o),
+            RecordProblem::Unstorable,
+        );
+        // A saved plan that says otherwise is found out.
+        assert!(faults(&doc, &facts, &kept).contains(&"kept_claim_not_possible"));
+    }
+}
+
+#[test]
+fn a_field_only_the_source_has_also_stops_the_record() {
+    // The record keeps the whole source, left-out tracks too.
+    let (mut doc, facts) = inset();
+    doc.tracks
+        .push(VideoTrack::new(tid("extra"), doc.assets[0].id.clone()));
+    let text =
+        to_json(&doc)
+            .unwrap()
+            .replacen(r#""id":"extra""#, r#""id":"extra","x-gain":1.5"#, 1);
+    let doc = from_json(text.as_bytes()).unwrap().0;
+    let mut o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    o.leave_out.insert(tid("extra"));
+    blocked_by(
+        &plan(&doc, &facts, Container::Matroska, &o),
+        RecordProblem::Unstorable,
+    );
+}
+
+/// A hybrid to Matroska of the inset with `change` made to it.
+fn full_hybrid(change: impl FnOnce(&mut VideoPresentation)) -> (OutputPlan, Vec<PlanFault>) {
+    let (mut doc, facts) = inset();
+    let mode = OutputMode::Hybrid(HybridFallback::Render(FlattenRequest::new()));
+    let o = record_options(mode, RecordPlace::Ready);
+    let good = plan(&doc, &facts, Container::Matroska, &o);
+    change(&mut doc);
+    assert_eq!(doc.validate().errors, vec![]);
+    let forged = validate_plan(&doc, &facts, &good);
+    (plan(&doc, &facts, Container::Matroska, &o), forged)
+}
+
+fn not_claimable(faults: &[PlanFault]) -> bool {
+    (faults.iter()).any(|f| matches!(f, PlanFault::KeptClaimNotPossible(ItemRef::NewTrack(0))))
+}
+
+fn add_tracks(doc: &mut VideoPresentation, total: usize) {
+    for n in doc.tracks.len()..total {
+        let asset = doc.assets[0].id.clone();
+        doc.tracks
+            .push(VideoTrack::new(tid(&format!("more-{n}")), asset));
+    }
+}
+
+fn add_links(doc: &mut VideoPresentation, total: usize) {
+    add_tracks(doc, 40);
+    let videos: Vec<TrackId> = doc.tracks.iter().map(|t| t.id.clone()).collect();
+    for n in 0..total.div_ceil(videos.len()) {
+        let sound = tid(&format!("sound-{n}"));
+        doc.companion_tracks.push(CompanionTrack::new(
+            sound.clone(),
+            doc.assets[0].id.clone(),
+            CompanionKind::Audio,
+        ));
+        for v in &videos {
+            if doc.links.len() < total {
+                doc.links.push(Link::new(
+                    sound.clone(),
+                    LinkTarget::Track(v.clone()),
+                    LinkKind::SoundFor,
+                    Provenance::Meedya,
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn what_a_fallback_picture_adds_is_counted_against_the_limits() {
+    let fits = |p: &OutputPlan| p.losses.last().unwrap().kept_in_record;
+    let (p, _) = full_hybrid(|d| add_tracks(d, MAX_TRACKS - 1));
+    assert!(fits(&p));
+    let (p, forged) = full_hybrid(|d| add_tracks(d, MAX_TRACKS));
+    assert!(p.blockers.contains(&Blocker::RecordUnavailable {
+        problem: RecordProblem::OverLimit
+    }));
+    assert!(!fits(&p));
+    assert!(not_claimable(&forged), "{forged:?}");
+    let (p, _) = full_hybrid(|d| add_links(d, MAX_LINKS - 1));
+    assert!(fits(&p));
+    let (p, forged) = full_hybrid(|d| add_links(d, MAX_LINKS));
+    assert!(p.blockers.contains(&Blocker::RecordUnavailable {
+        problem: RecordProblem::OverLimit
+    }));
+    assert!(!fits(&p));
+    assert!(not_claimable(&forged), "{forged:?}");
+    // Nor is there room in a document at its size limit.
+    let (p, _) = full_hybrid(|d| {
+        let used = to_json(d).unwrap().len();
+        let long = "x".repeat(MAX_DOCUMENT_BYTES - used - 100);
+        let text = to_json(d).unwrap();
+        let text = format!(r#"{{"x-long":"{long}",{}"#, &text[1..]);
+        *d = from_json(text.as_bytes()).unwrap().0;
+    });
+    assert!(p.blockers.contains(&Blocker::RecordUnavailable {
+        problem: RecordProblem::OverLimit
+    }));
+}
+
+#[test]
+fn a_label_that_is_only_a_record_is_kept() {
+    let (mut doc, facts) = inset();
+    let mut labels = TrackLabels::new();
+    labels.title = Some(Stated::new("Angle".to_string(), Provenance::Archival));
+    doc.tracks[1].labels = Some(labels.clone());
+    let mut sound =
+        CompanionTrack::new(tid("sound"), doc.assets[0].id.clone(), CompanionKind::Audio);
+    sound.labels = Some(labels);
+    doc.companion_tracks.push(sound);
+    let o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    for track in ["track-2", "sound"] {
+        let item = ItemRef::Label {
+            track: tid(track),
+            field: LabelField::Title,
+        };
+        assert_eq!(disp(&p, &item), Disposition::KeptAsRecord, "{track}");
+        assert!((p.losses.iter())
+            .any(|l| l.item == item && l.code == LossCode::RecordLost && l.kept_in_record));
+    }
+}
+
+#[test]
+fn a_kept_loss_cannot_take_another_code() {
+    let (mut doc, facts) = inset_with_fallback();
+    doc.links.push(Link::new(
+        tid("track-4"),
+        LinkTarget::Composition(cid("file-layout")),
+        LinkKind::FallbackFor,
+        Provenance::Meedya,
+    ));
+    doc.compositions[0].views[1].shown = Some(vec![TimeRange::new(r(1), Some(r(2)))]);
+    let mut labels = TrackLabels::new();
+    labels.title = Some(Stated::new("Angle".to_string(), Provenance::Archival));
+    doc.tracks[1].labels = Some(labels);
+    let mode = OutputMode::Hybrid(HybridFallback::Existing(tid("track-4")));
+    let o = record_options(mode, RecordPlace::Ready);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    let kept: Vec<usize> = (0..p.losses.len())
+        .filter(|i| p.losses[*i].kept_in_record)
+        .collect();
+    assert!(kept.len() >= 4, "{:?}", p.losses);
+    for at in kept {
+        for code in LossCode::ALL {
+            if code == p.losses[at].code || code.severity() == Severity::Major {
+                continue;
+            }
+            let mut forged = p.clone();
+            let item = forged.losses[at].item.clone();
+            forged.losses[at].code = code;
+            forged.losses[at].severity = code.severity();
+            assert!(
+                (validate_plan(&doc, &facts, &forged).iter())
+                    .any(|f| *f == PlanFault::KeptClaimNotPossible(item.clone())),
+                "{item:?} {code:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_record_is_asked_for_when_none_could_hold_anything() {
+    let (mut doc, mut facts) = inset();
+    doc.compositions.clear();
+    doc.default_composition = None;
+    // Something the reader could not turn into the document.
+    facts.not_read.push(NotRead::new(
+        Some(tid("track-1")),
+        None,
+        NotReadKind::Reference,
+        "sync",
+    ));
+    for record in [
+        RecordPlace::NotOffered,
+        RecordPlace::Unavailable(RecordProblem::Disabled),
+        RecordPlace::Ready,
+    ] {
+        let o = record_options(OutputMode::TracksWithRecord, record);
+        let p = plan(&doc, &facts, Container::Matroska, &o);
+        assert!(p
+            .losses
+            .iter()
+            .any(|l| l.code.waiting_for() == Some("#170")));
+        assert!(
+            !(p.blockers.iter()).any(|b| matches!(
+                b,
+                Blocker::RecordMissing | Blocker::RecordUnavailable { .. }
+            )),
+            "{record:?}: {:?}",
+            p.blockers
+        );
+    }
 }
 
 // ------------------------------------------------------------------- example M

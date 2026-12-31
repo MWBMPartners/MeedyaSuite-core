@@ -38,7 +38,7 @@ const PICTURE_ROLES: &[&str] = &[
 ];
 const ATTACHMENT_ROLES: &[&str] = &["booklet", "font", "lyrics", "nfo", "cue-sheet", "other"];
 
-const MAX_ENTRIES: usize = 64;
+pub(crate) const MAX_ENTRIES: usize = 64;
 /// Nesting an app's own value may have; the file's limit is checked again when
 /// written.
 const MAX_DEPTH: usize = 64;

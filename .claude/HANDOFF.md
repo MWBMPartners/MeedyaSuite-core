@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 13 review fixes (2026-12-31, same branch; **not yet re-reviewed**; counts in the step 13 note below are superseded)
+
+Fixed: nothing is marked kept in a record that could not be written (new problem `unstorable`; `meedya_composition::unstorable` is shared with the sidecar writer); a hybrid fallback's track, link and bytes are counted against the limits; `record_place` needs a free entry for `SuppliedByApp`; track labels kept by the record are marked kept; `validate_plan` refuses a kept loss with a code its item cannot have; `NotOffered` no longer blocks when a record would hold nothing. Left, on #205: the sidecar read twice in `record_check`, a shrunk group shown as kept, under-claiming. Measured on macOS: 1594 / 2186 (`--all-features`), 0 failing; Linux 1586 / 2177 worked out. NOT RUN: Linux CI, Windows, real media files or tools.
+
 ### Sidecar plan, step 13: output plan and layout record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
 `OutputOptions.record` / `RecordPlace`, `KeptAsRecord` with the loss still listed (`Loss.kept_in_record`), plan and capability versions 2, `files::record_place`, and `derive_record` now records a hybrid's newly drawn picture and its link (`Job::fallback`); D-067. `remove_tracks` moved to `meedya_composition::output_plan::record_document`, so a plan promises only what the record keeps. `compare.rs` untouched. Measured on macOS: 1594 / 2178 (`--all-features`), 0 failing. NOT RUN: Linux CI, Windows, real media files or tools. Next: step 14 (round trip, player measurement).

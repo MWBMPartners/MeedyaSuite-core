@@ -36,11 +36,14 @@
 
 use crate::capability::{self, Cell, Container, Feature, Target};
 use crate::id::{CompositionId, GroupId, TrackId};
+use crate::json::{unstorable, MAX_DOCUMENT_BYTES};
 use crate::labels::{CompanionKind, TrackLabels};
+use crate::links::{LinkKind, LinkTarget};
 use crate::model::{Canvas, VideoPresentation};
+use crate::native::Provenance;
 use crate::rational::Rational;
 use crate::source_facts::{NotExamined, SourceFacts};
-use crate::validate::ModelError;
+use crate::validate::{ModelError, MAX_LINKS, MAX_TRACKS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,11 +188,15 @@ pub enum RecordProblem {
     Unreadable,
     /// The entry already holds a newer or unknown record, which is kept.
     NewerRecord,
+    /// The layout holds something a sidecar cannot store: a fraction, a whole
+    /// number beyond 2^53 - 1, or nesting that is too deep, in a field this
+    /// version does not know.
+    Unstorable,
 }
 
 impl RecordProblem {
     /// Every problem, in order.
-    pub const ALL: [RecordProblem; 9] = [
+    pub const ALL: [RecordProblem; 10] = [
         Self::Disabled,
         Self::NoFolderAccess,
         Self::NotWritable,
@@ -199,6 +206,7 @@ impl RecordProblem {
         Self::NoEntry,
         Self::Unreadable,
         Self::NewerRecord,
+        Self::Unstorable,
     ];
 
     /// A stable code: the variant in `snake_case`.
@@ -213,6 +221,7 @@ impl RecordProblem {
             Self::NoEntry => "no_entry",
             Self::Unreadable => "unreadable",
             Self::NewerRecord => "newer_record",
+            Self::Unstorable => "unstorable",
         }
     }
 }
@@ -1281,6 +1290,7 @@ pub(crate) fn validate_with(
             OutputMode::TracksWithRecord | OutputMode::Hybrid(_)
         );
         let kept = record_document(doc, &plan.items);
+        let fits = record_unfit(doc, &kept, &plan.new_tracks).is_none();
         for l in plan.losses.iter().filter(|l| l.kept_in_record) {
             let there = match &l.item {
                 ItemRef::NewTrack(i) => plan.new_tracks.get(*i).is_some_and(|n| {
@@ -1299,7 +1309,7 @@ pub(crate) fn validate_with(
                         })
                 }
             };
-            if !(holds && mode && there && l.code.waiting_for() == Some("#170")) {
+            if !(holds && mode && there && fits && kept_code_fits(doc, plan, l)) {
                 faults.push(PlanFault::KeptClaimNotPossible(l.item.clone()));
             }
         }
@@ -1832,10 +1842,101 @@ pub(crate) fn record_holds(
             .and_then(|c| c.views.get(*view))
             .is_some_and(|v| v.shown.is_some()),
         ItemRef::Link(i) => link(*i),
+        ItemRef::Label { track, field } => (kept.tracks.iter())
+            .filter(|x| &x.id == track)
+            .filter_map(|x| x.labels.as_ref())
+            .chain(
+                (kept.companion_tracks.iter())
+                    .filter(|x| &x.id == track)
+                    .filter_map(|x| x.labels.as_ref()),
+            )
+            .any(|l| stated_labels(l).contains(field)),
         ItemRef::UnknownFields(place) => match place.strip_prefix("link ") {
             Some(i) => i.parse().is_ok_and(link),
             None => unknown_places(kept).iter().any(|(p, _, _)| p == place),
         },
+        _ => false,
+    }
+}
+
+/// Bytes allowed for the fallback picture's track and link.
+const FALLBACK_BYTES: usize = 1024;
+
+/// Why the record of this output could not be written, as far as the documents
+/// themselves tell. `doc` is the source, which the record also keeps.
+pub(crate) fn record_unfit(
+    doc: &VideoPresentation,
+    kept: &VideoPresentation,
+    new_tracks: &[NewTrack],
+) -> Option<RecordProblem> {
+    if unstorable(doc).is_some() || unstorable(kept).is_some() {
+        return Some(RecordProblem::Unstorable);
+    }
+    // A fallback picture adds a track to the record, and a link when the
+    // layout it stands in for is kept.
+    let drawn = new_tracks.iter().find(|n| n.stands_in)?;
+    let links = usize::from(kept.compositions.iter().any(|c| c.id == drawn.composition));
+    let bytes = serde_json::to_string(kept).map_or(0, |t| t.len());
+    (kept.tracks.len() + 1 > MAX_TRACKS
+        || kept.links.len() + links > MAX_LINKS
+        || bytes + FALLBACK_BYTES > MAX_DOCUMENT_BYTES)
+        .then_some(RecordProblem::OverLimit)
+}
+
+/// Whether a loss marked as kept carries a code its item can have, so that a
+/// saved plan cannot swap in a milder one.
+fn kept_code_fits(doc: &VideoPresentation, plan: &OutputPlan, loss: &Loss) -> bool {
+    use LossCode as C;
+    let code = loss.code;
+    let by_provenance = |p: Provenance, held: C| {
+        if p.is_actionable() {
+            code == held
+        } else {
+            code == C::RecordLost
+        }
+    };
+    match &loss.item {
+        ItemRef::TimeMap(_) | ItemRef::Label { .. } => code == C::RecordLost,
+        ItemRef::AlternateGroup(g) => (doc.alternate_groups.iter())
+            .find(|x| &x.id == g)
+            .is_some_and(|x| by_provenance(x.provenance, C::AlternatesLost)),
+        ItemRef::CompanionGroup(g) => (doc.companion_groups.iter())
+            .find(|x| &x.id == g)
+            .is_some_and(|x| by_provenance(x.provenance, C::CompanionGroupLost)),
+        ItemRef::Composition(c) => {
+            (doc.compositions.iter())
+                .find(|x| &x.id == c)
+                .is_some_and(|x| match code {
+                    C::CompositionLost => true,
+                    C::ExtraCompositionLost => {
+                        x.provenance.is_actionable() && doc.compositions.len() > 1
+                    }
+                    C::RecordLost => !x.provenance.is_actionable(),
+                    _ => false,
+                })
+        }
+        // A schedule goes the way of its composition.
+        ItemRef::Schedule { composition, .. } => {
+            let item = ItemRef::Composition(composition.clone());
+            let of = (plan.losses.iter())
+                .find(|l| l.item == item && l.kept_in_record)
+                .map(|l| l.code);
+            code == of.unwrap_or(C::ScheduleLost)
+        }
+        ItemRef::Link(i) => doc.links.get(*i).is_some_and(|l| {
+            let held = match (&l.kind, &l.to) {
+                (LinkKind::DefaultSubtitles | LinkKind::ForcedSubtitles, _) => {
+                    C::SubtitleChoiceLost
+                }
+                (LinkKind::FallbackFor, LinkTarget::Composition(_) | LinkTarget::View { .. }) => {
+                    C::FallbackLinkLost
+                }
+                _ => C::LinkLost,
+            };
+            code.waiting_for() == Some("#170") && by_provenance(l.provenance, held)
+        }),
+        ItemRef::UnknownFields(_) => code == C::UnknownFieldLost,
+        ItemRef::NewTrack(_) => code == C::FallbackLinkLost,
         _ => false,
     }
 }

@@ -20,12 +20,12 @@ use crate::model::{Composition, VideoPresentation, VideoTrack, ViewSource};
 use crate::mp4_translate::{plan_headers, Difference, PlanError};
 use crate::native::Provenance;
 use crate::output_plan::{
-    file_off_companion, file_off_video, kept_route, record_document, record_holds, source_entries,
-    stated_labels, turned, unknown_places, untouched, validate_with, AllowedBy, Blocker,
-    Disposition, FlattenRequest, HybridFallback, ItemRef, Kind, LabelField, LayoutAction, Loss,
-    LossCode, NewTrack, OutputMode, OutputOptions, OutputPlan, OutputPlanError, Owner, PlanWarning,
-    PlannedItem, RecordPlace, MAX_FRAME_RATE, MAX_JOINED, MAX_PLAN_TEXT_BYTES, MAX_THREE_D,
-    MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
+    file_off_companion, file_off_video, kept_route, record_document, record_holds, record_unfit,
+    source_entries, stated_labels, turned, unknown_places, untouched, validate_with, AllowedBy,
+    Blocker, Disposition, FlattenRequest, HybridFallback, ItemRef, Kind, LabelField, LayoutAction,
+    Loss, LossCode, NewTrack, OutputMode, OutputOptions, OutputPlan, OutputPlanError, Owner,
+    PlanWarning, PlannedItem, RecordPlace, MAX_FRAME_RATE, MAX_JOINED, MAX_PLAN_TEXT_BYTES,
+    MAX_THREE_D, MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
 };
 use crate::rational::Rational;
 use crate::source_facts::{Hdr, NotReadKind, SourceFacts, ThreeDKind, TrackFacts, MAX_NOT_READ};
@@ -2493,13 +2493,6 @@ impl<'a> Planner<'a> {
         if !needed {
             return;
         }
-        let holds = self
-            .cell(Feature::LayoutRecord)
-            .is_some_and(|c| matches!(c.holds, Holds::Native | Holds::Subset));
-        if !holds || self.opts.record == RecordPlace::NotOffered {
-            self.blockers_extra.push(Blocker::RecordMissing);
-            return;
-        }
         // What a record of this output would hold.
         let items: Vec<PlannedItem> = entries
             .iter()
@@ -2529,7 +2522,19 @@ impl<'a> Planner<'a> {
         if held.is_empty() && !(fallback && self.new_tracks_loss.iter().any(|l| waits(l.code))) {
             return;
         }
-        if let RecordPlace::Unavailable(problem) = self.opts.record {
+        // Only now is it known that a record would hold something.
+        let holds = self
+            .cell(Feature::LayoutRecord)
+            .is_some_and(|c| matches!(c.holds, Holds::Native | Holds::Subset));
+        if !holds || self.opts.record == RecordPlace::NotOffered {
+            self.blockers_extra.push(Blocker::RecordMissing);
+            return;
+        }
+        let problem = match self.opts.record {
+            RecordPlace::Unavailable(problem) => Some(problem),
+            _ => record_unfit(self.doc, &kept, &self.new_tracks),
+        };
+        if let Some(problem) = problem {
             self.blockers_extra
                 .push(Blocker::RecordUnavailable { problem });
             return;
