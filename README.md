@@ -27,7 +27,7 @@ Written in Rust. Distributable to all Meedya apps via:
 | [`meedya-sidecar`](crates/meedya-sidecar) | **Provisional** reader and writer for the draft `.meedyameta` companion file (issue #140; decision D-059). So far: the strict JSON scanner, reading a manifest with its version rules and structural checks, checking one asset at a time, the media fingerprint, choosing the entry for a file, changing that entry and writing the result, checked against the shared example files. With the `files` feature (`sidecar-files` in core) it also loads, saves and checks the file on disk. With the crate feature `presentation` it stores the provisional layout record and compares it with what the file states (D-063, D-065). With the crate feature `extended-tags` the old `.meedya.json` can be carried into an entry, and with `presentation` a provisional layout record can be stored and read. Opt-in `sidecar` feature of `meedya-core`. | Provisional | 85 (126 with `--all-features`) |
 | [`meedya-core`](crates/meedya-core) | Unified facade crate re-exporting the implemented crates behind feature flags. | Implemented | — |
 
-**Total: 1586 tests passing** (2126 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-31 from the macOS measurement (1594 / 2135; macOS runs 8 more tests (9 with all features) that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
+**Total: 1586 tests passing** (2140 with `--all-features`, the CI configuration), the Linux CI figures, worked out on 2026-12-31 from the macOS measurement (1594 / 2149; macOS runs 8 more tests (9 with all features) that only exist there; CI has not run on this branch), workspace builds clean. Windows: not measured here.
 
 ## Quick Start
 
@@ -35,7 +35,7 @@ Written in Rust. Distributable to all Meedya apps via:
 # Build all crates
 cargo build --workspace
 
-# Run the full test suite (1586 tests; 2126 with --all-features)
+# Run the full test suite (1586 tests; 2140 with --all-features)
 cargo test --workspace
 
 # Build a single crate

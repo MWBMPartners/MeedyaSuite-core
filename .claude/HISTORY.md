@@ -1381,3 +1381,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `meedya-sidecar` `compare` (feature `presentation`), D-065 (applied from the plan). The file's values win, one property group at a time; every difference listed with both values; hybrid either-or is not a difference.
 - Read into the plan: Matroska values filled in by absence, and `und` alone, are not statements. Labels stay one group as the plan says, with the effect recorded in D-065.
 - Measured on macOS: 1594 default, 2135 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-31 — step 12 review fixes (not yet re-reviewed)
+
+- `meedya-sidecar` `compare` failed review; serious findings and the listed smaller ones fixed, each with a test that fails on 54b50f9. D-072 supersedes D-065 for labels.
+- Also fixed two findings rated serious that were not on the coordinator's list: a record-only group removing the file's layout, and a record's timing standing in for one the model cannot hold.
+- Measured on macOS: 1594 default, 2149 `--all-features`, 0 failing.

@@ -13,3 +13,4 @@
 - **Rules out:** mixing both inside one group; settling a difference silently; changing a file because the record differs.
 - **Implemented in:** `crates/meedya-sidecar/src/compare.rs`.
 - **Supersedes:** nothing. **Issues:** #170.
+- **Superseded in part by:** D-072 (labels are no longer one group: each is chosen on its own).

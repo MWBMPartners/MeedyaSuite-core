@@ -77,9 +77,10 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-062 | 2026-12-30 | [The `.meedyameta` sidecar is a source of its own, ranked last; the old `.meedya.json` is read and kept, no longer written (applied from the plan; owner may overrule)](062-sidecar-ranked-last-old-json-read-only.md) | Current |
 | D-063 | 2026-12-30 | [The layout record is the draft entry extension `com.meedyasuite.presentation` (applied from the plan; owner may overrule)](063-layout-record-is-a-draft-suite-extension.md) | Current |
 | D-064 | 2026-12-30 | [Layout times stay exact fractions written as text, inside our document only (applied from the plan; owner may overrule)](064-layout-times-are-exact-fractions-as-text.md) | Current |
-| D-065 | 2026-12-31 | [The file's own values win, one property group at a time (applied from the plan; owner may overrule)](065-the-files-own-values-win-one-property-group-at-a-time.md) | Current |
+| D-065 | 2026-12-31 | [The file's own values win, one property group at a time (applied from the plan; owner may overrule)](065-the-files-own-values-win-one-property-group-at-a-time.md) | Superseded in part by D-072 |
 | D-066 | 2026-12-30 | [MP4/MOV layout writing changes fixed-size header fields only (applied from the plan; owner may overrule)](066-mp4-layout-writing-changes-fixed-size-header-fields-only.md) | Current |
 | D-068 | 2026-12-30 | [The shared `.meedyameta` example files are copied into Core: the data only, with their origin and a checksum of each](068-shared-sidecar-example-files.md) | Current |
 | D-069 | 2026-12-30 | [A linked folder on the way to a companion file is followed, by the check as by the write; a link at the file's own name is not](069-companion-linked-folders-followed.md) | Current |
 | D-070 | 2026-12-30 | [A companion file with more than one name is read but never written, and is never saved in two steps](070-companion-with-several-names-refused.md) | Current |
 | D-071 | 2026-12-30 | [An MP4/MOV file that marks no track is read by the "on" flag alone](071-files-that-mark-no-track-are-read-by-the-on-flag-alone.md) | Current |
+| D-072 | 2026-12-31 | [Each label is chosen on its own: the file wins what it states, the record fills the rest (applied from principles; owner may overrule)](072-each-label-is-chosen-on-its-own.md) | Current |

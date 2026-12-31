@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 12 review fixes (2026-12-31, same branch; **not yet re-reviewed**; counts in the step 12 note below are superseded)
+
+Fixed: labels chosen one by one (D-072); hybrid known for Matroska and limited to the stated fallback; the file's fallback wins an opposite one; a record group no longer undoes the file's layout; a timing the model cannot hold is not replaced by the record's; the record is validated; archival values never mask; switched-off tracks; unreadable languages told (`notes`); view ids and native evidence; identifier exhaustion is an error. Smaller points are on #205. Measured on macOS: 1594 / 2149 (`--all-features`), 0 failing; Linux 1586 / 2140 worked out.
+
 ### Sidecar plan, step 12: the file against its record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
 `meedya-sidecar` feature `presentation`, module `compare`: `compare_with_file`, `Comparison` (differences, effective view, `either_or`); D-065. Measured on macOS: 1594 / 2135 (`--all-features`), 0 failing; Linux 1586 / 2126 worked out. NOT RUN: Linux CI, Windows, real media files or tools. Known limit: labels are one group, so a file's language alone hides the record's title and roles from the default view. Next: step 13 (output plan).

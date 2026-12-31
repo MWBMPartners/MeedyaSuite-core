@@ -1,7 +1,8 @@
 // Copyright (c) 2026 MeedyaSuite
 // Licensed under the MIT License. See LICENSE file in the project root.
 
-//! What the file says against what its layout record says (decision D-065).
+//! What the file says against what its layout record says (decisions D-065,
+//! D-072).
 //! The media files are made byte by byte here.
 
 #![cfg(feature = "presentation")]
@@ -28,6 +29,8 @@ struct T {
     group: i16,
     language: &'static str,
     fallback: Option<u32>,
+    /// One edit at this speed.
+    speed: Option<i16>,
 }
 
 fn video(id: u32) -> T {
@@ -39,6 +42,7 @@ fn video(id: u32) -> T {
         group: 0,
         language: "und",
         fallback: None,
+        speed: None,
     }
 }
 
@@ -87,6 +91,14 @@ fn trak(t: &T) -> Vec<u8> {
     let mut parts = vec![bx(b"tkhd", &h)];
     if let Some(to) = t.fallback {
         parts.push(bx(b"tref", &bx(b"fall", &to.to_be_bytes())));
+    }
+    if let Some(rate) = t.speed {
+        let mut elst = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        elst.extend(10_000u32.to_be_bytes());
+        elst.extend(0u32.to_be_bytes());
+        elst.extend(rate.to_be_bytes());
+        elst.extend([0; 2]);
+        parts.push(bx(b"edts", &bx(b"elst", &elst)));
     }
     parts.push(mdia);
     bx(b"trak", &parts.concat())
@@ -429,47 +441,103 @@ fn links_are_taken_by_the_track_they_start_at() {
     assert_eq!(out.effective(true).links, [of_record, gap]);
 }
 
+fn titled(language: &str, title: &str) -> TrackLabels {
+    let mut labels = TrackLabels::new();
+    labels.language = stated(language.to_owned());
+    labels.title = stated(title.to_owned());
+    labels
+}
+
+fn labels(doc: &VideoPresentation, id: &str) -> TrackLabels {
+    companion(doc, id).labels.clone().unwrap()
+}
+
 #[test]
-fn labels_are_one_group_and_are_never_mixed() {
+fn each_label_the_file_states_wins_and_the_record_fills_the_rest() {
     let english = T {
         language: "eng",
         ..sound(2)
     };
     let layout = mp4(&[video(1), english]);
     let mut doc = said_by(&layout);
-    let mut labels = TrackLabels::new();
-    labels.language = stated("fr".to_owned());
-    labels.title = stated("Commentaire".to_owned());
-    companion_mut(&mut doc, "track-2").labels = Some(labels.clone());
-    let out = compare(&layout, doc);
+    let mut recorded = titled("fr", "Commentaire");
+    recorded.roles = stated(vec![Role::AudioDescription]);
+    companion_mut(&mut doc, "track-2").labels = Some(recorded.clone());
+    let out = compare(&layout, doc.clone());
     assert_eq!(
         groups_and_subjects(&out),
         [(PropertyGroup::Labels, Subject::Track(tid("track-2")))]
     );
-    let used = companion(out.effective(false), "track-2");
-    let used = used.labels.as_ref().unwrap();
-    assert_eq!(used.language.as_ref().unwrap().value, "en");
-    assert_eq!(used.title, None);
-    assert_eq!(
-        companion(out.effective(true), "track-2").labels,
-        Some(labels)
-    );
+    let used = labels(out.effective(false), "track-2");
+    assert_eq!(used.language.unwrap().value, "en");
+    assert_eq!(used.title, recorded.title);
+    assert_eq!(used.roles, recorded.roles);
+    assert_eq!(labels(out.effective(true), "track-2"), recorded);
+
+    // The same language: nothing differs, and the role is not hidden.
+    companion_mut(&mut doc, "track-2")
+        .labels
+        .as_mut()
+        .unwrap()
+        .language = stated("en".to_owned());
+    let out = compare(&layout, doc);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    let audio = out.effective(false).labelled_tracks(CompanionKind::Audio);
+    assert_eq!(audio[0].roles, [Role::AudioDescription]);
 }
 
 #[test]
-fn an_unknown_language_alone_leaves_a_gap_the_record_fills() {
+fn an_unknown_or_filled_in_language_never_beats_a_stated_one() {
+    // MP4 `und`.
     let layout = mp4(&[video(1), sound(2)]);
     let mut doc = said_by(&layout);
-    let mut labels = TrackLabels::new();
-    labels.language = stated("fr".to_owned());
-    labels.title = stated("Commentaire".to_owned());
-    companion_mut(&mut doc, "track-2").labels = Some(labels.clone());
+    let recorded = titled("fr", "Commentaire");
+    companion_mut(&mut doc, "track-2").labels = Some(recorded.clone());
     let out = compare(&layout, doc);
     assert!(out.differences().is_empty(), "{:?}", out.differences());
-    assert_eq!(
-        companion(out.effective(false), "track-2").labels,
-        Some(labels)
-    );
+    assert_eq!(labels(out.effective(false), "track-2"), recorded);
+
+    // A Matroska name, and no Language element.
+    let layout = mkv(&[el(&[0x53, 0x6E], b"Stereo")]);
+    let mut doc = mkv_said(&layout);
+    let held = doc.companion_tracks[0].labels.as_mut().unwrap();
+    held.language = stated("fr".to_owned());
+    let out = mkv_compare(&layout, doc);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    let used = labels(out.effective(false), "track-7");
+    assert_eq!(used.language.unwrap().value, "fr");
+    assert_eq!(used.title.unwrap().value, "Stereo");
+
+    // A record's `und` never beats the file's stated language.
+    let layout = mp4(&[
+        video(1),
+        T {
+            language: "eng",
+            ..sound(2)
+        },
+    ]);
+    let mut doc = said_by(&layout);
+    companion_mut(&mut doc, "track-2").labels = Some(titled("und", "x"));
+    let out = compare(&layout, doc);
+    for prefer in [false, true] {
+        let used = labels(out.effective(prefer), "track-2");
+        assert_eq!(used.language.unwrap().value, "en");
+    }
+}
+
+#[test]
+fn an_unreadable_language_is_told() {
+    let layout = mkv(&[el(&[0x22, 0xB5, 0x9D], b"en_US!")]);
+    let mut doc = mkv_said(&layout);
+    let held = doc.companion_tracks[0].labels.as_mut().unwrap();
+    held.language = stated("fr".to_owned());
+    let out = mkv_compare(&layout, doc);
+    let [note] = out.notes() else {
+        panic!("{:?}", out.notes())
+    };
+    assert_eq!(note.code, "language_not_recognised");
+    assert_eq!(note.track, Some(tid("track-7")));
+    assert_eq!(note.value.as_deref(), Some("en_US!"));
 }
 
 #[test]
@@ -662,4 +730,323 @@ fn matroska_states_no_layout_so_the_records_is_used() {
     let out = compare_with_file(&record, &file).unwrap();
     assert!(out.differences().is_empty());
     assert_eq!(out.effective(false).companion_groups, doc.companion_groups);
+}
+
+fn mkv_said(layout: &MkvLayout) -> VideoPresentation {
+    translate_matroska(AssetId::new("f").unwrap(), layout)
+        .unwrap()
+        .presentation
+}
+
+fn mkv_compare(layout: &MkvLayout, doc: VideoPresentation) -> Comparison {
+    let file = FileFacts::Matroska(layout);
+    let record = Record::new(doc, &file).unwrap();
+    let out = compare_with_file(&record, &file).unwrap();
+    for prefer in [false, true] {
+        let errors = out.effective(prefer).validate().errors;
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+    out
+}
+
+/// Tracks `(TrackUID, TrackType, further elements)`.
+fn mkv_many(tracks: &[(u8, u8, Vec<u8>)]) -> MkvLayout {
+    let entries: Vec<u8> = (tracks.iter().enumerate())
+        .flat_map(|(i, (uid, kind, more))| {
+            let mut e = [
+                el(&[0xD7], &[i as u8 + 1]),
+                el(&[0x73, 0xC5], &[*uid]),
+                el(&[0x83], &[*kind]),
+            ]
+            .concat();
+            e.extend_from_slice(more);
+            el(&[0xAE], &e)
+        })
+        .collect();
+    let mut file = el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"matroska"));
+    file.extend([
+        0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ]);
+    file.extend(el(&[0x16, 0x54, 0xAE, 0x6B], &entries));
+    read_tracks(&file).unwrap()
+}
+
+#[test]
+fn a_matroska_hybrid_is_known_by_its_tracks_on_and_off() {
+    // FlagEnabled, then FlagDefault.
+    for off in [el(&[0xB9], &[0]), el(&[0x88], &[0])] {
+        let layout = mkv_many(&[(1, 1, vec![]), (2, 1, off.clone()), (3, 1, off)]);
+        let mut doc = mkv_said(&layout);
+        let (_, hybrid) = hybrid(2);
+        doc.compositions = hybrid.compositions.clone();
+        doc.default_composition = hybrid.default_composition.clone();
+        doc.links = hybrid.links.clone();
+        for t in &mut doc.tracks[1..] {
+            t.labels.as_mut().unwrap().default = stated(true);
+        }
+        let out = mkv_compare(&layout, doc.clone());
+        assert_eq!(out.either_or(), Some(&cid("pip")));
+        assert!(out.differences().is_empty(), "{:?}", out.differences());
+        assert_eq!(out.effective(false).links, doc.links);
+    }
+}
+
+/// The hybrid with a further composition, made the record's default, showing
+/// the given tracks.
+fn hybrid_with_default(tracks: &[&str]) -> Comparison {
+    let (layout, mut doc) = hybrid(2);
+    let mut other = doc.compositions[0].clone();
+    other.id = cid("other");
+    let rect = other.views[0].rect;
+    other.views = tracks
+        .iter()
+        .map(|t| View::new(ViewSource::Track(tid(t)), rect))
+        .collect();
+    doc.compositions.push(other);
+    doc.default_composition = Some(cid("other"));
+    compare(&layout, doc)
+}
+
+#[test]
+fn the_hybrid_exception_covers_only_the_fallback_it_states() {
+    // Showing the flattened picture with an original: never both.
+    let out = hybrid_with_default(&["track-1", "track-2"]);
+    assert_eq!(out.either_or(), Some(&cid("pip")));
+    for prefer in [false, true] {
+        let used = out.effective(prefer);
+        assert_eq!(used.default_composition, Some(cid("pip")));
+        assert!(used.compositions.iter().all(|c| c.id != cid("other")));
+        assert!(out
+            .left_out(prefer)
+            .contains(&LeftOut::Composition(cid("other"))));
+    }
+    assert_eq!(
+        groups_and_subjects(&out),
+        [(PropertyGroup::OnOff, Subject::Presentation)]
+    );
+
+    // Another composition as the default is a difference of its own.
+    let out = hybrid_with_default(&["track-2"]);
+    assert_eq!(
+        groups_and_subjects(&out),
+        [(PropertyGroup::OnOff, Subject::Presentation)]
+    );
+    assert_eq!(out.effective(false).default_composition, Some(cid("pip")));
+    assert_eq!(out.effective(true).default_composition, Some(cid("other")));
+
+    // The flattened picture alone agrees with the file.
+    let out = hybrid_with_default(&["track-1"]);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    assert_eq!(out.effective(false).default_composition, Some(cid("other")));
+}
+
+#[test]
+fn an_alternative_the_file_rules_out_is_not_offered() {
+    let grouped = |id| T {
+        group: 1,
+        flags: 2,
+        ..video(id)
+    };
+    let layout = mp4(&[video(1), grouped(2), grouped(3)]);
+    let (_, hybrid) = hybrid(2);
+    let mut doc = said_by(&layout);
+    doc.alternate_groups.clear();
+    doc.compositions = hybrid.compositions.clone();
+    doc.default_composition = hybrid.default_composition.clone();
+    doc.links = hybrid.links.clone();
+    let out = compare(&layout, doc);
+    assert_eq!(out.either_or(), None);
+    for prefer in [false, true] {
+        assert!(out
+            .left_out(prefer)
+            .contains(&LeftOut::Composition(cid("pip"))));
+    }
+    // The file's own picture stays.
+    let used = out.effective(false);
+    assert_eq!(used.compositions, said_by(&layout).compositions);
+    assert_eq!(used.default_composition, Some(cid("file-layout")));
+}
+
+#[test]
+fn the_files_fallback_wins_one_stated_the_other_way() {
+    let stand_in = T {
+        fallback: Some(3),
+        ..sound(2)
+    };
+    let layout = mp4(&[video(1), stand_in, sound(3)]);
+    let mut doc = said_by(&layout);
+    let in_file = doc.links[0].clone();
+    let LinkTarget::Track(to) = in_file.to.clone() else {
+        panic!("{in_file:?}")
+    };
+    let reversed = Link::new(
+        to.clone(),
+        LinkTarget::Track(in_file.from.clone()),
+        LinkKind::FallbackFor,
+        Provenance::Meedya,
+    );
+    doc.links = vec![reversed.clone()];
+    let out = compare(&layout, doc);
+    assert_eq!(
+        groups_and_subjects(&out),
+        [(PropertyGroup::Links, Subject::Track(to))]
+    );
+    let used = &out.effective(false).links;
+    assert_eq!(used.len(), 1);
+    assert_eq!((&used[0].from, &used[0].to), (&in_file.from, &in_file.to));
+    assert_eq!(out.effective(true).links, [reversed]);
+}
+
+#[test]
+fn a_records_group_does_not_undo_the_files_layout() {
+    let layout = mp4(&[video(1), video(2)]);
+    let mut doc = said_by(&layout);
+    doc.compositions.clear();
+    doc.default_composition = None;
+    doc.alternate_groups = vec![AlternateGroup::new(
+        gid("mine"),
+        Provenance::Meedya,
+        vec![tid("track-1"), tid("track-2")],
+    )];
+    let out = compare(&layout, doc);
+    assert_eq!(
+        groups_and_subjects(&out),
+        [(PropertyGroup::Groups, Subject::Group(gid("mine")))]
+    );
+    let used = out.effective(false);
+    assert_eq!(used.compositions, said_by(&layout).compositions);
+    assert!(used.alternate_groups.is_empty());
+    assert_eq!(out.effective(true).alternate_groups.len(), 1);
+}
+
+#[test]
+fn a_timing_the_model_cannot_hold_is_not_replaced_by_the_records() {
+    let plain = mp4(&[video(1)]);
+    let fast = mp4(&[T {
+        speed: Some(2),
+        ..video(1)
+    }]);
+    let mut doc = said_by(&fast);
+    doc.tracks[0].time_map = said_by(&plain).tracks[0].time_map.clone();
+    let out = compare(&fast, doc);
+    assert_eq!(
+        groups_and_subjects(&out),
+        [(PropertyGroup::Timing, Subject::Track(tid("track-1")))]
+    );
+    assert_eq!(out.effective(false).tracks[0].time_map, None);
+    assert!(out.effective(true).tracks[0].time_map.is_some());
+    assert_eq!(out.notes()[0].code, "rate_not_one");
+}
+
+#[test]
+fn a_record_that_is_not_a_valid_document_is_refused() {
+    let layout = mp4(&[video(1)]);
+    let file = FileFacts::Mp4(&layout);
+    let mut record = Record::new(said_by(&layout), &file).unwrap();
+    record.document.schema_version = 99;
+    let why = compare_with_file(&record, &file).unwrap_err();
+    assert_eq!(why.code(), "presentation-document-refused");
+    record.document.schema_version = 1;
+    record.document.default_composition = Some(cid("none"));
+    let why = compare_with_file(&record, &file).unwrap_err();
+    assert_eq!(why.code(), "presentation-document-refused");
+}
+
+#[test]
+fn what_a_record_keeps_for_reference_never_masks_the_file() {
+    let grouped = |id| T {
+        group: 1,
+        flags: if id == 2 { 3 } else { 2 },
+        ..sound(id)
+    };
+    let layout = mp4(&[video(1), grouped(2), grouped(3)]);
+    let mut doc = said_by(&layout);
+    let in_file = doc.companion_groups.clone();
+    doc.companion_groups[0].provenance = Provenance::Archival;
+    doc.companion_groups[0].default = None;
+    let map = doc.tracks[0].time_map.as_mut().unwrap();
+    map.provenance = Provenance::Archival;
+    let out = compare(&layout, doc);
+    for prefer in [false, true] {
+        let used = out.effective(prefer);
+        assert_eq!(used.companion_groups, in_file);
+        let map = used.tracks[0].time_map.as_ref().unwrap();
+        assert_eq!(map.provenance, Provenance::Translated);
+    }
+}
+
+#[test]
+fn a_view_keeps_its_name_in_the_files_place() {
+    let layout = mp4(&[video(1), video(2)]);
+    let mut doc = said_by(&layout);
+    let name = ViewId::new("main").unwrap();
+    doc.compositions[0].views[0].id = Some(name.clone());
+    doc.compositions[0].views[0].rect.width = Rational::from_integer(320);
+    let out = compare(&layout, doc);
+    let used = &out.effective(false).compositions[0].views[0];
+    assert_eq!(used.id, Some(name));
+}
+
+#[test]
+fn a_tracks_evidence_is_the_files() {
+    let layout = mp4(&[video(1), sound(2)]);
+    let file = FileFacts::Mp4(&layout);
+    let mut record = Record::new(said_by(&layout), &file).unwrap();
+    let held = record.document.companion_tracks[0].mp4_header.clone();
+    record.document.companion_tracks[0]
+        .mp4_header
+        .as_mut()
+        .unwrap()
+        .flags = 0;
+    record.document.companion_tracks[0].raw.clear();
+    let out = compare_with_file(&record, &file).unwrap();
+    for prefer in [false, true] {
+        let used = companion(out.effective(prefer), "track-2");
+        assert_eq!(used.mp4_header, held);
+        assert!(!used.raw.is_empty());
+    }
+}
+
+#[test]
+fn a_switched_off_track_that_repeats_its_own_flag_is_no_difference() {
+    // FlagEnabled 0 with FlagDefault 1.
+    let layout = mkv(&[el(&[0xB9], &[0]), el(&[0x88], &[1])]);
+    let out = mkv_compare(&layout, mkv_said(&layout));
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    for prefer in [false, true] {
+        let audio = out.effective(prefer).labelled_tracks(CompanionKind::Audio);
+        assert!(!audio[0].default);
+    }
+}
+
+#[test]
+fn a_switched_off_track_the_record_does_not_describe_is_not_a_default() {
+    let layout = mkv_many(&[(1, 2, vec![]), (2, 2, el(&[0xB9], &[0]))]);
+    let mut doc = mkv_said(&layout);
+    doc.companion_tracks.pop();
+    let out = mkv_compare(&layout, doc);
+    let audio = out.effective(false).labelled_tracks(CompanionKind::Audio);
+    assert_eq!(audio.len(), 2);
+    assert!(!audio[1].default);
+}
+
+#[test]
+fn an_identifier_is_never_taken_twice_when_none_is_left() {
+    // The record uses "track-3" and every longer name made from it.
+    let mut names = vec!["track-3".to_owned()];
+    while names.last().unwrap().len() + "-file".len() <= 128 {
+        names.push(format!("{}-file", names.last().unwrap()));
+    }
+    let described: Vec<T> = (0..names.len()).map(|i| sound(101 + i as u32)).collect();
+    let mut doc = said_by(&mp4(&described));
+    for (t, name) in doc.companion_tracks.iter_mut().zip(&names) {
+        t.id = tid(name);
+    }
+    let mut tracks = described;
+    tracks.push(sound(3));
+    let layout = mp4(&tracks);
+    let file = FileFacts::Mp4(&layout);
+    let record = Record::new(doc, &file).unwrap();
+    let why = compare_with_file(&record, &file).unwrap_err();
+    assert_eq!(why.code(), "presentation-document-refused");
 }
