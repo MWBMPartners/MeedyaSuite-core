@@ -19,6 +19,7 @@ use meedya_composition::mp4_translate::translate_layout;
 use meedya_composition::output_plan::*;
 use meedya_composition::source_facts::SourceFacts;
 use meedya_composition::*;
+use meedya_sidecar::compare::compare_with_file;
 use meedya_sidecar::presentation::*;
 use meedya_sidecar::{
     fingerprint_ht4m, Fingerprint, Generator, Manifest, Match, MediaIdentity, SameFile, Stamp,
@@ -466,6 +467,7 @@ fn the_original_is_unchanged_over_three_conversions() {
             output,
             plan: &plan(doc, from, to, &[]),
             new_ids: &new_ids(ids),
+            fallback: None,
             timeline: Timeline::Unchanged,
         })
         .unwrap()
@@ -518,6 +520,7 @@ fn a_dropped_track_leaves_the_document_and_stays_in_the_original() {
         output: FileFacts::Matroska(&output),
         plan: &plan(&first, Container::Mp4, Container::Matroska, &["track-2"]),
         new_ids: &new_ids([uid(11), uid(22)])[..1],
+        fallback: None,
         timeline: Timeline::Unchanged,
     })
     .unwrap();
@@ -542,6 +545,7 @@ fn a_job_that_changed_time_needs_a_corrected_document() {
         output: FileFacts::Matroska(&output),
         plan: &plan,
         new_ids: &ids,
+        fallback: None,
         timeline,
     };
     let error = derive_record(&job(Timeline::Changed { corrected: None })).unwrap_err();
@@ -780,6 +784,7 @@ fn to_matroska(doc: &VideoPresentation, out: &[&str]) -> Record {
         output: FileFacts::Matroska(&file),
         plan: &plan(doc, Container::Mp4, Container::Matroska, out),
         new_ids: &ids,
+        fallback: None,
         timeline: Timeline::Unchanged,
     })
     .unwrap()
@@ -831,6 +836,7 @@ fn a_layout_the_plan_did_not_make_goes_by_its_own_views() {
         output: FileFacts::Matroska(&out),
         plan: &plan(&planned, Container::Mp4, Container::Matroska, &["track-1"]),
         new_ids: &ids,
+        fallback: None,
         timeline: Timeline::Changed {
             corrected: Some(&corrected),
         },
@@ -862,6 +868,7 @@ fn a_layout_the_plan_leaves_out_is_removed_though_every_track_stays() {
         output: FileFacts::Matroska(&out),
         plan: &plan,
         new_ids: &new_ids([uid(11), uid(22)]),
+        fallback: None,
         timeline: Timeline::Unchanged,
     })
     .unwrap();
@@ -928,4 +935,192 @@ fn a_fault_elsewhere_in_the_file_loses_no_evidence() {
     let faulty = read(&[(1, b"vide"), (2, b"clcp"), (3, b"vide"), (3, b"vide")]);
     let record = Record::new(doc, &FileFacts::Mp4(&faulty)).unwrap();
     assert_eq!(record.document.companion_tracks[0].raw, evidence);
+}
+
+// -------------------------------- the fallback of a hybrid (decision D-067)
+
+/// A Matroska file of video tracks `(TrackUID, FlagDefault)`.
+fn mkv_default(tracks: &[(u64, u8)]) -> MkvLayout {
+    let entries: Vec<u8> = tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &(uid, default))| {
+            let video = el(
+                &[0xE0],
+                &[el(&[0xB0], &[2, 128]), el(&[0xBA], &[1, 104])].concat(),
+            );
+            el(
+                &[0xAE],
+                &[
+                    el(&[0xD7], &[i as u8 + 1]),
+                    el(&[0x73, 0xC5], &uid.to_be_bytes()),
+                    el(&[0x83], &[1]),
+                    el(&[0x88], &[default]),
+                    video,
+                ]
+                .concat(),
+            )
+        })
+        .collect();
+    let mut file = el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"matroska"));
+    file.extend([
+        0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ]);
+    file.extend(el(&[0x16, 0x54, 0xAE, 0x6B], &entries));
+    read_tracks(&file).unwrap()
+}
+
+/// `inset()` to Matroska as a hybrid with a drawn fallback, record offered.
+fn hybrid_plan(doc: &VideoPresentation) -> OutputPlan {
+    let mut options = OutputOptions::new();
+    options.mode = OutputMode::Hybrid(HybridFallback::Render(FlattenRequest::new()));
+    options.record = RecordPlace::Ready;
+    let allowed = LossCode::ALL.into_iter().filter(|c| c.can_be_allowed());
+    options.loss_policy = LossPolicy::Allow(allowed.collect());
+    let plan = plan_output(
+        doc,
+        &SourceFacts::new(Container::Mp4),
+        &Target::new(Container::Matroska),
+        &options,
+    )
+    .unwrap();
+    assert!(plan.can_proceed(), "{:?}", plan.blockers);
+    assert!(plan
+        .losses
+        .iter()
+        .any(|l| l.item == ItemRef::NewTrack(0) && l.kept_in_record));
+    plan
+}
+
+fn hybrid_record(
+    doc: &VideoPresentation,
+    plan: &OutputPlan,
+    output: &MkvLayout,
+    fallback: Option<&NativeTrackId>,
+) -> Result<Record, RecordError> {
+    derive_record(&Job {
+        source: doc,
+        source_record: None,
+        output: FileFacts::Matroska(output),
+        plan,
+        new_ids: &new_ids([uid(11), uid(22)]),
+        fallback,
+        timeline: Timeline::Unchanged,
+    })
+}
+
+#[test]
+fn a_hybrids_drawn_picture_and_its_link_are_in_the_record() {
+    let doc = inset();
+    let plan = hybrid_plan(&doc);
+    let output = mkv_default(&[(11, 0), (22, 0), (33, 1)]);
+    let record = hybrid_record(&doc, &plan, &output, Some(&uid(33))).unwrap();
+    assert_eq!(record.document.tracks.len(), 3);
+    let drawn = record.document.tracks[2].clone();
+    assert_eq!(drawn.id, tid("fallback"));
+    assert_eq!(drawn.native_id, Some(uid(33)));
+    assert_eq!(record.mapping[2].id, uid(33));
+    let link = record.document.links.last().unwrap();
+    assert_eq!(
+        (&link.from, &link.to, link.kind),
+        (
+            &tid("fallback"),
+            &LinkTarget::Composition(CompositionId::new("pip").unwrap()),
+            LinkKind::FallbackFor
+        )
+    );
+    assert_eq!(states(&record, "new_track"), ["sidecar_only"]);
+    // Stored, read back, and read with the file as "either this or those".
+    let (mut m, at) = blank();
+    embed_record(&mut m, &at, &record, &stamp()).unwrap();
+    let file = FileFacts::Matroska(&output);
+    let read = read_record(&m, &at, &file).unwrap().unwrap();
+    assert!(!read
+        .notes
+        .iter()
+        .any(|n| matches!(n, Note::TracksNotDescribed(_))));
+    let compared = compare_with_file(&read.record, &file).unwrap();
+    assert_eq!(
+        compared.either_or(),
+        Some(&CompositionId::new("pip").unwrap())
+    );
+}
+
+#[test]
+fn a_name_already_used_is_not_given_to_the_drawn_picture() {
+    let mut doc = inset();
+    doc.tracks[1].id = tid("fallback");
+    if let ViewSource::Track(t) = &mut doc.compositions[0].views[1].source {
+        *t = tid("fallback");
+    }
+    let plan = hybrid_plan(&doc);
+    let output = mkv_default(&[(11, 0), (22, 0), (33, 1)]);
+    let ids = [
+        NewTrackId::new(tid("track-1"), TrackKind::Video, uid(11)),
+        NewTrackId::new(tid("fallback"), TrackKind::Video, uid(22)),
+    ];
+    let record = derive_record(&Job {
+        source: &doc,
+        source_record: None,
+        output: FileFacts::Matroska(&output),
+        plan: &plan,
+        new_ids: &ids,
+        fallback: Some(&uid(33)),
+        timeline: Timeline::Unchanged,
+    })
+    .unwrap();
+    assert_eq!(record.document.tracks[2].id, tid("fallback-2"));
+}
+
+#[test]
+fn a_hybrid_record_needs_the_drawn_pictures_identifier_and_only_then() {
+    let doc = inset();
+    let plan = hybrid_plan(&doc);
+    let output = mkv_default(&[(11, 0), (22, 0), (33, 1)]);
+    let code = |r: Result<Record, RecordError>| r.unwrap_err().code();
+    assert_eq!(
+        code(hybrid_record(&doc, &plan, &output, None)),
+        "fallback-not-recorded"
+    );
+    // Not a track of the output.
+    assert_eq!(
+        code(hybrid_record(&doc, &plan, &output, Some(&uid(44)))),
+        "track-not-in-file"
+    );
+    // Another track's identifier.
+    assert_eq!(
+        code(hybrid_record(&doc, &plan, &output, Some(&uid(22)))),
+        "document-refused"
+    );
+    // A plan that draws nothing takes none.
+    let plain = self::plan(&doc, Container::Mp4, Container::Matroska, &[]);
+    assert_eq!(
+        code(hybrid_record(&doc, &plain, &output, Some(&uid(33)))),
+        "fallback-not-recorded"
+    );
+}
+
+#[test]
+fn a_composition_the_record_loses_gets_no_link_but_keeps_the_drawn_picture() {
+    let doc = inset();
+    let plan = hybrid_plan(&doc);
+    // A corrected document without the layout.
+    let mut corrected = doc.clone();
+    corrected.compositions.clear();
+    corrected.default_composition = None;
+    let output = mkv_default(&[(11, 0), (22, 0), (33, 1)]);
+    let record = derive_record(&Job {
+        source: &doc,
+        source_record: None,
+        output: FileFacts::Matroska(&output),
+        plan: &plan,
+        new_ids: &new_ids([uid(11), uid(22)]),
+        fallback: Some(&uid(33)),
+        timeline: Timeline::Changed {
+            corrected: Some(&corrected),
+        },
+    })
+    .unwrap();
+    assert_eq!(record.document.tracks.len(), 3);
+    assert!(record.document.links.is_empty());
 }

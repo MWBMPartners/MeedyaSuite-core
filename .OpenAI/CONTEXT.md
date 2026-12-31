@@ -33,6 +33,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
 - Issue #140 step 7 (2026-12-30): `meedya-sidecar` feature `files` loads, saves and checks a sidecar (D-060). Built; review findings fixed, not yet re-reviewed (data-loss risk).
 - Issue #140 step 9, old-file part (2026-12-30): `.meedya.json` is read only and can be carried into a sidecar entry (`meedya-sidecar` feature `extended-tags`, D-062). Built; not yet reviewed.
 - Plan step 11 (2026-12-31): `meedya-sidecar` feature `presentation` stores, reads and carries the layout record (PROVISIONAL; D-063, D-064). Built; review findings fixed, not yet re-reviewed.
+- Plan step 13 (2026-12-31): the output plan uses the layout record (`RecordPlace`, `kept_in_record`, `record_place`, D-067). Built; not yet reviewed.
 - Plan step 12 (2026-12-31): `compare_with_file` compares that record with what the file states; the file wins one property group at a time (D-065), each label on its own (D-072), a role flag of 0 as absent (D-073), reference-only items in neither view (D-074). Review findings fixed, not yet re-reviewed.
 - Issue #140 step 6 (2026-12-30, branch `work/140-lane-companion`): new `meedya-metadata::companion`,
   safe reading and writing of the file beside a media file. Built; review findings fixed, not yet re-reviewed (data-loss risk).

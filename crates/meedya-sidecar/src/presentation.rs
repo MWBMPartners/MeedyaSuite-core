@@ -30,10 +30,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use meedya_composition::isobmff::{Mp4Layout, VideoTrackFacts};
 use meedya_composition::matroska::{MkvLayout, MkvTrackFacts};
 use meedya_composition::mkv_translate::translate_matroska;
-use meedya_composition::output_plan::{Disposition, ItemRef, LossCode, OutputPlan};
+use meedya_composition::output_plan::{record_document, Disposition, ItemRef, OutputPlan};
 use meedya_composition::{
-    from_json, rebind, to_json, AssetId, DocumentError, LinkTarget, Mp4TrackHeader, NativeTrackId,
-    NewTrackId, RawField, RebindError, TrackId, TrackKind, VideoPresentation, ViewSource,
+    from_json, rebind, to_json, AssetId, DocumentError, Link, LinkKind, LinkTarget, Mp4TrackHeader,
+    NativeTrackId, NewTrackId, Provenance, RawField, RebindError, TrackId, TrackKind,
+    VideoPresentation, VideoTrack,
 };
 
 use crate::edit::{EditError, ExtensionKey};
@@ -156,6 +157,9 @@ pub enum RecordError {
     /// The job changed time and no corrected document was given.
     #[error("the job changed the timing, and no corrected layout was given")]
     TimelineChanged,
+    /// The new fallback picture of a hybrid cannot be put in the record.
+    #[error("the new fallback picture cannot be recorded: {0}")]
+    Fallback(&'static str),
     /// The new track identifiers were refused.
     #[error("the new track identifiers were refused: {0}")]
     Rebind(#[from] RebindError),
@@ -176,6 +180,7 @@ impl RecordError {
             Self::Unstorable(_) => "unstorable",
             Self::Track { .. } => "track-not-in-file",
             Self::TimelineChanged => "timeline-changed",
+            Self::Fallback(_) => "fallback-not-recorded",
             Self::Rebind(_) => "rebind-refused",
             Self::NewerRecord => "newer-record",
             Self::Edit(_) => "edit-refused",
@@ -809,6 +814,12 @@ fn understood(held: &Tree) -> Option<i64> {
     known.then_some(minor)
 }
 
+/// Whether a held record may be replaced without losing part of it.
+pub(crate) fn replaceable(held: &Tree) -> bool {
+    matches!(understood(held), Some(minor) if minor <= RECORD_MINOR)
+        && held_document(held).is_some()
+}
+
 /// Puts `record` into the matched entry.
 ///
 /// A record already there keeps its `original` and the members this code does
@@ -824,9 +835,8 @@ pub fn embed_record(
 ) -> Result<(), RecordError> {
     let mut value = record.to_tree()?;
     if let Some(held) = manifest.matched_extension(at, PRESENTATION_KEY)? {
-        match understood(held) {
-            Some(minor) if minor <= RECORD_MINOR && held_document(held).is_some() => {}
-            _ => return Err(RecordError::NewerRecord),
+        if !replaceable(held) {
+            return Err(RecordError::NewerRecord);
         }
         if let (Tree::Object(old), Tree::Object(new)) = (held, &mut value) {
             for (name, kept) in old {
@@ -1115,109 +1125,12 @@ pub struct Job<'a> {
     /// Each carried track's identifier in the output (only the program that
     /// wrote it knows this).
     pub new_ids: &'a [NewTrackId],
+    /// The output's identifier of the fallback picture drawn for a hybrid
+    /// (the plan's `new_tracks` entry with `stands_in`). It is not a track of
+    /// the source, so it is not in `new_ids`. `None` when the plan has none.
+    pub fallback: Option<&'a NativeTrackId>,
     /// Whether time changed.
     pub timeline: Timeline<'a>,
-}
-
-/// The tracks the plan does not carry as themselves.
-fn dropped(plan: &OutputPlan) -> BTreeSet<&TrackId> {
-    plan.items
-        .iter()
-        .filter_map(|p| match (&p.item, p.disposition) {
-            (
-                ItemRef::Track(t),
-                Disposition::Dropped(_) | Disposition::NotSupported | Disposition::NeedsReencode,
-            ) => Some(t),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Takes `gone` out of the document, with everything that depends on them.
-/// Part of a layout is never left to pass for the whole: a composition goes
-/// when any of its views does or when the plan did not carry it whole, and so
-/// does a group the planner drops.
-fn remove_tracks(doc: &mut VideoPresentation, plan: &OutputPlan, gone: &BTreeSet<&TrackId>) {
-    let mut dropped_groups = BTreeSet::new();
-    let mut dropped_companions = BTreeSet::new();
-    let mut not_whole = BTreeSet::new();
-    for p in &plan.items {
-        let Disposition::Dropped(code) = p.disposition else {
-            continue;
-        };
-        let group_goes = matches!(
-            code,
-            LossCode::NamesMissingTrack | LossCode::LayoutFlattened
-        );
-        match &p.item {
-            ItemRef::AlternateGroup(g) if group_goes => {
-                dropped_groups.insert(g);
-            }
-            ItemRef::CompanionGroup(g) if group_goes => {
-                dropped_companions.insert(g);
-            }
-            ItemRef::Composition(c)
-                if matches!(
-                    code,
-                    LossCode::NamesMissingTrack | LossCode::CompositionLeftOut
-                ) =>
-            {
-                not_whole.insert(c);
-            }
-            _ => {}
-        }
-    }
-    doc.tracks.retain(|t| !gone.contains(&t.id));
-    doc.companion_tracks.retain(|t| !gone.contains(&t.id));
-    let mut lost_groups = BTreeSet::new();
-    for (groups, dropped) in [
-        (&mut doc.alternate_groups, &dropped_groups),
-        (&mut doc.companion_groups, &dropped_companions),
-    ] {
-        groups.retain_mut(|g| {
-            let had = g.members.len();
-            g.members.retain(|m| !gone.contains(m));
-            if g.default.as_ref().is_some_and(|d| gone.contains(d)) {
-                g.default = None;
-            }
-            // As the planner: one member left of more is no choice.
-            let goes = dropped.contains(&g.id)
-                || g.members.is_empty()
-                || (g.members.len() < had && g.members.len() <= 1);
-            if goes {
-                lost_groups.insert(g.id.clone());
-            }
-            !goes
-        });
-    }
-    doc.compositions.retain(|c| {
-        !not_whole.contains(&c.id)
-            && c.views.iter().all(|v| match &v.source {
-                ViewSource::Track(t) => !gone.contains(t),
-                ViewSource::AlternateGroup(g) => !lost_groups.contains(g),
-                _ => true,
-            })
-    });
-    let compositions = &doc.compositions;
-    if (doc.default_composition.as_ref()).is_some_and(|d| !compositions.iter().any(|c| c.id == *d))
-    {
-        doc.default_composition = None;
-    }
-    doc.links.retain(|l| {
-        !gone.contains(&l.from)
-            && match &l.to {
-                LinkTarget::Track(t) => !gone.contains(t),
-                LinkTarget::AlternateGroup(g) => !lost_groups.contains(g),
-                LinkTarget::Composition(c) => compositions.iter().any(|x| x.id == *c),
-                LinkTarget::View {
-                    composition,
-                    source,
-                } => compositions
-                    .iter()
-                    .any(|x| x.id == *composition && x.views.iter().any(|v| v.source == *source)),
-                _ => true,
-            }
-    });
 }
 
 /// Where each planned thing lives in the output: what `document` still holds
@@ -1266,25 +1179,87 @@ fn status(
     Ok(out)
 }
 
+/// Adds a hybrid's new fallback picture and its link. True when the link was
+/// added.
+fn add_fallback(document: &mut VideoPresentation, job: &Job<'_>) -> Result<bool, RecordError> {
+    let drawn = job.plan.new_tracks.iter().find(|n| n.stands_in);
+    let (drawn, native) = match (drawn, job.fallback) {
+        (None, None) => return Ok(false),
+        (Some(drawn), Some(native)) => (drawn, native),
+        (Some(_), None) => {
+            return Err(RecordError::Fallback("its identifier was not given"));
+        }
+        (None, Some(_)) => {
+            return Err(RecordError::Fallback("the plan draws no fallback picture"));
+        }
+    };
+    let asset = (document.assets.first())
+        .map(|a| a.id.clone())
+        .ok_or(RecordError::Fallback("the layout names no asset"))?;
+    // A name neither the output's layout nor the source's already uses.
+    let taken: Vec<&TrackId> = tracks_of(job.source)
+        .chain(tracks_of(document))
+        .map(|(id, ..)| id)
+        .collect();
+    let id = (1..=taken.len() + 1)
+        .filter_map(|n| {
+            let name = match n {
+                1 => "fallback".to_owned(),
+                n => format!("fallback-{n}"),
+            };
+            TrackId::new(name).ok()
+        })
+        .find(|id| !taken.contains(&id))
+        .ok_or(RecordError::Fallback("no track name is free"))?;
+    let mut track = VideoTrack::new(id.clone(), asset);
+    track.native_id = Some(native.clone());
+    document.tracks.push(track);
+    let kept = document
+        .compositions
+        .iter()
+        .any(|c| c.id == drawn.composition);
+    if kept {
+        document.links.push(Link::new(
+            id,
+            LinkTarget::Composition(drawn.composition.clone()),
+            LinkKind::FallbackFor,
+            Provenance::Meedya,
+        ));
+    }
+    Ok(kept)
+}
+
 /// The record of a job's output.
 ///
-/// Tracks the plan does not carry leave the document, with everything that
-/// depends on them, and so does any composition or group that would be left
-/// showing only part of itself; they stay in `original`, which comes from the source's
-/// record when it has one, else is made from the source document. Every other
-/// track takes its new identifier by [`rebind`] and must be in the output.
+/// The document is [`record_document`]: tracks the plan does not carry leave
+/// it, with everything that depends on them, and so does any composition or
+/// group that would be left showing only part of itself; they stay in
+/// `original`, which comes from the source's record when it has one, else is
+/// made from the source document. Every other track takes its new identifier
+/// by [`rebind`] and must be in the output.
+///
+/// A hybrid's newly drawn fallback ([`Job::fallback`]) is added as a video
+/// track, with its stated link ([`LinkKind::FallbackFor`]) to the composition
+/// it stands in for, when that composition is kept. The plan's loss of that
+/// link is what the record makes good.
 pub fn derive_record(job: &Job<'_>) -> Result<Record, RecordError> {
-    let mut document = match job.timeline {
+    let document = match job.timeline {
         Timeline::Unchanged => job.source.clone(),
         Timeline::Changed { corrected } => corrected.ok_or(RecordError::TimelineChanged)?.clone(),
     };
     let links = document.links.len();
-    let gone = dropped(job.plan);
-    remove_tracks(&mut document, job.plan, &gone);
+    let mut document = record_document(&document, &job.plan.items);
     let links_kept = document.links.len() == links;
-    let document = rebind(&document, job.new_ids)?;
+    document = rebind(&document, job.new_ids)?;
+    let linked = add_fallback(&mut document, job)?;
     let mut record = Record::new(document, &job.output)?;
     record.status = status(job.plan, &record.document, links_kept)?;
+    if linked {
+        record.status.push(Tree::Object(vec![
+            ("item".into(), serde_tree(&ItemRef::NewTrack(0))?),
+            ("state".into(), Tree::Text("sidecar_only".into())),
+        ]));
+    }
     record.original = match job.source_record.and_then(|r| r.original.clone()) {
         Some(original) => Some(original),
         None => Some(Tree::Object(vec![

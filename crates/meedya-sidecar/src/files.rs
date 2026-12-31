@@ -2,7 +2,9 @@
 // Licensed under the MIT License. See LICENSE file in the project root.
 
 //! A sidecar on disk (feature `files`; issue #140, plan step 7; decision
-//! D-060): [`load`], [`save`] and [`preflight`].
+//! D-060): [`load`], [`save`] and [`preflight`]; with feature `presentation`,
+//! `record_place`, which tells the output planner whether a layout record can
+//! be kept (decision D-067).
 //!
 //! Every byte goes through `meedya_metadata::companion`, the one safe write
 //! (D-015 and D-018), so a link at the name is never followed, a file with
@@ -29,6 +31,8 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
+#[cfg(feature = "presentation")]
+use meedya_composition::output_plan::{RecordPlace, RecordProblem};
 pub use meedya_metadata::companion::CompanionFile;
 use meedya_metadata::companion::{
     check_writable, read_companion, write_companion, CompanionError, Expected,
@@ -39,7 +43,11 @@ use sha2::{Digest, Sha256};
 
 use crate::asset::ReadLimits;
 use crate::edit::EditError;
+#[cfg(feature = "presentation")]
+use crate::identity::MediaIdentity;
 use crate::manifest::{FileFault, Manifest, ReadState, Stamp};
+#[cfg(feature = "presentation")]
+use crate::matching::Match;
 use crate::reason::Reason;
 use crate::write::{WriteError, WriteLimits};
 
@@ -464,6 +472,97 @@ pub fn preflight(
     let folder = path.parent().unwrap_or(Path::new(""));
     check_writable(folder, name, needed_bytes, &settings.new_files).map_err(|e| disk(path, e))?;
     Ok(found)
+}
+
+/// Which entry a layout record would join (decision D-061: Core never makes an
+/// entry that holds only a layout).
+#[cfg(feature = "presentation")]
+#[derive(Debug, Clone, Copy)]
+pub enum RecordEntry<'a> {
+    /// The entry that is "same file" for this media file, which must exist.
+    Matched(&'a MediaIdentity),
+    /// The app will add a complete entry for the output with the record (for
+    /// an output that does not exist yet).
+    SuppliedByApp,
+}
+
+/// Whether a layout record could be kept in the sidecar at `path`, for
+/// [`OutputOptions::record`](meedya_composition::output_plan::OutputOptions).
+/// `added_bytes` is the caller's estimate of what the record, and a new entry
+/// if any, will add. Never [`RecordProblem::Disabled`]: that is the app's own
+/// setting. Creates temporary files and removes them again.
+///
+/// **The answer can be out of date as soon as it is given.** Only [`save`]
+/// decides.
+#[cfg(feature = "presentation")]
+pub fn record_place(
+    path: &Path,
+    entry: RecordEntry<'_>,
+    added_bytes: u64,
+    settings: &FileSettings<'_>,
+) -> RecordPlace {
+    match record_check(path, entry, added_bytes, settings) {
+        Ok(()) => RecordPlace::Ready,
+        Err(problem) => RecordPlace::Unavailable(problem),
+    }
+}
+
+#[cfg(feature = "presentation")]
+fn record_check(
+    path: &Path,
+    entry: RecordEntry<'_>,
+    added_bytes: u64,
+    settings: &FileSettings<'_>,
+) -> Result<(), RecordProblem> {
+    let loaded = load(path, &settings.read).map_err(|e| record_problem(&e))?;
+    let mut size = 0;
+    if let Some(loaded) = &loaded {
+        if matches!(loaded.manifest.state(), ReadState::ReadOnly(_)) {
+            return Err(RecordProblem::ReadOnlyManifest);
+        }
+        size = loaded.file.size();
+    }
+    if let RecordEntry::Matched(media) = entry {
+        let manifest = &loaded.as_ref().ok_or(RecordProblem::NoEntry)?.manifest;
+        let at = match manifest.match_entry(media).result {
+            Match::SameFile(at) => at,
+            Match::Conflict(_) => return Err(RecordProblem::EntriesConflict),
+            _ => return Err(RecordProblem::NoEntry),
+        };
+        let held = manifest
+            .matched_extension(&at, crate::presentation::PRESENTATION_KEY)
+            .map_err(|_| RecordProblem::EntriesConflict)?;
+        if held.is_some_and(|h| !crate::presentation::replaceable(h)) {
+            return Err(RecordProblem::NewerRecord);
+        }
+    }
+    // Closed before the check of the folder.
+    drop(loaded);
+    preflight(path, size.saturating_add(added_bytes), settings)
+        .map(|_| ())
+        .map_err(|e| record_problem(&e))
+}
+
+#[cfg(feature = "presentation")]
+fn record_problem(error: &FilesError) -> RecordProblem {
+    match error {
+        FilesError::ReadOnly(_) => RecordProblem::ReadOnlyManifest,
+        FilesError::Refused(Reason::TooLarge) | FilesError::Write(WriteError::TooLarge { .. }) => {
+            RecordProblem::OverLimit
+        }
+        FilesError::Refused(_) | FilesError::Empty => RecordProblem::Unreadable,
+        // The folder is missing, is not a folder or may not be looked into.
+        FilesError::Disk(CompanionError::NotRegularFile { .. }) => RecordProblem::NoFolderAccess,
+        FilesError::Disk(CompanionError::Io { source, .. })
+            if matches!(
+                source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            RecordProblem::NoFolderAccess
+        }
+        _ => RecordProblem::NotWritable,
+    }
 }
 
 #[cfg(test)]

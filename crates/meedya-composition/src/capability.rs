@@ -11,7 +11,8 @@
 //! - `recognise`, `preserve`, `inspect`, `author`, `execute`: what **this
 //!   library** does ([`Level`]). *Recognise*: our reader notices it.
 //!   *Preserve*: its raw value is kept. *Inspect*: it becomes a model value.
-//!   *Author*: we write it, which is `No` in every cell until slice 9.
+//!   *Author*: we write it: `Partial` for what `mp4_save` changes in MP4 and
+//!   MOV header fields (issue #171), `No` everywhere else.
 //!   *Execute*: a player obeys it, which is `NotMeasured` in every cell
 //!   because no player has been tested.
 //!
@@ -26,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the table and of the rules that read it. Raise it whenever
 /// a cell or a rule in the planner changes.
-pub const CAPABILITY_VERSION: u32 = 1;
+pub const CAPABILITY_VERSION: u32 = 2;
 
 /// A container this library can plan for. `Mp4` and `Mov` are the *ISO
 /// family*; `Matroska` and `WebM` the *Matroska family*.
@@ -211,7 +212,8 @@ pub struct Cell {
     pub preserve: Level,
     /// It becomes a model value.
     pub inspect: Level,
-    /// We write it: `No` in every cell until slice 9.
+    /// We write it: `Partial` for the MP4 and MOV header fields `mp4_save`
+    /// changes (issue #171), else `No`.
     pub author: Level,
     /// A player obeys it: `NotMeasured` in every cell.
     pub execute: Level,
@@ -226,7 +228,7 @@ pub struct Cell {
 const I: Evidence = Evidence::Unverified("ISO/IEC 14496-12 not read");
 const Q: Evidence = Evidence::Standard("Apple QuickTime File Format");
 const W: Evidence = Evidence::Standard("WebM container guidelines");
-const NO_RECORD: Evidence = Evidence::Unverified("no reviewed mapping");
+const DRAFT_RECORD: Evidence = Evidence::Unverified("draft .meedyameta extension");
 const QT_REFS: Evidence = Evidence::Unverified("QuickTime reference types; not in the MP4RA list");
 
 const fn r(text: &'static str) -> Evidence {
@@ -465,18 +467,36 @@ static TABLE: [[Cell; 4]; 19] = [
     ),
     row(
         Feature::LayoutRecord,
-        [X, X, X, X],
-        [NO_RECORD, NO_RECORD, NO_RECORD, NO_RECORD],
+        [S, S, S, S],
+        [DRAFT_RECORD, DRAFT_RECORD, DRAFT_RECORD, DRAFT_RECORD],
         NNN,
         NNN,
         [T170, T170, T170, T170],
     ),
 ];
 
+/// The features whose MP4 and MOV header fields `mp4_save` writes, in part
+/// (issue #171): position, size and layer; flags `0x1` and `0x2`; the picture
+/// alternates number. Nothing of sound or subtitle groups.
+const AUTHORED_ISO: [Feature; 4] = [
+    Feature::Layout,
+    Feature::PlainPicture,
+    Feature::VideoAlternates,
+    Feature::AutomaticChoice,
+];
+
 /// Every cell: 19 features times four containers, feature by feature.
 pub fn capabilities() -> &'static [Cell] {
     static FLAT: std::sync::OnceLock<Vec<Cell>> = std::sync::OnceLock::new();
-    FLAT.get_or_init(|| TABLE.iter().flat_map(|r| r.iter().cloned()).collect())
+    FLAT.get_or_init(|| {
+        let mut cells: Vec<Cell> = TABLE.iter().flat_map(|r| r.iter().cloned()).collect();
+        for c in &mut cells {
+            if c.container.is_iso() && AUTHORED_ISO.contains(&c.feature) {
+                c.author = Level::Partial;
+            }
+        }
+        cells
+    })
 }
 
 /// The cell for one feature and container. `None` for `Other`.

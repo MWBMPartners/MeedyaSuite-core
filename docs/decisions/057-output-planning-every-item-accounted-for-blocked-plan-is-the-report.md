@@ -16,3 +16,4 @@
 - **Implemented in:** `crates/meedya-composition/src/capability.rs`, `source_facts.rs`, `output_plan.rs`, `output_rules.rs`, `tests/output_plan.rs`; feature `output-plan` (`composition-output` in `meedya-core`, in `full`, not `default`); commit named on issue #169.
 - **Supersedes:** nothing. **Issues:** #161, #169 (follow-ups: MP4/MOV codecs, HDR and 3D marks from `stsd`; rotation, crop, display size and alpha mapping; `LanguageBCP47` in WebM; measured player results). Follows decisions 051 to 056.
 - **Known limit:** no player was tested; the ISO 14496-12 text is paid and was not read (its cells say `Unverified`); WebM's allowed codec list is from the WebM project's guidelines.
+- **Superseded in part by:** D-067 (a layout record can now be promised, and the item stays a listed loss).

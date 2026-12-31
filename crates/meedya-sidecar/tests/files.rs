@@ -527,3 +527,100 @@ fn a_file_in_a_protected_folder_is_refused_the_same_way_by_both() {
     assert_eq!(saved, "read-only");
     assert_eq!(f.text(), one());
 }
+
+// ------------------------------------- a place for a layout record (D-067)
+
+#[cfg(feature = "presentation")]
+mod record_places {
+    use super::*;
+    use meedya_composition::output_plan::{RecordPlace, RecordProblem};
+    use meedya_sidecar::files::{record_place, RecordEntry};
+
+    fn media() -> MediaIdentity {
+        let print = Fingerprint {
+            algorithm: "sha256-ht4m".into(),
+            value: "a".repeat(64),
+        };
+        MediaIdentity::new("Clip.mkv", "matroska", 1, Some(0), print)
+    }
+
+    fn place(path: &Path, entry: RecordEntry<'_>) -> RecordPlace {
+        record_place(path, entry, 100, &FileSettings::default())
+    }
+
+    fn matched(path: &Path) -> RecordPlace {
+        place(path, RecordEntry::Matched(&media()))
+    }
+
+    fn no(problem: RecordProblem) -> RecordPlace {
+        RecordPlace::Unavailable(problem)
+    }
+
+    #[test]
+    fn a_matched_entry_or_one_the_app_will_supply_is_ready() {
+        let f = Folder::holding(&manifest(&[entry(1, MEDIA, "")], ""));
+        let before = f.text();
+        assert_eq!(matched(&f.file), RecordPlace::Ready);
+        assert_eq!(
+            place(&f.file, RecordEntry::SuppliedByApp),
+            RecordPlace::Ready
+        );
+        assert_eq!((f.text(), f.names()), (before, 1), "nothing is changed");
+        let new = Folder::new();
+        assert_eq!(
+            place(&new.file, RecordEntry::SuppliedByApp),
+            RecordPlace::Ready
+        );
+        assert_eq!(new.names(), 0);
+    }
+
+    #[test]
+    fn what_stands_in_the_way_is_named() {
+        let empty = Folder::new();
+        assert_eq!(matched(&empty.file), no(RecordProblem::NoEntry));
+        let other_media = MEDIA.replace("\"sizeBytes\":1", "\"sizeBytes\":2");
+        let other = Folder::holding(&manifest(&[entry(1, &other_media, "")], ""));
+        assert_eq!(matched(&other.file), no(RecordProblem::NoEntry));
+        let two = Folder::holding(&manifest(&[entry(1, MEDIA, ""), entry(2, MEDIA, "")], ""));
+        assert_eq!(matched(&two.file), no(RecordProblem::EntriesConflict));
+        let damaged = Folder::holding("{not json");
+        assert_eq!(matched(&damaged.file), no(RecordProblem::Unreadable));
+        let newer = Folder::holding(&manifest(&[entry(1, MEDIA, "")], "").replacen(
+            r#""schemaVersion":"1.0""#,
+            r#""schemaVersion":"2.0""#,
+            1,
+        ));
+        assert!(newer.text().contains("2.0"), "{}", newer.text());
+        assert_eq!(matched(&newer.file), no(RecordProblem::ReadOnlyManifest));
+        let held = r#","extensions":{"com.meedyasuite.presentation":{"version":2}}"#;
+        let record = Folder::holding(&manifest(&[entry(1, MEDIA, held)], ""));
+        assert_eq!(matched(&record.file), no(RecordProblem::NewerRecord));
+        let gone = Folder::new();
+        let missing = gone.file.parent().unwrap().join("no/Concert.meedyameta");
+        assert_eq!(
+            place(&missing, RecordEntry::SuppliedByApp),
+            no(RecordProblem::NoFolderAccess)
+        );
+        assert_eq!(
+            record_place(
+                &other.file,
+                RecordEntry::SuppliedByApp,
+                u64::MAX,
+                &FileSettings::default()
+            ),
+            no(RecordProblem::OverLimit)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Folder::new();
+        let folder = f.file.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let found = place(&f.file, RecordEntry::SuppliedByApp);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found, no(RecordProblem::NotWritable));
+    }
+}

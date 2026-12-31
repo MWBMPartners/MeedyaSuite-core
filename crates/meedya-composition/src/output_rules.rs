@@ -20,11 +20,12 @@ use crate::model::{Composition, VideoPresentation, VideoTrack, ViewSource};
 use crate::mp4_translate::{plan_headers, Difference, PlanError};
 use crate::native::Provenance;
 use crate::output_plan::{
-    file_off_companion, file_off_video, kept_route, source_entries, stated_labels, turned,
-    unknown_places, untouched, validate_with, AllowedBy, Blocker, Disposition, FlattenRequest,
-    HybridFallback, ItemRef, Kind, LabelField, LayoutAction, Loss, LossCode, NewTrack, OutputMode,
-    OutputOptions, OutputPlan, OutputPlanError, Owner, PlanWarning, PlannedItem, MAX_FRAME_RATE,
-    MAX_JOINED, MAX_PLAN_TEXT_BYTES, MAX_THREE_D, MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
+    file_off_companion, file_off_video, kept_route, record_document, record_holds, source_entries,
+    stated_labels, turned, unknown_places, untouched, validate_with, AllowedBy, Blocker,
+    Disposition, FlattenRequest, HybridFallback, ItemRef, Kind, LabelField, LayoutAction, Loss,
+    LossCode, NewTrack, OutputMode, OutputOptions, OutputPlan, OutputPlanError, Owner, PlanWarning,
+    PlannedItem, RecordPlace, MAX_FRAME_RATE, MAX_JOINED, MAX_PLAN_TEXT_BYTES, MAX_THREE_D,
+    MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
 };
 use crate::rational::Rational;
 use crate::source_facts::{Hdr, NotReadKind, SourceFacts, ThreeDKind, TrackFacts, MAX_NOT_READ};
@@ -39,6 +40,8 @@ struct Spec {
     code: LossCode,
     request: bool,
     detail: Vec<String>,
+    /// The layout record keeps it (set by the record pass only).
+    kept: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +79,7 @@ impl Dec {
                 code,
                 request,
                 detail,
+                kept: false,
             }],
         }
     }
@@ -86,6 +90,7 @@ impl Dec {
                 code,
                 request: false,
                 detail: Vec::new(),
+                kept: false,
             }],
         }
     }
@@ -94,6 +99,7 @@ impl Dec {
             code,
             request,
             detail,
+            kept: false,
         });
         self
     }
@@ -525,6 +531,7 @@ fn unsupported(
                 code: LossCode::TargetNotSupported,
                 request: false,
                 detail: Vec::new(),
+                kept: false,
             },
             options,
         ));
@@ -579,6 +586,7 @@ fn make_loss(item: ItemRef, s: &Spec, options: &OutputOptions) -> Loss {
         allowed_by,
         detail: s.detail.clone(),
         waiting_for: s.code.waiting_for().map(str::to_string),
+        kept_in_record: s.kept,
     }
 }
 
@@ -689,7 +697,7 @@ impl<'a> Planner<'a> {
         self.decide_facts_items();
         self.decide_unknown_fields(&entries);
         self.decide_hybrid_and_flatten_tracks(&shown, &not_chosen);
-        self.record_pass();
+        self.record_pass(&entries);
         self.assemble(entries, &shown, &not_chosen)
     }
 
@@ -1114,6 +1122,7 @@ impl<'a> Planner<'a> {
                         code: LossCode::TrackFieldLost,
                         request: false,
                         detail: vec!["matrix".to_string()],
+                        kept: false,
                     }),
                 }
             }
@@ -2008,6 +2017,7 @@ impl<'a> Planner<'a> {
                     code: LossCode::TimeNotExact,
                     request: false,
                     detail: vec![track],
+                    kept: false,
                 });
             }
         }
@@ -2456,6 +2466,7 @@ impl<'a> Planner<'a> {
                     code: LossCode::FallbackLinkLost,
                     request: false,
                     detail: Vec::new(),
+                    kept: false,
                 });
             }
             _ => {}
@@ -2464,34 +2475,82 @@ impl<'a> Planner<'a> {
 
     // ------------------------------------------------------ rule 10: record
 
-    fn record_pass(&mut self) {
-        if !matches!(self.opts.mode, OutputMode::TracksWithRecord) {
+    /// What the container cannot hold and the record can (issue #170;
+    /// decision D-067). The loss stays listed and keeps needing approval.
+    fn record_pass(&mut self, entries: &[(ItemRef, Owner)]) {
+        if !matches!(
+            self.opts.mode,
+            OutputMode::TracksWithRecord | OutputMode::Hybrid(_)
+        ) {
+            return;
+        }
+        let waits = |c: LossCode| c.waiting_for() == Some("#170");
+        let needed = self
+            .dec
+            .values()
+            .any(|d| d.losses.iter().any(|l| waits(l.code)))
+            || self.new_tracks_loss.iter().any(|l| waits(l.code));
+        if !needed {
             return;
         }
         let holds = self
             .cell(Feature::LayoutRecord)
             .is_some_and(|c| matches!(c.holds, Holds::Native | Holds::Subset));
-        let waits = |c: LossCode| c.waiting_for() == Some("#170");
-        if holds {
-            for d in self.dec.values_mut() {
-                if let Disposition::Dropped(c) = d.disp {
-                    if waits(c) && !c.is_request_only() {
-                        d.disp = Disposition::KeptAsRecord;
-                        d.losses.retain(|l| !waits(l.code));
-                    }
-                } else {
-                    d.losses.retain(|l| !waits(l.code));
-                }
+        if !holds || self.opts.record == RecordPlace::NotOffered {
+            self.blockers_extra.push(Blocker::RecordMissing);
+            return;
+        }
+        // What a record of this output would hold.
+        let items: Vec<PlannedItem> = entries
+            .iter()
+            .filter_map(|(item, _)| {
+                self.dec.get(item).map(|d| PlannedItem {
+                    item: item.clone(),
+                    disposition: d.disp,
+                })
+            })
+            .collect();
+        let kept = record_document(self.doc, &items);
+        let held: Vec<&ItemRef> = entries
+            .iter()
+            .map(|(item, _)| item)
+            .filter(|item| {
+                self.dec
+                    .get(*item)
+                    .is_some_and(|d| d.losses.iter().any(|l| waits(l.code)))
+                    && record_holds(self.doc, &kept, item)
+            })
+            .collect();
+        // The new fallback picture's link to what it stands in for.
+        let fallback = self
+            .new_tracks
+            .iter()
+            .any(|n| n.stands_in && kept.compositions.iter().any(|c| c.id == n.composition));
+        if held.is_empty() && !(fallback && self.new_tracks_loss.iter().any(|l| waits(l.code))) {
+            return;
+        }
+        if let RecordPlace::Unavailable(problem) = self.opts.record {
+            self.blockers_extra
+                .push(Blocker::RecordUnavailable { problem });
+            return;
+        }
+        for item in held {
+            let Some(d) = self.dec.get_mut(item) else {
+                continue;
+            };
+            match d.disp {
+                Disposition::Dropped(c) if waits(c) => d.disp = Disposition::KeptAsRecord,
+                // Dropped for another reason: the record changes nothing.
+                Disposition::Dropped(_) | Disposition::NotSupported => continue,
+                _ => {}
             }
-            self.new_tracks_loss.retain(|l| !waits(l.code));
-        } else {
-            let any = self
-                .dec
-                .values()
-                .any(|d| d.losses.iter().any(|l| waits(l.code)))
-                || self.new_tracks_loss.iter().any(|l| waits(l.code));
-            if any {
-                self.blockers_extra.push(Blocker::RecordMissing);
+            for l in d.losses.iter_mut().filter(|l| waits(l.code)) {
+                l.kept = true;
+            }
+        }
+        if fallback {
+            for l in self.new_tracks_loss.iter_mut().filter(|l| waits(l.code)) {
+                l.kept = true;
             }
         }
     }
@@ -2812,38 +2871,41 @@ mod tests {
     }
 
     #[test]
-    fn a_table_that_holds_a_layout_record_keeps_it_and_the_standard_table_refuses() {
+    fn a_table_that_holds_a_layout_record_keeps_it_and_one_that_does_not_refuses() {
         let (doc, facts) = two_pictures();
         let mut o = OutputOptions::new();
         o.mode = OutputMode::TracksWithRecord;
         o.loss_policy = crate::output_plan::LossPolicy::allow_minor();
         let target = Target::new(Container::Matroska);
 
-        // The standard table: no record is held.
+        // The standard table holds one, but none is offered.
         let p = plan(&doc, &facts, &target, &o, capabilities()).unwrap();
         assert!(p.blockers.contains(&Blocker::RecordMissing));
         assert!(!p.can_proceed());
         assert!(validate_with(capabilities(), &doc, &facts, &p).is_empty());
 
-        // A table that holds one.
-        let mut table = capabilities().to_vec();
-        for c in table.iter_mut() {
-            if c.feature == Feature::LayoutRecord && c.container == Container::Matroska {
-                c.holds = Holds::Native;
-            }
-        }
-        let p = plan(&doc, &facts, &target, &o, &table).unwrap();
-        assert!(!p.blockers.contains(&Blocker::RecordMissing));
-        assert!(p
+        // Offered: kept, and still a loss.
+        o.record = RecordPlace::Ready;
+        let kept = plan(&doc, &facts, &target, &o, capabilities()).unwrap();
+        assert!(!kept.blockers.contains(&Blocker::RecordMissing));
+        assert!(kept
             .items
             .iter()
             .any(|i| i.disposition == Disposition::KeptAsRecord));
-        assert!(p
-            .losses
-            .iter()
-            .all(|l| l.code.waiting_for() != Some("#170")));
+        assert!(kept.losses.iter().any(|l| l.kept_in_record));
+        assert!(validate_with(capabilities(), &doc, &facts, &kept).is_empty());
+
+        // A table that holds none, offered or not.
+        let mut table = capabilities().to_vec();
+        for c in table.iter_mut() {
+            if c.feature == Feature::LayoutRecord {
+                c.holds = Holds::No;
+            }
+        }
+        let p = plan(&doc, &facts, &target, &o, &table).unwrap();
+        assert!(p.blockers.contains(&Blocker::RecordMissing));
         assert!(validate_with(&table, &doc, &facts, &p).is_empty());
-        // The same plan is not valid against the standard table.
-        assert!(!validate_with(capabilities(), &doc, &facts, &p).is_empty());
+        // The plan that keeps something is not valid against that table.
+        assert!(!validate_with(&table, &doc, &facts, &kept).is_empty());
     }
 }

@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 13: output plan and layout record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
+
+`OutputOptions.record` / `RecordPlace`, `KeptAsRecord` with the loss still listed (`Loss.kept_in_record`), plan and capability versions 2, `files::record_place`, and `derive_record` now records a hybrid's newly drawn picture and its link (`Job::fallback`); D-067. `remove_tracks` moved to `meedya_composition::output_plan::record_document`, so a plan promises only what the record keeps. `compare.rs` untouched. Measured on macOS: 1594 / 2178 (`--all-features`), 0 failing. NOT RUN: Linux CI, Windows, real media files or tools. Next: step 14 (round trip, player measurement).
+
 ### Step 12 second review fixes (2026-12-31, same branch; **not yet re-reviewed**; the counts below it are superseded)
 
 Fixed: what a record keeps only for reference is in neither view (D-074); the hybrid exception only when unambiguous (one shown picture, one fallback composition), and nothing linked to a rejected alternative moves to the file's layout; a Matroska role flag of 0 keeps that role out (D-073); a refused link's difference names only the file's links in the way; unreadable or over-long titles and out-of-range flags are in `notes`. Other findings are on #205. Measured on macOS: 1594 / 2162 (`--all-features`), 0 failing; Linux 1586 / 2153 worked out. NOT RUN: Linux CI, Windows, real media files or tools.

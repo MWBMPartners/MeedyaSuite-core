@@ -22,6 +22,15 @@
 //! checked are always named; `validate_plan` also refuses plans whose claims,
 //! layout action, automatic choices, new tracks, times or turns cannot be true.
 //!
+//! **The layout record** (issue #170; decision D-067). A caller that has a
+//! place for one says so in [`OutputOptions::record`]. In
+//! [`OutputMode::TracksWithRecord`] and [`OutputMode::Hybrid`] an item the
+//! container cannot hold and the record can is then
+//! [`Disposition::KeptAsRecord`], **and stays a listed loss**
+//! ([`Loss::kept_in_record`]) that needs the same approval as before: only
+//! Meedya apps read the record. What the record holds is
+//! [`record_document`].
+//!
 //! See `docs/plans/issue-161-slice7-spec.md` and
 //! `docs/plans/issue-161-slice7-fixes.md` for the rules.
 
@@ -38,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the plan's JSON form. A new loss code or warning raises it:
 /// a plan is a report to act on now, not a file format to keep.
-pub const PLAN_SCHEMA_VERSION: u32 = 1;
+pub const PLAN_SCHEMA_VERSION: u32 = 2;
 /// The most bytes of plan JSON that will be read or written (16 MiB).
 pub const MAX_PLAN_BYTES: usize = 16 * 1024 * 1024;
 /// The longest text in the facts or the request (bytes).
@@ -138,6 +147,76 @@ impl LossPolicy {
     }
 }
 
+/// Whether there is a place to keep a layout record beside the output
+/// (issue #170; decision D-067). Only the caller knows: planning reads no file.
+/// `meedya-sidecar` (`files::record_place`) works it out on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum RecordPlace {
+    /// No record is offered (the default).
+    #[default]
+    NotOffered,
+    /// A record can be kept.
+    Ready,
+    /// A record was wanted and cannot be kept.
+    Unavailable(RecordProblem),
+}
+
+/// Why a layout record cannot be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RecordProblem {
+    /// Records are switched off.
+    Disabled,
+    /// The folder cannot be looked into.
+    NoFolderAccess,
+    /// The file or folder cannot be written to.
+    NotWritable,
+    /// A newer program wrote the sidecar; it is never written.
+    ReadOnlyManifest,
+    /// Several entries of the sidecar claim the file.
+    EntriesConflict,
+    /// The sidecar would be larger than allowed.
+    OverLimit,
+    /// The sidecar has no entry for the file and none will be supplied.
+    NoEntry,
+    /// The sidecar is damaged or is not an ordinary file.
+    Unreadable,
+    /// The entry already holds a newer or unknown record, which is kept.
+    NewerRecord,
+}
+
+impl RecordProblem {
+    /// Every problem, in order.
+    pub const ALL: [RecordProblem; 9] = [
+        Self::Disabled,
+        Self::NoFolderAccess,
+        Self::NotWritable,
+        Self::ReadOnlyManifest,
+        Self::EntriesConflict,
+        Self::OverLimit,
+        Self::NoEntry,
+        Self::Unreadable,
+        Self::NewerRecord,
+    ];
+
+    /// A stable code: the variant in `snake_case`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::NoFolderAccess => "no_folder_access",
+            Self::NotWritable => "not_writable",
+            Self::ReadOnlyManifest => "read_only_manifest",
+            Self::EntriesConflict => "entries_conflict",
+            Self::OverLimit => "over_limit",
+            Self::NoEntry => "no_entry",
+            Self::Unreadable => "unreadable",
+            Self::NewerRecord => "newer_record",
+        }
+    }
+}
+
 /// What the person asked for, besides the target.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -155,6 +234,8 @@ pub struct OutputOptions {
     pub main_video: Option<TrackId>,
     /// Which member to draw for a group in a flatten.
     pub group_choice: BTreeMap<GroupId, TrackId>,
+    /// Whether a layout record can be kept (issue #170; decision D-067).
+    pub record: RecordPlace,
 }
 
 impl OutputOptions {
@@ -167,6 +248,7 @@ impl OutputOptions {
             leave_out: BTreeSet::new(),
             main_video: None,
             group_choice: BTreeMap::new(),
+            record: RecordPlace::NotOffered,
         }
     }
 }
@@ -470,6 +552,11 @@ pub struct Loss {
     /// The tracker issue this is waiting for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+    /// The layout record keeps it: it is not in the output file, and only
+    /// Meedya apps will use it. **It is still a loss** and needs the same
+    /// approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_in_record: bool,
 }
 
 // ------------------------------------------------------------------- items
@@ -639,8 +726,14 @@ pub enum Blocker {
         /// The group.
         group: GroupId,
     },
-    /// A record was asked for and nothing can hold one yet.
+    /// Something needs a record and none is offered (or the container cannot
+    /// have one).
     RecordMissing,
+    /// Something needs a record and the place for it cannot be used.
+    RecordUnavailable {
+        /// Why.
+        problem: RecordProblem,
+    },
 }
 
 /// Something worth knowing that does not stop the plan.
@@ -977,6 +1070,10 @@ pub enum PlanFault {
     BlockerMismatch,
     /// `KeptAsRecord` where no cell can hold a record.
     RecordNotPossible(ItemRef),
+    /// `KeptAsRecord` without a loss marked as kept in the record.
+    KeptWithoutLoss(ItemRef),
+    /// A loss marked as kept in the record that the record would not hold.
+    KeptClaimNotPossible(ItemRef),
     /// A track named by the plan is not in the document.
     UnknownTrackNamed(TrackId),
     /// `CopyNative` or `CopyTranslated` claims more than is there: off a kept
@@ -1015,6 +1112,8 @@ impl PlanFault {
             Self::NotAllowed { .. } => "not_allowed",
             Self::BlockerMismatch => "blocker_mismatch",
             Self::RecordNotPossible(_) => "record_not_possible",
+            Self::KeptWithoutLoss(_) => "kept_without_loss",
+            Self::KeptClaimNotPossible(_) => "kept_claim_not_possible",
             Self::UnknownTrackNamed(_) => "unknown_track_named",
             Self::ClaimNotPossible(_) => "claim_not_possible",
             Self::LayoutMismatch => "layout_mismatch",
@@ -1126,6 +1225,13 @@ pub(crate) fn validate_with(
                 if !holds {
                     faults.push(PlanFault::RecordNotPossible(p.item.clone()));
                 }
+                if !plan
+                    .losses
+                    .iter()
+                    .any(|l| l.item == p.item && l.kept_in_record)
+                {
+                    faults.push(PlanFault::KeptWithoutLoss(p.item.clone()));
+                }
             }
             _ => {}
         }
@@ -1159,6 +1265,43 @@ pub(crate) fn validate_with(
                 item: l.item.clone(),
                 code: l.code,
             });
+        }
+    }
+    // Claims that the record keeps something.
+    if plan.losses.iter().any(|l| l.kept_in_record) {
+        let holds = capability::lookup(table, Feature::LayoutRecord, &plan.target.container)
+            .is_some_and(|c| {
+                matches!(
+                    c.holds,
+                    capability::Holds::Native | capability::Holds::Subset
+                )
+            });
+        let mode = matches!(
+            plan.mode,
+            OutputMode::TracksWithRecord | OutputMode::Hybrid(_)
+        );
+        let kept = record_document(doc, &plan.items);
+        for l in plan.losses.iter().filter(|l| l.kept_in_record) {
+            let there = match &l.item {
+                ItemRef::NewTrack(i) => plan.new_tracks.get(*i).is_some_and(|n| {
+                    n.stands_in && kept.compositions.iter().any(|c| c.id == n.composition)
+                }),
+                item => {
+                    record_holds(doc, &kept, item)
+                        && plan.items.iter().any(|p| {
+                            &p.item == item
+                                && matches!(
+                                    p.disposition,
+                                    Disposition::KeptAsRecord
+                                        | Disposition::CopyNative
+                                        | Disposition::CopyTranslated
+                                )
+                        })
+                }
+            };
+            if !(holds && mode && there && l.code.waiting_for() == Some("#170")) {
+                faults.push(PlanFault::KeptClaimNotPossible(l.item.clone()));
+            }
         }
     }
     // Blockers.
@@ -1543,10 +1686,11 @@ fn new_faults(
                 }
                 LayoutAction::None => doc.compositions.iter().any(|c| {
                     shows(c)
-                        && matches!(
-                            disp(&ItemRef::Composition(c.id.clone())),
-                            Some(Disposition::Dropped(code)) if !code.is_request_only()
-                        )
+                        && match disp(&ItemRef::Composition(c.id.clone())) {
+                            Some(Disposition::Dropped(code)) => !code.is_request_only(),
+                            Some(Disposition::KeptAsRecord) => true,
+                            _ => false,
+                        }
                 }),
             };
             let named = plan.losses.iter().any(|l| {
@@ -1558,6 +1702,141 @@ fn new_faults(
                 faults.push(PlanFault::TurnNotNamed(t.id.clone()));
             }
         }
+    }
+}
+
+// ------------------------------------------------------ what a record holds
+
+/// The part of `doc` a layout record of the planned output holds. Tracks the
+/// plan does not carry as themselves leave, with everything that depends on
+/// them. **Part of a layout is never left to pass for the whole:** a
+/// composition goes when any of its views does or when the plan did not carry
+/// it whole, and so does a group the planner drops. The planner promises a
+/// record only for what is left here, and the writer of the record
+/// (`meedya-sidecar`) stores exactly this.
+pub fn record_document(doc: &VideoPresentation, items: &[PlannedItem]) -> VideoPresentation {
+    let mut doc = doc.clone();
+    let mut gone = BTreeSet::new();
+    let mut dropped_groups = BTreeSet::new();
+    let mut dropped_companions = BTreeSet::new();
+    let mut not_whole = BTreeSet::new();
+    for p in items {
+        if let (
+            ItemRef::Track(t),
+            Disposition::Dropped(_) | Disposition::NotSupported | Disposition::NeedsReencode,
+        ) = (&p.item, p.disposition)
+        {
+            gone.insert(t);
+        }
+        let Disposition::Dropped(code) = p.disposition else {
+            continue;
+        };
+        let group_goes = matches!(
+            code,
+            LossCode::NamesMissingTrack | LossCode::LayoutFlattened
+        );
+        match &p.item {
+            ItemRef::AlternateGroup(g) if group_goes => {
+                dropped_groups.insert(g);
+            }
+            ItemRef::CompanionGroup(g) if group_goes => {
+                dropped_companions.insert(g);
+            }
+            ItemRef::Composition(c)
+                if matches!(
+                    code,
+                    LossCode::NamesMissingTrack | LossCode::CompositionLeftOut
+                ) =>
+            {
+                not_whole.insert(c);
+            }
+            _ => {}
+        }
+    }
+    doc.tracks.retain(|t| !gone.contains(&t.id));
+    doc.companion_tracks.retain(|t| !gone.contains(&t.id));
+    let mut lost_groups = BTreeSet::new();
+    for (groups, dropped) in [
+        (&mut doc.alternate_groups, &dropped_groups),
+        (&mut doc.companion_groups, &dropped_companions),
+    ] {
+        groups.retain_mut(|g| {
+            let had = g.members.len();
+            g.members.retain(|m| !gone.contains(m));
+            if g.default.as_ref().is_some_and(|d| gone.contains(d)) {
+                g.default = None;
+            }
+            // As the planner: one member left of more is no choice.
+            let goes = dropped.contains(&g.id)
+                || g.members.is_empty()
+                || (g.members.len() < had && g.members.len() <= 1);
+            if goes {
+                lost_groups.insert(g.id.clone());
+            }
+            !goes
+        });
+    }
+    doc.compositions.retain(|c| {
+        !not_whole.contains(&c.id)
+            && c.views.iter().all(|v| match &v.source {
+                crate::model::ViewSource::Track(t) => !gone.contains(t),
+                crate::model::ViewSource::AlternateGroup(g) => !lost_groups.contains(g),
+            })
+    });
+    let compositions = &doc.compositions;
+    if (doc.default_composition.as_ref()).is_some_and(|d| !compositions.iter().any(|c| c.id == *d))
+    {
+        doc.default_composition = None;
+    }
+    doc.links.retain(|l| {
+        use crate::links::LinkTarget;
+        !gone.contains(&l.from)
+            && match &l.to {
+                LinkTarget::Track(t) => !gone.contains(t),
+                LinkTarget::AlternateGroup(g) => !lost_groups.contains(g),
+                LinkTarget::Composition(c) => compositions.iter().any(|x| x.id == *c),
+                LinkTarget::View {
+                    composition,
+                    source,
+                } => compositions
+                    .iter()
+                    .any(|x| x.id == *composition && x.views.iter().any(|v| v.source == *source)),
+            }
+    });
+    doc
+}
+
+/// Whether `item` of `doc` is still in `kept` ([`record_document`]). Things
+/// the reader saw but never put in the document (`not_read`, `unreadable`, a
+/// removed track) are not: a record cannot keep them.
+pub(crate) fn record_holds(
+    doc: &VideoPresentation,
+    kept: &VideoPresentation,
+    item: &ItemRef,
+) -> bool {
+    let composition = |c: &CompositionId| kept.compositions.iter().find(|x| &x.id == c);
+    // Links are named by their place in the source document.
+    let link = |i: usize| doc.links.get(i).is_some_and(|l| kept.links.contains(l));
+    match item {
+        ItemRef::TimeMap(t) => kept
+            .tracks
+            .iter()
+            .any(|x| &x.id == t && x.time_map.is_some()),
+        ItemRef::AlternateGroup(g) => kept.alternate_groups.iter().any(|x| &x.id == g),
+        ItemRef::CompanionGroup(g) => kept.companion_groups.iter().any(|x| &x.id == g),
+        ItemRef::Composition(c) => composition(c).is_some(),
+        ItemRef::Schedule {
+            composition: c,
+            view,
+        } => composition(c)
+            .and_then(|c| c.views.get(*view))
+            .is_some_and(|v| v.shown.is_some()),
+        ItemRef::Link(i) => link(*i),
+        ItemRef::UnknownFields(place) => match place.strip_prefix("link ") {
+            Some(i) => i.parse().is_ok_and(link),
+            None => unknown_places(kept).iter().any(|(p, _, _)| p == place),
+        },
+        _ => false,
     }
 }
 

@@ -1393,3 +1393,7 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 ## 2026-12-31 — step 12: second round of review fixes
 
 Simplified rather than special-cased: the record's reference-only groups, links, time maps and compositions are taken out once, before anything is compared (D-074). A hybrid is recognised only when one picture is shown and it stands in for one composition. A Matroska role flag of 0 states absence (D-073). A refused link's difference lists only the file's links in conflict (32 x 32 test). Three more reader notes are passed on. Measured on macOS: 1594 default / 2162 all features, 0 failing; meedya-sidecar 187. Lesson: judge "what takes part" at the door, not in every function that chooses.
+
+## 2026-12-31 — step 13: the layout record joins the output plan (D-067)
+
+The plan now says when something is kept only in the record, and still lists it as a loss. Found while building: (1) a hybrid with a newly drawn picture left that picture and its "stands in for" link out of the record, so `derive_record` now takes the picture's identifier and adds both; (2) a layout that lost a view would have been promised to the record and then removed from it, so the removal rule moved into `meedya-composition` and the planner and the record writer share it. Added a `newer_record` problem the plan did not list. Not yet reviewed. Measured on macOS: 1594 / 2178.

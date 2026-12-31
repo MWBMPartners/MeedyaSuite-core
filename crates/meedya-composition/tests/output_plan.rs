@@ -952,6 +952,200 @@ fn example_l_record_and_alternates() {
     assert_eq!(p.layout, LayoutAction::None);
 }
 
+// ------------------------------------------- the layout record (issue #170)
+
+fn record_options(mode: OutputMode, record: RecordPlace) -> OutputOptions {
+    let mut o = opts();
+    o.mode = mode;
+    o.record = record;
+    o
+}
+
+#[test]
+fn a_kept_item_is_still_a_loss_that_needs_approval() {
+    let (doc, facts) = inset();
+    let mut o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    // Refuse still blocks.
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert_eq!(disp(&p, &comp("file-layout")), Disposition::KeptAsRecord);
+    let l = (p.losses.iter())
+        .find(|l| l.item == comp("file-layout"))
+        .unwrap();
+    assert!(l.kept_in_record && l.allowed_by.is_none());
+    assert_eq!(l.code, LossCode::CompositionLost);
+    assert_eq!(blocked(&p), vec![LossCode::CompositionLost]);
+    assert_eq!(p.blockers.len(), 1, "no record blocker");
+    assert!(p.to_json().unwrap().contains(r#""kept_in_record":true"#));
+    // Allowed: it goes on.
+    o.loss_policy = allow(&[LossCode::CompositionLost]);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert!(p.can_proceed(), "{:?}", p.blockers);
+    assert_eq!(validate_plan(&doc, &facts, &p), vec![]);
+    // What the record cannot help with is not marked.
+    assert!(p
+        .losses
+        .iter()
+        .all(|l| l.kept_in_record == (l.code.waiting_for() == Some("#170"))));
+}
+
+#[test]
+fn every_record_problem_gives_its_own_blocker() {
+    let (doc, facts) = inset();
+    let mut codes = BTreeSet::new();
+    for problem in RecordProblem::ALL {
+        let mut o = record_options(
+            OutputMode::TracksWithRecord,
+            RecordPlace::Unavailable(problem),
+        );
+        o.loss_policy = allow(&[LossCode::CompositionLost]);
+        let p = plan(&doc, &facts, Container::Matroska, &o);
+        assert_eq!(p.blockers, vec![Blocker::RecordUnavailable { problem }]);
+        assert_eq!(
+            disp(&p, &comp("file-layout")),
+            Disposition::Dropped(LossCode::CompositionLost)
+        );
+        assert!(p.losses.iter().all(|l| !l.kept_in_record));
+        assert_eq!(validate_plan(&doc, &facts, &p), vec![]);
+        assert_eq!(
+            serde_json::to_string(&problem).unwrap(),
+            format!("\"{}\"", problem.code())
+        );
+        codes.insert(problem.code());
+    }
+    let fixed = [
+        "disabled",
+        "entries_conflict",
+        "newer_record",
+        "no_entry",
+        "no_folder_access",
+        "not_writable",
+        "over_limit",
+        "read_only_manifest",
+        "unreadable",
+    ];
+    assert_eq!(codes.into_iter().collect::<Vec<_>>(), fixed);
+}
+
+#[test]
+fn a_record_is_only_asked_for_when_something_needs_it() {
+    // Inset to MP4: the container holds the layout.
+    let (doc, facts) = inset();
+    for record in [
+        RecordPlace::NotOffered,
+        RecordPlace::Unavailable(RecordProblem::Disabled),
+    ] {
+        let o = record_options(OutputMode::TracksWithRecord, record);
+        let p = plan(&doc, &facts, Container::Mp4, &o);
+        assert_eq!(p.blockers, vec![], "{record:?}");
+    }
+}
+
+#[test]
+fn a_hybrid_gets_a_record() {
+    let (doc, facts) = inset();
+    let mode = OutputMode::Hybrid(HybridFallback::Render(FlattenRequest::new()));
+    let mut o = record_options(mode, RecordPlace::Ready);
+    o.loss_policy = allow(&[LossCode::FallbackLinkLost, LossCode::CompositionLost]);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert!(p.can_proceed(), "{:?}", p.blockers);
+    assert_eq!(disp(&p, &comp("file-layout")), Disposition::KeptAsRecord);
+    let new = p.losses.last().unwrap();
+    assert_eq!(new.item, ItemRef::NewTrack(0));
+    assert!(new.kept_in_record);
+    assert_eq!(validate_plan(&doc, &facts, &p), vec![]);
+    // With no record offered, a hybrid that loses its link is blocked.
+    o.record = RecordPlace::NotOffered;
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert_eq!(p.blockers, vec![Blocker::RecordMissing]);
+    assert!(p.losses.iter().all(|l| !l.kept_in_record));
+}
+
+#[test]
+fn links_and_schedules_are_kept_in_the_record() {
+    // A hybrid whose fallback is already there: its link is kept.
+    let (mut doc, facts) = inset_with_fallback();
+    doc.links.push(Link::new(
+        tid("track-4"),
+        LinkTarget::Composition(cid("file-layout")),
+        LinkKind::FallbackFor,
+        Provenance::Meedya,
+    ));
+    doc.compositions[0].views[1].shown = Some(vec![TimeRange::new(r(1), Some(r(2)))]);
+    let mode = OutputMode::Hybrid(HybridFallback::Existing(tid("track-4")));
+    let o = record_options(mode, RecordPlace::Ready);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    let schedule = ItemRef::Schedule {
+        composition: cid("file-layout"),
+        view: 1,
+    };
+    for item in [ItemRef::Link(0), schedule] {
+        assert_eq!(disp(&p, &item), Disposition::KeptAsRecord, "{item:?}");
+        assert!((p.losses.iter()).any(|l| l.item == item && l.kept_in_record));
+    }
+    assert!(!p.can_proceed(), "the losses still need approval");
+}
+
+#[test]
+fn other_modes_never_use_a_record() {
+    let (doc, facts) = inset();
+    let o = record_options(OutputMode::Native, RecordPlace::Ready);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert!(p.losses.iter().all(|l| !l.kept_in_record));
+    assert!(p
+        .items
+        .iter()
+        .all(|i| i.disposition != Disposition::KeptAsRecord));
+}
+
+#[test]
+fn a_record_is_not_promised_for_a_layout_that_lost_a_track() {
+    let (doc, facts) = inset();
+    let mut o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    o.leave_out.insert(tid("track-2"));
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    assert_ne!(disp(&p, &comp("file-layout")), Disposition::KeptAsRecord);
+    assert!((p.losses.iter())
+        .filter(|l| l.item == comp("file-layout"))
+        .all(|l| !l.kept_in_record));
+    assert!(record_document(&doc, &p.items).compositions.is_empty());
+    assert_eq!(validate_plan(&doc, &facts, &p), vec![]);
+}
+
+#[test]
+fn a_false_claim_that_the_record_keeps_something_is_found() {
+    let (doc, facts) = inset();
+    let o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    let good = plan(&doc, &facts, Container::Matroska, &o);
+    let at = (good.losses.iter()).position(|l| l.kept_in_record).unwrap();
+    // The loss taken away, or no longer marked.
+    let mut p = good.clone();
+    p.losses[at].kept_in_record = false;
+    assert_eq!(faults(&doc, &facts, &p), ["kept_without_loss"]);
+    let mut p = good.clone();
+    p.losses.remove(at);
+    p.blockers.clear();
+    assert_eq!(faults(&doc, &facts, &p), ["kept_without_loss"]);
+    // A mode that makes no record.
+    let mut p = good.clone();
+    p.mode = OutputMode::Native;
+    assert!(faults(&doc, &facts, &p).contains(&"kept_claim_not_possible"));
+    // A thing no record holds: a new picture the plan does not draw.
+    let mut p = good.clone();
+    let mut l = p.losses[at].clone();
+    l.item = ItemRef::NewTrack(0);
+    p.losses.push(l);
+    assert!(faults(&doc, &facts, &p).contains(&"kept_claim_not_possible"));
+}
+
+#[test]
+fn a_saved_plan_of_the_old_version_is_refused() {
+    let old = br#"{"schema_version":1}"#;
+    assert_eq!(
+        OutputPlan::from_json(old).unwrap_err().code(),
+        "unsupported_version"
+    );
+}
+
 // ------------------------------------------------------------------- example M
 
 /// Three pictures, each with a time map; every picture 10 s long.
@@ -1242,7 +1436,7 @@ fn example_q_json() {
     let text = p.to_json().unwrap();
     assert_eq!(
         text,
-        r#"{"schema_version":1,"capability_version":1,"source":"matroska","target":{"container":"mp4"},"mode":"native","items":[{"item":{"track":"v1"},"disposition":"copy_translated"}],"layout":"none","losses":[],"warnings":["native_ids_change"],"blockers":[]}"#
+        r#"{"schema_version":2,"capability_version":2,"source":"matroska","target":{"container":"mp4"},"mode":"native","items":[{"item":{"track":"v1"},"disposition":"copy_translated"}],"layout":"none","losses":[],"warnings":["native_ids_change"],"blockers":[]}"#
     );
     assert_eq!(OutputPlan::from_json(text.as_bytes()).unwrap(), p);
 }
@@ -1325,6 +1519,18 @@ fn every_example_every_mode_every_target_accounts_for_every_item() {
                     o.loss_policy = policy;
                     // A track left out, too.
                     let mut variants = vec![o.clone()];
+                    for record in [
+                        RecordPlace::Ready,
+                        RecordPlace::Unavailable(RecordProblem::NotWritable),
+                    ] {
+                        let mut with = o.clone();
+                        with.record = record;
+                        variants.push(with.clone());
+                        if let Some(first) = doc.tracks.first() {
+                            with.leave_out.insert(first.id.clone());
+                            variants.push(with);
+                        }
+                    }
                     if let Some(first) = doc.tracks.first() {
                         let mut left = o.clone();
                         left.leave_out.insert(first.id.clone());
@@ -1386,7 +1592,7 @@ fn every_kind_of_accounting_fault_is_found() {
     let (doc, facts, good) = rich_plan();
     // Wrong version.
     let mut p = good.clone();
-    p.schema_version = 2;
+    p.schema_version = 1;
     assert_eq!(faults(&doc, &facts, &p), ["wrong_version"]);
     // A missing item (one with no loss).
     let mut p = good.clone();
@@ -1476,6 +1682,9 @@ fn every_kind_of_accounting_fault_is_found() {
         .position(|i| matches!(i.disposition, Disposition::Dropped(_)))
         .unwrap();
     p.items[at].disposition = Disposition::KeptAsRecord;
+    let f = faults(&doc, &facts, &p);
+    assert!(f.contains(&"kept_without_loss"), "{f:?}");
+    p.target = to(Container::Other("avi".into()));
     let f = faults(&doc, &facts, &p);
     assert!(f.contains(&"record_not_possible"), "{f:?}");
     // A track the plan names that is not in the document.
@@ -1810,7 +2019,17 @@ fn the_table_has_one_cell_per_feature_and_container() {
             c.feature,
             c.container
         );
-        assert_eq!(c.author, Level::No, "nothing is authored before slice 9");
+        // `mp4_save` writes part of four features, in the ISO family only.
+        let written = c.container.is_iso()
+            && matches!(
+                c.feature,
+                Feature::Layout
+                    | Feature::PlainPicture
+                    | Feature::VideoAlternates
+                    | Feature::AutomaticChoice
+            );
+        let author = if written { Level::Partial } else { Level::No };
+        assert_eq!(c.author, author, "{:?} {:?}", c.feature, c.container);
         assert_eq!(c.execute, Level::NotMeasured, "no player was measured");
         assert!(!matches!(c.evidence, Evidence::Measured { .. }));
         assert_eq!(capability(c.feature, &c.container), Some(c));
@@ -1818,7 +2037,7 @@ fn the_table_has_one_cell_per_feature_and_container() {
     let features: BTreeSet<_> = cells.iter().map(|c| c.feature).collect();
     assert_eq!(features.len(), 19);
     assert!(capability(Feature::Layout, &Container::Other("avi".into())).is_none());
-    assert_eq!(CAPABILITY_VERSION, 1);
+    assert_eq!(CAPABILITY_VERSION, 2);
 }
 
 #[test]
@@ -2088,7 +2307,7 @@ fn plan_json_round_trips_and_refuses_bad_versions_and_sizes() {
     let p = plan(&doc, &facts, Container::Mp4, &opts());
     let text = p.to_json().unwrap();
     assert_eq!(OutputPlan::from_json(text.as_bytes()).unwrap(), p);
-    for v in [0, 2] {
+    for v in [0, 1, 3] {
         let mut v_json: serde_json::Value = serde_json::from_str(&text).unwrap();
         v_json["schema_version"] = v.into();
         let bad = serde_json::to_vec(&v_json).unwrap();
@@ -2160,20 +2379,20 @@ fn movie_timescale_edge() {
 }
 
 const SNAPSHOT: &str = "\
-Layout|Mp4|Native|Yes|Yes|Partial|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
-Layout|Mov|Native|Yes|Yes|Partial|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
+Layout|Mp4|Native|Yes|Yes|Partial|Partial|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
+Layout|Mov|Native|Yes|Yes|Partial|Partial|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 Layout|Matroska|No|No|No|No|No|NotMeasured|Standard(\"RFC 9559 section 18.8\")|Some(\"#170\")
 Layout|WebM|No|No|No|No|No|NotMeasured|Standard(\"WebM container guidelines\")|Some(\"#170\")
-PlainPicture|Mp4|Native|Yes|Yes|Partial|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
-PlainPicture|Mov|Native|Yes|Yes|Partial|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
+PlainPicture|Mp4|Native|Yes|Yes|Partial|Partial|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
+PlainPicture|Mov|Native|Yes|Yes|Partial|Partial|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 PlainPicture|Matroska|Native|Yes|Yes|Partial|No|NotMeasured|Standard(\"RFC 9559 section 5.1.4.1.28.12\")|None
 PlainPicture|WebM|Native|Yes|Yes|Partial|No|NotMeasured|Standard(\"WebM container guidelines\")|None
 ViewSchedule|Mp4|NotMapped|No|No|No|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|Some(\"#170\")
 ViewSchedule|Mov|NotMapped|No|No|No|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|Some(\"#170\")
 ViewSchedule|Matroska|No|No|No|No|No|NotMeasured|Standard(\"RFC 9559 section 18.8\")|Some(\"#170\")
 ViewSchedule|WebM|No|No|No|No|No|NotMeasured|Standard(\"WebM container guidelines\")|Some(\"#170\")
-VideoAlternates|Mp4|Native|Yes|Yes|Yes|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
-VideoAlternates|Mov|Native|Yes|Yes|Yes|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
+VideoAlternates|Mp4|Native|Yes|Yes|Yes|Partial|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
+VideoAlternates|Mov|Native|Yes|Yes|Yes|Partial|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 VideoAlternates|Matroska|No|No|No|No|No|NotMeasured|Standard(\"RFC 9559 section 18\")|Some(\"#170\")
 VideoAlternates|WebM|No|No|No|No|No|NotMeasured|Standard(\"WebM container guidelines\")|Some(\"#170\")
 CompanionAlternates|Mp4|Native|Yes|Yes|Yes|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
@@ -2184,8 +2403,8 @@ TimeMap|Mp4|Subset|Yes|Yes|Partial|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 
 TimeMap|Mov|Subset|Yes|Yes|Partial|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 TimeMap|Matroska|Subset|No|No|No|No|NotMeasured|Standard(\"RFC 9559 section 11.2\")|None
 TimeMap|WebM|Subset|No|No|No|No|NotMeasured|Standard(\"WebM container guidelines\")|None
-AutomaticChoice|Mp4|Native|Yes|Yes|Yes|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
-AutomaticChoice|Mov|Native|Yes|Yes|Yes|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
+AutomaticChoice|Mp4|Native|Yes|Yes|Yes|Partial|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
+AutomaticChoice|Mov|Native|Yes|Yes|Yes|Partial|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 AutomaticChoice|Matroska|Native|Yes|Yes|Yes|No|NotMeasured|Standard(\"RFC 9559 section 18.1\")|None
 AutomaticChoice|WebM|Native|Yes|Yes|Yes|No|NotMeasured|Standard(\"WebM container guidelines\")|None
 Language|Mp4|Native|Yes|Yes|Partial|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not read\")|None
@@ -2232,10 +2451,10 @@ JoinedParts|Mp4|No|No|No|No|No|NotMeasured|Unverified(\"ISO/IEC 14496-12 not rea
 JoinedParts|Mov|No|No|No|No|No|NotMeasured|Standard(\"Apple QuickTime File Format\")|None
 JoinedParts|Matroska|Native|Yes|Yes|Yes|No|NotMeasured|Standard(\"RFC 9559 section 18.8\")|None
 JoinedParts|WebM|No|Yes|Yes|Yes|No|NotMeasured|Standard(\"WebM container guidelines\")|None
-LayoutRecord|Mp4|No|No|No|No|No|NotMeasured|Unverified(\"no reviewed mapping\")|Some(\"#170\")
-LayoutRecord|Mov|No|No|No|No|No|NotMeasured|Unverified(\"no reviewed mapping\")|Some(\"#170\")
-LayoutRecord|Matroska|No|No|No|No|No|NotMeasured|Unverified(\"no reviewed mapping\")|Some(\"#170\")
-LayoutRecord|WebM|No|No|No|No|No|NotMeasured|Unverified(\"no reviewed mapping\")|Some(\"#170\")
+LayoutRecord|Mp4|Subset|No|No|No|No|NotMeasured|Unverified(\"draft .meedyameta extension\")|Some(\"#170\")
+LayoutRecord|Mov|Subset|No|No|No|No|NotMeasured|Unverified(\"draft .meedyameta extension\")|Some(\"#170\")
+LayoutRecord|Matroska|Subset|No|No|No|No|NotMeasured|Unverified(\"draft .meedyameta extension\")|Some(\"#170\")
+LayoutRecord|WebM|Subset|No|No|No|No|NotMeasured|Unverified(\"draft .meedyameta extension\")|Some(\"#170\")
 ";
 
 fn fixture(name: &str) -> Vec<u8> {
