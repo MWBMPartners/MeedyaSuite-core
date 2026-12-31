@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### CURRENT STATE (2026-12-31) - read this first; it replaces the "not yet reviewed" wording in the older notes below
+
+Branch `work/issue-140-170-171-sidecar-and-store` (no PR). All 14 steps of `docs/plans/issue-140-170-171-plan.md` are built and reviewed, last at `34a11e8`; reviews found no serious fault left. Smaller points: #205. Follow-ups: #206 to #214. #140, #170, #171 stay open (Specs review, Swift binding, QuickTime Player and IINA, CI). The layout record format is provisional. Measured on macOS: 1594 / 2189 (`--all-features`). NOT RUN: CI, Linux, Windows, coverage, Rust 1.82/1.89, end-of-queue comments, standards and polish checks. Next: the owner decides on a pull request.
+
 ### Sidecar plan, step 14: the last step (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
 `crates/meedya-sidecar/tests/round_trip.rs` (test-only feature `round-trip-tests`; skipped without `mkvmerge`, so CI skips it); player measurement in `docs/checking.md` (by default, without a video composition, VLC, Quick Look and AVFoundation showed the main picture only; AVFoundation with a video composition draws the inset; QuickTime Player and IINA NOT RUN). Review fixes, not yet re-reviewed: the test source has no time shift (with AAC, Matroska shifts the picture 23 ms: known gap, #208, #186), the plans lose exactly what they should, and packets are compared with `ffprobe`. All 14 steps are built. Follow-ups #206 to #213. #140, #170, #171 stay open: Specs review, Swift binding, QuickTime Player and IINA, CI and outstanding re-reviews. Measured on macOS: 1594 / 2189 (`--all-features`), 0 failing; Linux 1586 / 2180 worked out. NOT RUN: Linux CI, Windows. Next: reviews, then the owner decides on merging.
