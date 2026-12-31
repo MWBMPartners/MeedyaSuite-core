@@ -304,36 +304,46 @@ This part is not about the file check above. It records what was measured for
 issue #171 (plan step 14 of `docs/plans/issue-140-170-171-plan.md`): a layout
 written by this library into the file's own track headers.
 
-**Result: none of the three things measured showed the inset.** Each showed the
-main picture alone, at full size. So a written layout must not be described as
-"plays in" any of them; a person using one sees the main picture and not the
-second.
+**Result: by default, without a video composition, nothing measured showed
+the inset** (VLC, the Quick Look thumbnail, AVFoundation): each showed the main
+picture alone, at full size. **AVFoundation does draw it** when the app gives
+the player item or image generator a video composition built from the asset,
+`AVVideoComposition.videoComposition(withPropertiesOf:)`. So a written layout
+is not shown unless the program playing it asks for composition, and must not
+be described as "plays in" anything on the strength of the file alone.
 
 Measured on 2026-12-31, macOS 27.3.1 (build 26C91), with no window opened.
 
 **Test file** (made from `ffmpeg` 9.1 test patterns and `mkvmerge` 104.0 by
-`crates/meedya-sidecar/tests/round_trip.rs`): H.264 MP4, a 320×240 `testsrc`
-picture, a 160×120 `testsrc2` picture placed at 120×90 in the top right corner,
-and sound. SHA-256
-`77988598dd821a3f4b1b310b714ee54ea049511c908324ccabeb969285920fd2`. The second
+`crates/meedya-sidecar/tests/round_trip.rs`): MP4 with H.264 (no B-pictures)
+and FLAC sound, a 320×240 `testsrc` picture and a 160×120 `testsrc2` picture
+placed at 120×90 in the top right corner. SHA-256
+`8f3d4060eda236a9138d8ea87e167c46cc419c2439426be8c9c5ca476eacd674`. The second
 file is the same after MP4 → MKV → MP4, its layout written again from the
 record: SHA-256
-`9e938df54a2bed71a7fdb9c3780e97b37153b83d18ed0f8b5e61908f89a3e5ea`. A later
-`ffmpeg` may make other bytes. `MP4Box -diso` showed the written values: track
-2 flags 3, scale 0.75 (a 120×90 picture), moved 200 to the right; track 1
-layer 1, track 2 layer 0 (in front).
+`074fae8b8325f19d7b42ae38b77db4ab3d1c144fbf688a80d6999778cfd083e5`. A later
+`ffmpeg` may make other bytes.
 
-**Expected** of a player that obeys the layout: the main picture, with the
-second picture over its top right corner. **Seen**, the same for both files:
+**Seen** at 0.48 to 0.5 seconds:
 
-| What | How it was asked | Seen | Picture |
-|---|---|---|---|
-| VLC 3.0.24 | `-I dummy --vout=dummy`, `scene` filter snapshot | main picture only | [inset-vlc.png](measurements/inset-vlc.png) |
-| Quick Look thumbnail (macOS 27.3.1) | `qlmanage -t` | main picture only | [inset-quicklook.png](measurements/inset-quicklook.png) |
-| AVFoundation: `AVPlayerItem` video output (macOS 27.3.1) | Swift script; it reported both picture tracks enabled | main picture only | [inset-avplayeritem.png](measurements/inset-avplayeritem.png) |
-| AVFoundation: `AVAssetImageGenerator` (macOS 27.3.1) | Swift script | main picture only | (as above) |
+| What | How it was asked | Written file | Round-tripped file | Picture (written file) |
+|---|---|---|---|---|
+| VLC 3.0.24 | `-I dummy --vout=dummy`, `scene` filter snapshot | main picture only | main picture only | [inset-vlc.png](measurements/inset-vlc.png) |
+| Quick Look thumbnail | `qlmanage -t` | main picture only | main picture only | [inset-quicklook.png](measurements/inset-quicklook.png) |
+| AVFoundation player item video output, by default | Swift script; it reported both picture tracks enabled | main picture only | main picture only | [inset-avplayeritem.png](measurements/inset-avplayeritem.png) |
+| AVFoundation image generator, by default | Swift script | main picture only | main picture only | |
+| AVFoundation player item video output, with a video composition | the same, with `videoComposition(withPropertiesOf:)` | **inset shown**, top right | **inset shown**, top right | [inset-avplayeritem-composition.png](measurements/inset-avplayeritem-composition.png) |
+| AVFoundation image generator, with a video composition | the same | **inset shown**, top right | **inset shown**, top right | |
 
 The pictures are frames the programs wrote, not screen captures.
+
+**A time shift this test avoids (known gap).** With AAC sound, which has an
+encoder lead-in, `mkvmerge` moves the picture about 23 ms later against the
+file's zero, and the MP4 made back from the MKV gets an empty edit at the
+start of each video track. `derive_record` must then be told the time changed
+and given a corrected document; no helper makes one (#208; the Matroska timing
+values are #186). The test's source has no lead-in, and it checks that packet
+times are kept to within a millisecond.
 
 **NOT RUN:** QuickTime Player 10.5 and IINA 1.5.2 (both can only be driven by
 opening windows on the screen, which was not done; the AVFoundation rows are

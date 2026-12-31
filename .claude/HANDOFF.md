@@ -16,7 +16,7 @@
 
 ### Sidecar plan, step 14: the last step (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
-`crates/meedya-sidecar/tests/round_trip.rs` (test-only feature `round-trip-tests`; skipped without `mkvmerge`, so CI skips it); player measurement in `docs/checking.md` (VLC, Quick Look and AVFoundation showed the main picture only; QuickTime Player and IINA NOT RUN). All 14 steps are built. Follow-ups #206 to #213. #140, #170, #171 stay open: Specs review, Swift binding, QuickTime Player and IINA, CI and outstanding re-reviews. Measured on macOS: 1594 / 2189 (`--all-features`), 0 failing; Linux 1586 / 2180 worked out. NOT RUN: Linux CI, Windows. Next: reviews, then the owner decides on merging.
+`crates/meedya-sidecar/tests/round_trip.rs` (test-only feature `round-trip-tests`; skipped without `mkvmerge`, so CI skips it); player measurement in `docs/checking.md` (by default, without a video composition, VLC, Quick Look and AVFoundation showed the main picture only; AVFoundation with a video composition draws the inset; QuickTime Player and IINA NOT RUN). Review fixes, not yet re-reviewed: the test source has no time shift (with AAC, Matroska shifts the picture 23 ms: known gap, #208, #186), the plans lose exactly what they should, and packets are compared with `ffprobe`. All 14 steps are built. Follow-ups #206 to #213. #140, #170, #171 stay open: Specs review, Swift binding, QuickTime Player and IINA, CI and outstanding re-reviews. Measured on macOS: 1594 / 2189 (`--all-features`), 0 failing; Linux 1586 / 2180 worked out. NOT RUN: Linux CI, Windows. Next: reviews, then the owner decides on merging.
 
 ### Step 13 re-check fix (2026-12-31, same branch; **not yet re-reviewed**; counts below are superseded)
 

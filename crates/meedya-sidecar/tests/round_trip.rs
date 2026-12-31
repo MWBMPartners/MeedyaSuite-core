@@ -60,32 +60,76 @@ fn tool(name: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// One hash for each stream, over its packets as copied (nothing is decoded),
-/// with its codec setup data. Packet side data is left out: it repeats the
-/// picture's matrix.
-fn stream_hashes(path: &Path) -> Vec<String> {
-    let p = path.to_str().unwrap();
+/// Every packet of one stream, in order: the hash of its bytes and when it is
+/// shown and decoded, in seconds. Nothing is decoded.
+fn packets(path: &Path, stream: usize) -> Vec<(String, f64, f64)> {
+    let (p, stream) = (path.to_str().unwrap(), stream.to_string());
     let args = [
         "-v",
         "error",
-        "-i",
-        p,
-        "-map",
-        "0",
-        "-c",
-        "copy",
-        "-f",
-        "streamhash",
-        "-hash",
+        "-select_streams",
+        &stream,
+        "-show_packets",
+        "-show_data_hash",
         "sha256",
-        "-",
+        "-show_entries",
+        "packet=pts_time,dts_time,data_hash",
+        "-of",
+        "compact",
+        p,
     ];
-    tool("ffmpeg", &args)
+    let field = |line: &str, name: &str| -> String {
+        let found = line.split('|').find_map(|f| f.strip_prefix(name));
+        found
+            .unwrap_or_else(|| panic!("no {name} in {line}"))
+            .into()
+    };
+    tool("ffprobe", &args)
         .unwrap()
         .lines()
-        .filter(|l| l.starts_with("#extradata") || !l.starts_with('#'))
-        .map(|l| l.split(", S=").next().unwrap().to_owned())
+        .filter(|l| l.starts_with("packet|"))
+        .map(|l| {
+            let time = |name| field(l, name).parse::<f64>().unwrap();
+            (field(l, "data_hash="), time("pts_time="), time("dts_time="))
+        })
         .collect()
+}
+
+/// The hash of each stream's codec setup data, in stream order.
+fn setup_data(path: &Path) -> String {
+    let args = [
+        "-v",
+        "error",
+        "-show_data_hash",
+        "sha256",
+        "-show_entries",
+        "stream=extradata_hash",
+        "-of",
+        "csv=p=0",
+        path.to_str().unwrap(),
+    ];
+    tool("ffprobe", &args).unwrap()
+}
+
+/// The same setup data and the same packets, at the same times to within the
+/// millisecond Matroska stores.
+fn assert_same_media(first: &Path, other: &Path) {
+    let setup = setup_data(first);
+    assert_eq!(setup.lines().count(), 3, "{setup}");
+    assert_eq!(setup_data(other), setup);
+    for stream in 0..3 {
+        let (a, b) = (packets(first, stream), packets(other, stream));
+        assert!(!a.is_empty());
+        assert_eq!(a.len(), b.len(), "stream {stream}");
+        for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(a.0, b.0, "stream {stream}, packet {n}");
+            let near = |x: f64, y: f64| (x - y).abs() <= 0.001;
+            assert!(
+                near(a.1, b.1) && near(a.2, b.2),
+                "stream {stream}, packet {n}: {a:?} and {b:?}"
+            );
+        }
+    }
 }
 
 /// The file's identity, with the duration left unknown.
@@ -112,21 +156,27 @@ fn read_mp4(path: &Path) -> (VideoPresentation, SourceFacts) {
     (linked.timed.translation.presentation.clone(), facts)
 }
 
+/// A plan that loses exactly `expected`, and nothing else: only those codes
+/// are allowed, and the whole list is compared.
 fn plan(
     doc: &VideoPresentation,
     facts: &SourceFacts,
     to: Container,
     record: RecordPlace,
+    expected: &[(LossCode, ItemRef)],
 ) -> OutputPlan {
     let mut options = OutputOptions::new();
     options.mode = OutputMode::TracksWithRecord;
     options.record = record;
-    let allowed = LossCode::ALL
-        .into_iter()
-        .filter(|c| c.can_be_allowed() && !c.is_request_only());
-    options.loss_policy = LossPolicy::Allow(allowed.collect());
+    options.loss_policy = LossPolicy::Allow(expected.iter().map(|(code, _)| *code).collect());
     let plan = plan_output(doc, facts, &Target::new(to), &options).unwrap();
     assert!(plan.can_proceed(), "{:?}", plan.blockers);
+    let lost: Vec<_> = plan
+        .losses
+        .iter()
+        .map(|l| (l.code, l.item.clone()))
+        .collect();
+    assert_eq!(lost, expected);
     plan
 }
 
@@ -194,8 +244,8 @@ fn kept(sidecar: &Path, media: &MediaIdentity, file: &FileFacts<'_>) -> Record {
 
 #[test]
 fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
-    for name in ["ffmpeg", "mkvmerge"] {
-        let flag = if name == "ffmpeg" { "-version" } else { "-V" };
+    for name in ["ffmpeg", "ffprobe", "mkvmerge"] {
+        let flag = if name == "mkvmerge" { "-V" } else { "-version" };
         if tool(name, &[flag]).is_none() {
             return;
         }
@@ -233,10 +283,16 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
             "2",
             "-c:v",
             "libx264",
+            // No B-pictures and no encoder lead-in, so nothing is shifted
+            // on the way through Matroska. With AAC (and its lead-in)
+            // `mkvmerge` moves the picture 23 ms: a known gap (#208, #186),
+            // as the record would then need a corrected document.
+            "-bf",
+            "0",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
-            "aac",
+            "flac",
             &path(&first),
         ],
     )
@@ -248,6 +304,7 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
         &facts,
         facts.container.clone(),
         RecordPlace::NotOffered,
+        &[],
     );
     let saved = save_mp4_layout(&first, &doc, &native, &SaveSettings::default(), None).unwrap();
     assert!(matches!(saved, Mp4SaveOutcome::Saved { .. }));
@@ -275,8 +332,17 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
         &FileSettings::default(),
     );
     assert_eq!(place, RecordPlace::Ready);
-    let to_mkv = plan(&doc, &facts, Container::Matroska, place);
-    assert!(to_mkv.losses.iter().any(|l| l.kept_in_record));
+    let layout = CompositionId::new("file-layout").unwrap();
+    let schedule = ItemRef::Schedule {
+        composition: layout.clone(),
+        view: 1,
+    };
+    let lost = [
+        (LossCode::CompositionLost, ItemRef::Composition(layout)),
+        (LossCode::CompositionLost, schedule.clone()),
+    ];
+    let to_mkv = plan(&doc, &facts, Container::Matroska, place, &lost);
+    assert!(to_mkv.losses.iter().all(|l| l.kept_in_record));
     tool("mkvmerge", &["-q", "-o", &path(&matroska), &path(&first)]).unwrap();
 
     let first_layout = mp4_layout(&first);
@@ -329,9 +395,30 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
         ],
     )
     .unwrap();
-    let translated = translate_matroska(AssetId::new("file").unwrap(), &mkv).unwrap();
+    // The Matroska reader names tracks after their TrackUIDs. The plan must
+    // see the record's names, or it takes every track for removed. No helper
+    // does this (#213).
+    let mut translated = translate_matroska(AssetId::new("file").unwrap(), &mkv).unwrap();
+    let named = |id: &Option<NativeTrackId>| {
+        let found = record.mapping.iter().find(|m| Some(&m.id) == id.as_ref());
+        found.expect("a track of the record").track.clone()
+    };
+    for t in &mut translated.presentation.tracks {
+        t.id = named(&t.native_id);
+    }
+    for t in &mut translated.presentation.companion_tracks {
+        t.id = named(&t.native_id);
+    }
     let mkv_facts = SourceFacts::from_matroska(&translated, mkv.doc_type);
-    let to_mp4 = plan(&wanted, &mkv_facts, Container::Mp4, RecordPlace::Ready);
+    let lost = [(LossCode::ScheduleLost, schedule)];
+    let to_mp4 = plan(
+        &wanted,
+        &mkv_facts,
+        Container::Mp4,
+        RecordPlace::Ready,
+        &lost,
+    );
+    assert!(to_mp4.losses.iter().all(|l| l.kept_in_record));
 
     // The writer works on the new file's own document (its headers); the
     // layout put on it is the record's.
@@ -348,15 +435,14 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
         &back_facts,
         back_facts.container.clone(),
         RecordPlace::NotOffered,
+        &[],
     );
-    save_mp4_layout(&back, &target, &write, &SaveSettings::default(), None).unwrap();
+    let saved = save_mp4_layout(&back, &target, &write, &SaveSettings::default(), None).unwrap();
+    assert!(matches!(saved, Mp4SaveOutcome::Saved { .. }));
 
-    // Sound and pictures are the same packets all the way.
-    let hashes = stream_hashes(&first);
-    // Three streams and their setup data.
-    assert_eq!(hashes.len(), 6, "{hashes:?}");
-    assert_eq!(stream_hashes(&matroska), hashes);
-    assert_eq!(stream_hashes(&back), hashes);
+    // Sound and pictures are the same packets, at the same times, all the way.
+    assert_same_media(&first, &matroska);
+    assert_same_media(&first, &back);
 
     // The native layout values of the pictures equal the first file's, but
     // for one: `ffmpeg` gives the second picture an alternates number of its
@@ -403,10 +489,18 @@ fn an_inset_goes_to_matroska_and_back_and_the_schedule_stays_in_the_record() {
     );
     assert_eq!(last.document.compositions[0].views[1].shown, Some(shown));
     assert_eq!(last.original, in_mkv.original);
+    // The final record agrees with its own file.
+    let compared = compare_with_file(&last, &FileFacts::Mp4(&back_layout)).unwrap();
+    assert!(
+        compared.differences().is_empty(),
+        "{:?}",
+        compared.differences()
+    );
 }
 
 #[test]
-fn renamed_media_still_matches_and_damaged_media_does_not() {
+fn renamed_media_still_matches_and_altered_media_does_not() {
+    // Made-up bytes, not a real media file: only identity is looked at.
     let dir = tempfile::tempdir().unwrap();
     let media = dir.path().join("Clip.mp4");
     let bytes: Vec<u8> = (0..4096u32).map(|n| (n % 251) as u8).collect();
@@ -432,9 +526,9 @@ fn renamed_media_still_matches_and_damaged_media_does_not() {
     );
 
     // One byte changed, then cut short: neither is the same file.
-    let mut damaged = bytes.clone();
-    damaged[100] ^= 0xFF;
-    for content in [&damaged[..], &bytes[..1000]] {
+    let mut altered = bytes.clone();
+    altered[100] ^= 0xFF;
+    for content in [&altered[..], &bytes[..1000]] {
         fs::write(&media, content).unwrap();
         let result = m.match_entry(&identity(&media, "mp4")).result;
         assert!(matches!(result, Match::Stale(_)), "{result:?}");
