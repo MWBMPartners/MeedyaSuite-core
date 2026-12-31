@@ -22,7 +22,8 @@
 //!
 //! Reading ([`read_record`]) never changes anything. A record that cannot be
 //! applied stays in the file; the app plays the media normally and says why.
-//! Comparing a record with a file that states its own layout is a later step.
+//! Comparing a record with what the file itself states is
+//! [`crate::compare`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -245,6 +246,10 @@ pub enum NotApplied {
     /// The file's layout was changed since the record was written.
     #[error("the file's layout was changed after the record was written")]
     OutOfDate(Vec<Changed>),
+    /// The file's own layout could not be read for a comparison
+    /// ([`crate::compare`]).
+    #[error("the file's own layout could not be read: {0}")]
+    FileUnreadable(String),
 }
 
 impl NotApplied {
@@ -261,6 +266,7 @@ impl NotApplied {
             Self::TrackKindDiffers { .. } => "presentation-track-kind",
             Self::MappingDisagrees { .. } => "presentation-mapping-disagrees",
             Self::OutOfDate(_) => "presentation-out-of-date",
+            Self::FileUnreadable(_) => "presentation-file-unreadable",
         }
     }
 }
@@ -516,7 +522,7 @@ fn movie_values(file: &FileFacts<'_>) -> [Tree; 3] {
 }
 
 /// The document's tracks: identifier, kind, native identifier.
-fn tracks_of(
+pub(crate) fn tracks_of(
     doc: &VideoPresentation,
 ) -> impl Iterator<Item = (&TrackId, TrackKind, Option<&NativeTrackId>)> {
     let video = doc
@@ -748,7 +754,7 @@ fn version_1_values(written_against: &Tree) -> Tree {
     out
 }
 
-fn serde_tree<T: serde::Serialize>(value: &T) -> Result<Tree, RecordError> {
+pub(crate) fn serde_tree<T: serde::Serialize>(value: &T) -> Result<Tree, RecordError> {
     let text = serde_json::to_string(value)
         .map_err(|_| RecordError::Unstorable(Reason::SchemaViolation))?;
     scan(text.as_bytes(), &ScanLimits::default())
@@ -965,22 +971,18 @@ fn compare(recorded: &Tree, now: &Tree, newer: bool) -> (Vec<Changed>, bool) {
     (out, passed_over)
 }
 
-/// The record of the matched entry, if it may be used with the file as just
-/// read. `Ok(None)`: the entry has none. The match itself is the first check
-/// (only [`Manifest::match_entry`] gives a [`SameFile`]); the others follow in
-/// order and the first failure is returned. A match that is no longer good for
-/// this manifest is an error ([`NotApplied::Entry`]). Nothing is changed.
-pub fn read_record(
-    manifest: &Manifest,
-    at: &SameFile,
-    file: &FileFacts<'_>,
-) -> Result<Option<Reading>, NotApplied> {
-    let Some(held) = manifest.matched_extension(at, PRESENTATION_KEY)? else {
-        return Ok(None);
-    };
-    let minor = understood(held).ok_or(NotApplied::VersionUnknown)?;
-    let record = parse_record(held, minor)?;
+/// What [`check_file`] found.
+pub(crate) struct FileCheck {
+    /// For each mapping, in order, the track's place among the file's tracks.
+    pub(crate) found: Vec<Option<u64>>,
+    /// Values of a newer minor version were not compared.
+    passed_over: bool,
+}
 
+/// Whether `record` still fits the file as just read: every mapped track is
+/// there once with the right kind, the mapping agrees with the document, and
+/// the file's values are those written against.
+pub(crate) fn check_file(record: &Record, file: &FileFacts<'_>) -> Result<FileCheck, NotApplied> {
     // Every mapped identifier exists once in the file, with the right kind.
     let observed = observe(file);
     let kinds: Vec<_> = tracks_of(&record.document).collect();
@@ -1028,10 +1030,34 @@ pub fn read_record(
 
     // The file's own values are still those written against.
     let now = written_against(file, &found);
-    let (changed, passed_over) = compare(&record.written_against, &now, minor > RECORD_MINOR);
+    let newer = record.minor > RECORD_MINOR;
+    let (changed, passed_over) = compare(&record.written_against, &now, newer);
     if !changed.is_empty() {
         return Err(NotApplied::OutOfDate(changed));
     }
+    Ok(FileCheck {
+        found: found.iter().map(|(_, one)| one.stream_index).collect(),
+        passed_over,
+    })
+}
+
+/// The record of the matched entry, if it may be used with the file as just
+/// read. `Ok(None)`: the entry has none. The match itself is the first check
+/// (only [`Manifest::match_entry`] gives a [`SameFile`]); the others follow in
+/// order and the first failure is returned. A match that is no longer good for
+/// this manifest is an error ([`NotApplied::Entry`]). Nothing is changed.
+pub fn read_record(
+    manifest: &Manifest,
+    at: &SameFile,
+    file: &FileFacts<'_>,
+) -> Result<Option<Reading>, NotApplied> {
+    let Some(held) = manifest.matched_extension(at, PRESENTATION_KEY)? else {
+        return Ok(None);
+    };
+    let minor = understood(held).ok_or(NotApplied::VersionUnknown)?;
+    let record = parse_record(held, minor)?;
+
+    let FileCheck { found, passed_over } = check_file(&record, file)?;
 
     let mut notes = Vec::new();
     if minor > RECORD_MINOR {
@@ -1046,8 +1072,8 @@ pub fn read_record(
     if left > 0 {
         notes.push(Note::TracksNotDescribed(left));
     }
-    for (m, (_, one)) in record.mapping.iter().zip(&found) {
-        if let (Some(recorded), Some(now)) = (m.stream_index_seen, one.stream_index) {
+    for (m, stream_index) in record.mapping.iter().zip(&found) {
+        if let (Some(recorded), Some(now)) = (m.stream_index_seen, *stream_index) {
             if recorded != now {
                 notes.push(Note::StreamIndexDiffers {
                     track: m.track.clone(),

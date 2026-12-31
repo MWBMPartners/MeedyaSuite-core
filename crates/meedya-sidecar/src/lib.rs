@@ -27,6 +27,8 @@
 
 pub mod asset;
 mod check;
+#[cfg(feature = "presentation")]
+pub mod compare;
 pub mod edit;
 #[cfg(feature = "extended-tags")]
 pub mod extended_tags;

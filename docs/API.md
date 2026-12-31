@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-31 (step 11 review fixes in `meedya-sidecar` `presentation` and `extended_tags`, not yet re-reviewed; `meedya-sidecar` gains `presentation`, the provisional layout record, D-063, D-064; the old `.meedya.json` is read only and can be carried into a sidecar entry, feature `extended-tags`, D-062; `meedya-composition` gains `mp4_save`, saving an MP4/MOV layout through the safe save, feature `mp4-save`, issue #171, D-066; `meedya-sidecar` gains `files`: load, save and preflight, issue #140 plan step 7, D-060; the MP4/MOV reader reads files that mark no track, D-071, issue #203; `meedya-tags-extended` conflict order: `Source::Sidecar`, issue #140 plan step 9, first part; `meedya-sidecar` re-check findings fixed, `read_picture` added, not yet re-reviewed; `meedya-sidecar` review findings on reading, matching and editing fixed, not yet re-reviewed; `meedya-sidecar` editing, writing and the shared example files, plan step 5; `meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-31 (`meedya-sidecar` gains `compare`, the file against its layout record, plan step 12, D-065; step 11 review fixes in `meedya-sidecar` `presentation` and `extended_tags`, not yet re-reviewed; `meedya-sidecar` gains `presentation`, the provisional layout record, D-063, D-064; the old `.meedya.json` is read only and can be carried into a sidecar entry, feature `extended-tags`, D-062; `meedya-composition` gains `mp4_save`, saving an MP4/MOV layout through the safe save, feature `mp4-save`, issue #171, D-066; `meedya-sidecar` gains `files`: load, save and preflight, issue #140 plan step 7, D-060; the MP4/MOV reader reads files that mark no track, D-071, issue #203; `meedya-tags-extended` conflict order: `Source::Sidecar`, issue #140 plan step 9, first part; `meedya-sidecar` re-check findings fixed, `read_picture` added, not yet re-reviewed; `meedya-sidecar` review findings on reading, matching and editing fixed, not yet re-reviewed; `meedya-sidecar` editing, writing and the shared example files, plan step 5; `meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -53,16 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 747 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
-| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file and its provisional layout record; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 141 | Provisional — format not yet reviewed (#140) |
+| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files`, `presentation`, `compare` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file and its provisional layout record; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 160 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 186 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1586 tests** with default features, **2107** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-31 as the macOS measurement (1594 / 2116, nothing failed) minus the tests that exist only on macOS (8, or 9 with all features); CI has not run on this branch. Windows: not measured here.
+**Total: 1586 tests** with default features, **2126** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-31 as the macOS measurement (1594 / 2135, nothing failed) minus the tests that exist only on macOS (8, or 9 with all features); CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 373 · `meedya-core` 1 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 747 · `meedya-providers` 201 · `meedya-sidecar` 141 · `meedya-tags-extended` 186 (add up to 2116 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-composition`, `meedya-core`, `meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-sidecar`) and sum to 1586 on Linux (the per-crate figures above were measured on macOS, which runs more tests that exist only there: 8 by default, 9 with all features).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 373 · `meedya-core` 1 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 747 · `meedya-providers` 201 · `meedya-sidecar` 160 · `meedya-tags-extended` 186 (add up to 2135 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-composition`, `meedya-core`, `meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-sidecar`) and sum to 1586 on Linux (the per-crate figures above were measured on macOS, which runs more tests that exist only there: 8 by default, 9 with all features).
 
 ---
 
@@ -1611,7 +1611,8 @@ pub fn derive_record(job: &Job) -> Result<Record, RecordError>;
 pub struct Job<'a> { source, source_record: Option<&Record>, output: FileFacts, plan: &OutputPlan,
                      new_ids: &[NewTrackId], timeline: Timeline }          // Unchanged | Changed { corrected }
 pub enum NotApplied { VersionUnknown, Entry(EditError), Malformed, Document, TrackMissing, TrackRepeated,
-                      TrackKindDiffers, TrackShared, MappingDisagrees, OutOfDate(Vec<Changed>) }   // code()
+                      TrackKindDiffers, TrackShared, MappingDisagrees, OutOfDate(Vec<Changed>),
+                      FileUnreadable(String) }                                            // code()
 pub enum Note { NewerMinor(i64), UnknownFieldsIgnored, TracksNotDescribed(usize),
                 StreamIndexDiffers { .. } }                                           // code()
 pub enum RecordError { Document, Unstorable(Reason), Track { .. }, TimelineChanged, Rebind, NewerRecord, Edit }  // code()
@@ -1625,7 +1626,29 @@ pub enum RecordError { Document, Unstorable(Reason), Track { .. }, TimelineChang
 - `Record::new` replaces the document's `mp4_header` and `raw` values by the file's (no header for Matroska); what the source said stays in `original`. Every document track needs a `native_id` in the file.
 - **Embedding** refuses a document with fractions, numbers past ±(2^53-1) or too deep nesting. It never replaces a record of an unknown or newer (also newer minor) version, or one whose document it cannot read (such as a newer `schema_version`); it always writes `RECORD_MINOR`, with only that version's `written_against` values; when it replaces one it keeps its unknown members and its first `original`.
 - `derive_record` drops the tracks the plan does not carry, with what depends on them: a composition that lost any view, or that the plan did not carry whole (left out, or naming a missing track), is removed, as is a group the planner drops; part of a layout is never offered as the whole. It rebinds the rest, and keeps `original` (the source record's, else made from the source document). `original` is never used to write or play.
-- **Not built:** comparing a record with a file's own layout (plan step 12) and the output-plan connection (step 13). `status` is descriptive only (what the document holds but the file does not is `sidecar_only`); no `part` is written.
+- **Not built:** the output-plan connection (plan step 13). `status` is descriptive only (what the document holds but the file does not is `sidecar_only`); no `part` is written.
+
+Comparing a record with the file (module `compare`, same feature; plan step 12; decision D-065; **PROVISIONAL**):
+
+```rust
+pub fn compare_with_file(record: &Record, file: &FileFacts) -> Result<Comparison, NotApplied>;
+impl Comparison {
+    pub fn differences(&self) -> &[Difference];                    // { group, subject, file: Tree, record: Tree }
+    pub fn effective(&self, prefer_record: bool) -> &VideoPresentation;
+    pub fn left_out(&self, prefer_record: bool) -> &[LeftOut];     // Composition | Link | Schedule
+    pub fn either_or(&self) -> Option<&CompositionId>;             // a hybrid's "this or those"
+}
+pub enum PropertyGroup { Placement, OnOff, Groups, Links, Labels, Timing, Schedules }
+pub enum Subject { Presentation, Composition(CompositionId), Track(TrackId), Group(GroupId) }
+```
+
+- The record must fit the file by the same checks as `read_record`; a record written against other values is refused (`presentation-out-of-date`, with both values) and is never combined with the file.
+- **One group, one side.** Where the file states a group its values are used; otherwise the record's. `prefer_record` (normally `false`) changes only the effective view. Nothing is changed on disk.
+- A Matroska value that exists only because the element is absent, and a language of `und` with no other label, do not count as stated. Matroska states no layout or links.
+- **Labels are one group:** a file that states only a language hides the record's title and roles from the default view (both values are in `differences`).
+- A schedule goes with the file's placement only when the views show the same things; otherwise it is in `left_out`, as is any other composition or link that no longer fits.
+- Archival and unknown-provenance values of the record are never compared.
+- **Hybrid:** the file shows one flattened track alone and the record links it as `FallbackFor` a composition whose tracks are all off: no difference; the record's composition is in the effective view and `either_or` names it. Never show both.
 
 The shared example files are in `tests/vectors/meedyameta/` (copied data only; decision D-068; `ORIGIN.md`, `SHA256SUMS`), checked by `crates/meedya-sidecar/tests/vectors.rs` on every run.
 

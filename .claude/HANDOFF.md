@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 12: the file against its record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
+
+`meedya-sidecar` feature `presentation`, module `compare`: `compare_with_file`, `Comparison` (differences, effective view, `either_or`); D-065. Measured on macOS: 1594 / 2135 (`--all-features`), 0 failing; Linux 1586 / 2126 worked out. NOT RUN: Linux CI, Windows, real media files or tools. Known limit: labels are one group, so a file's language alone hides the record's title and roles from the default view. Next: step 13 (output plan).
+
 ### Step 11 review fixes (2026-12-31, same branch; **not yet re-reviewed**)
 
 Fixed: every read of an entry section checks the match again; part of a layout or a group is never kept as the whole (status `sidecar_only` for what lives only in `document`); a record with an unreadable document is not replaced; track IDs unique across the record; MP4 timing is in `written_against`; `raw` evidence comes from the output file; plus `RECORD_MINOR` written, newer-minor values passed over, whole `bpm` read and NaN/inf refused, undescribed tracks reported. Measured on macOS: 1594 / 2114 (`--all-features`), 0 failing; Linux 1586 / 2105 worked out. NOT RUN: Linux CI, Windows, real media tools, **Open (no issues opened yet):** unknown nested members and unknown document fields are dropped on replacing; repeated rows in `written_against.tracks` are not refused; language warnings from `document` are not passed on; edit lists of sound and subtitle tracks are not read, so not compared; the old `.meedya.json` digest is from a first read and an array-shaped newer version passes; unknown members of an old `.meedya.json` are dropped; `cargo doc` warnings.

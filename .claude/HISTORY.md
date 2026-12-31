@@ -1373,3 +1373,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 ## 2026-12-31 — step 11 re-check findings fixed (not yet re-reviewed)
 
 - Three findings on `meedya-sidecar` `presentation`: newer-minor values on storing, edit-list member order, evidence lost when the whole file would not translate. Measured on macOS: 1594 default, 2116 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-31 — sidecar plan step 12: the file against its layout record (not yet reviewed)
+
+- `meedya-sidecar` `compare` (feature `presentation`), D-065 (applied from the plan). The file's values win, one property group at a time; every difference listed with both values; hybrid either-or is not a difference.
+- Read into the plan: Matroska values filled in by absence, and `und` alone, are not statements. Labels stay one group as the plan says, with the effect recorded in D-065.
+- Measured on macOS: 1594 default, 2135 `--all-features`, 0 failing.
