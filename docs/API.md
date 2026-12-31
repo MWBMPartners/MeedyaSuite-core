@@ -6,7 +6,7 @@
 >
 > **This is not a Swagger/OpenAPI spec.** `MeedyaSuite-core` is a Rust library workspace, not a web service. There are no HTTP endpoints. If you need an HTTP-shaped contract, build one in your downstream app on top of these crates.
 >
-> **Last refreshed**: 2026-12-30 (the old `.meedya.json` is read only and can be carried into a sidecar entry, feature `extended-tags`, D-062; `meedya-composition` gains `mp4_save`, saving an MP4/MOV layout through the safe save, feature `mp4-save`, issue #171, D-066; `meedya-sidecar` gains `files`: load, save and preflight, issue #140 plan step 7, D-060; the MP4/MOV reader reads files that mark no track, D-071, issue #203; `meedya-tags-extended` conflict order: `Source::Sidecar`, issue #140 plan step 9, first part; `meedya-sidecar` re-check findings fixed, `read_picture` added, not yet re-reviewed; `meedya-sidecar` review findings on reading, matching and editing fixed, not yet re-reviewed; `meedya-sidecar` editing, writing and the shared example files, plan step 5; `meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
+> **Last refreshed**: 2026-12-31 (`meedya-sidecar` gains `presentation`, the provisional layout record, D-063, D-064; the old `.meedya.json` is read only and can be carried into a sidecar entry, feature `extended-tags`, D-062; `meedya-composition` gains `mp4_save`, saving an MP4/MOV layout through the safe save, feature `mp4-save`, issue #171, D-066; `meedya-sidecar` gains `files`: load, save and preflight, issue #140 plan step 7, D-060; the MP4/MOV reader reads files that mark no track, D-071, issue #203; `meedya-tags-extended` conflict order: `Source::Sidecar`, issue #140 plan step 9, first part; `meedya-sidecar` re-check findings fixed, `read_picture` added, not yet re-reviewed; `meedya-sidecar` review findings on reading, matching and editing fixed, not yet re-reviewed; `meedya-sidecar` editing, writing and the shared example files, plan step 5; `meedya-sidecar` identity and matching, plan step 4; `meedya-sidecar` reads a manifest and checks assets, plan step 3; `meedya-composition` gains `mp4_write`, the MP4/MOV byte calculation, feature `mp4-write`, issue #171, its review findings fixed (the movie matrix is no longer changed); `meedya-composition`: optional view ids, `rebind`, and leading-zero or zero `TrackUID` text now refused, issue #170 plan step 1; new crate `meedya-sidecar`, its strict scanner only, issue #140, decision D-059; `meedya-metadata` gains `companion`, issue #140 step 6; counts re-measured on macOS). Earlier refreshes are in the git history and `.claude/HISTORY.md`. See the [maintenance section](#maintenance) for how this stays in sync with the code.
 
 ---
 
@@ -53,16 +53,16 @@ All crates are workspace members at `crates/<name>/`. Edition 2021, MIT licensed
 | `meedya-lyrics` | `embed`, `error`, `lrc`, `lyrics`, `lyricsfile`, `lyricsfile_export`, `lyricsfile_lrc`, `lyricsfile_ttml`, `lyricsfile_ttml_classify`, `provider`, `sidecar` | 163 | Stable (plain + synced via SYLT for ID3v2; Lyricsfile YAML model + TTML import/export) |
 | `meedya-metadata` | `codec_tags`, `common_tags`, `companion`, `identifier_types`, `json_path`, `playback_bounds`, `registry`, `tag_io`, `tag_registry`, `template`, `writer` | 747 | Stable (two co-existing surfaces + identifier-types registry + filename template engine) |
 | `meedya-providers` | `cover_art`, `credentials`, `extra_keys`, `lucene`, `match_scoring`, `providers` (feature-gated), `rate_limiter`, `traits`, `types` | 201 | Stable foundation; specific provider implementations may evolve |
-| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 116 | Provisional — format not yet reviewed (#140) |
+| `meedya-sidecar` | `asset`, `edit`, `identity`, `manifest`, `matching`, `reason`, `scan`, `tree`, `write`, `files` (feature-gated) (reading, matching, editing and writing the draft `.meedyameta` file and its provisional layout record; disk access only with `files`; opt-in `sidecar` and `sidecar-files` features on `meedya-core`) | 126 | Provisional — format not yet reviewed (#140) |
 | `meedya-tags-extended` | `ai_content`, `conflict_policy`, `genre_hierarchy`, `io`, `mik`, `model`, `play_history`, `quick_tag`, `sidecar_json`, `standard`, `stems` | 186 | Foundation stable + Mixed In Key reader; other proprietary DJ readers pending |
 
-**Total: 1586 tests** with default features, **2082** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1594 / 2091, nothing failed) minus the tests that exist only on macOS (8, or 9 with all features); CI has not run on this branch. Windows: not measured here.
+**Total: 1586 tests** with default features, **2092** with `--all-features` (the CI configuration), the Linux CI figures, worked out on 2026-12-30 as the macOS measurement (1594 / 2101, nothing failed) minus the tests that exist only on macOS (8, or 9 with all features); CI has not run on this branch. Windows: not measured here.
 
 > Measured on 2026-12-21 with `cargo test --workspace [--all-features] --locked --no-fail-fast` on the merge of main and the language-policy line (`work/safe-new-file-writing`). On a machine with FFmpeg 9.1 the test `ffmpeg_check::an_empty_final_alac_packet_is_only_a_note` can fail (it is a test from main and untouched here); on this run it passed. The figures count the tests that passed. Only ever write a number you just measured.
 >
 > Earlier revisions of this file accumulated a long narrative of incremental count deltas (466 → 511 → 533 → 546 → 664 …) which had drifted from reality. That narration has been removed: the only trustworthy number is one you just measured. Guarding these counts automatically in CI is tracked in issue #71.
 
-Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 373 · `meedya-core` 1 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 747 · `meedya-providers` 201 · `meedya-sidecar` 116 · `meedya-tags-extended` 186 (add up to 2091 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-composition`, `meedya-core`, `meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-sidecar`) and sum to 1586 on Linux (the per-crate figures above were measured on macOS, which runs more tests that exist only there: 8 by default, 9 with all features).
+Per-crate, `--all-features` (measured on macOS): `meedya-analysis-block` 18 · `meedya-audio-analysis` 68 · `meedya-codecs` 47 · `meedya-composition` 373 · `meedya-core` 1 · `meedya-db` 4 · `meedya-fingerprint` 17 · `meedya-lang` 120 · `meedya-library-import` 30 · `meedya-lyrics` 163 · `meedya-metadata` 747 · `meedya-providers` 201 · `meedya-sidecar` 126 · `meedya-tags-extended` 186 (add up to 2101 on macOS). With default features the figures differ in the crates whose tests depend on a feature (`meedya-composition`, `meedya-core`, `meedya-providers`, `meedya-fingerprint`, `meedya-metadata`, `meedya-sidecar`) and sum to 1586 on Linux (the per-crate figures above were measured on macOS, which runs more tests that exist only there: 8 by default, 9 with all features).
 
 ---
 
@@ -1456,7 +1456,7 @@ pub fn deduplicate(arts: &[CoverArtInfo]) -> Vec<CoverArtInfo>;
 
 ### `meedya-sidecar`
 
-**PROVISIONAL.** The `.meedyameta` file beside a media file (issue #140; decision D-059). The format is a draft and unreviewed (MeedyaSuite-specs #15 and #17); the crate follows MeedyaMuxer's `docs/specs/meedyameta.md` at commit `243079a5`. Opt-in `sidecar` feature of `meedya-core` (in `full`, not `default`). Two features of its own, both off by default: `extended-tags` (below; no `meedya-core` feature yet) and `files` ( `meedya-core` feature `sidecar-files`, in `full`): the disk part, which brings in `meedya-metadata` and so needs Rust 1.89.
+**PROVISIONAL.** The `.meedyameta` file beside a media file (issue #140; decision D-059). The format is a draft and unreviewed (MeedyaSuite-specs #15 and #17); the crate follows MeedyaMuxer's `docs/specs/meedyameta.md` at commit `243079a5`. Opt-in `sidecar` feature of `meedya-core` (in `full`, not `default`). Three features of its own, all off by default: `presentation` and `extended-tags` (below; no `meedya-core` feature yet for either) and `files` ( `meedya-core` feature `sidecar-files`, in `full`): the disk part, which brings in `meedya-metadata` and so needs Rust 1.89.
 
 **In memory,** nothing opens or replaces a file: the caller does that, or uses `files` (below). The list of reason codes and the scanner are below, after the manifest.
 
@@ -1592,6 +1592,34 @@ pub enum ExtendedTagsError { NotFinite { field }, Fraction, AlreadyHoldsOther, N
 - The section is `{ "version": 1, "draft": true, "carriedFrom": { "fileName", "sha256" }, "tags": {…} }` in an entry that already matched.
 - The five fraction fields (`bpm`, each beat-grid `bpm`, and the Serato, Spotify and unknown energies) are written as text that reads back to the same number. NaN and infinity are refused with the field named.
 - `Already`: the same old file (by SHA-256) was carried before; nothing changes, even if the carried tags were edited since, so the manifest need not be saved (`files::save` would still rewrite the file). Tags from any other source are never replaced (`already-holds-other`).
+
+The layout record (feature `presentation`, module `presentation`; issue #170, plan step 11; decisions D-063, D-064; **PROVISIONAL**, the shared specification is not reviewed). Brings in `meedya-composition` (with `matroska` and `output-plan`).
+
+```rust
+pub const PRESENTATION_KEY: &str = "com.meedyasuite.presentation";
+pub const RECORD_VERSION: i64 = 1;  pub const RECORD_MINOR: i64 = 0;
+pub enum FileFacts<'a> { Mp4(&'a Mp4Layout), Matroska(&'a MkvLayout) }    // the media file as just read
+pub struct Record { minor, document: VideoPresentation, mapping: Vec<Mapping>,
+                    written_against: Tree, status: Vec<Tree>, original: Option<Tree> }
+pub struct Mapping { track: TrackId, id: NativeTrackId, stream_index_seen: Option<u64> }
+impl Record { pub fn new(document, file: &FileFacts) -> Result<Record, RecordError>; }
+pub fn embed_record(m: &mut Manifest, at: &SameFile, record: &Record, stamp: &Stamp) -> Result<(), RecordError>;
+pub fn read_record(m: &Manifest, at: &SameFile, file: &FileFacts) -> Result<Option<Reading>, NotApplied>;  // { record, notes }
+pub fn derive_record(job: &Job) -> Result<Record, RecordError>;
+pub struct Job<'a> { source, source_record: Option<&Record>, output: FileFacts, plan: &OutputPlan,
+                     new_ids: &[NewTrackId], timeline: Timeline }          // Unchanged | Changed { corrected }
+pub enum NotApplied { VersionUnknown, Malformed, Document, TrackMissing, TrackRepeated,
+                      TrackKindDiffers, MappingDisagrees, OutOfDate(Vec<Changed>) }   // code()
+pub enum Note { NewerMinor(i64), UnknownFieldsIgnored, StreamIndexDiffers { .. } }    // code()
+pub enum RecordError { Document, Unstorable(Reason), Track { .. }, TimelineChanged, Rebind, NewerRecord, Edit }  // code()
+```
+
+- **Reading** needs a `SameFile`, then checks in order: version and `essential`; the document; every mapped identifier once in the file with the right kind; `mapping` agrees with `document`; the file's layout values equal `written_against` (else `presentation-out-of-date` with both values). The first failure means: play the file normally; the record is kept. Nothing is changed by reading.
+- Nothing is matched by position, name or size. A changed place among the tracks is only a note (Matroska only; the MP4 reader gives none).
+- `Record::new` replaces the document's `mp4_header` values by the file's (none for Matroska). Every document track needs a `native_id` in the file.
+- **Embedding** refuses a document with fractions, numbers past ±(2^53-1) or too deep nesting. It never replaces a record of an unknown or newer (also newer minor) version; when it replaces one it keeps its unknown members and its first `original`.
+- `derive_record` drops the tracks the plan does not carry, with what depends on them, rebinds the rest, and keeps `original` (the source record's, else made from the source document). `original` is never used to write or play.
+- **Not built:** comparing a record with a file's own layout (plan step 12) and the output-plan connection (step 13). `status` is descriptive only; no `part` is written.
 
 The shared example files are in `tests/vectors/meedyameta/` (copied data only; decision D-068; `ORIGIN.md`, `SHA256SUMS`), checked by `crates/meedya-sidecar/tests/vectors.rs` on every run.
 

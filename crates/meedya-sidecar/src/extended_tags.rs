@@ -12,7 +12,7 @@
 //! number. The old file is never changed or deleted.
 
 use meedya_tags_extended::{EnergyValue, ExtendedTags, OldFile};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::asset::hex;
 use crate::edit::{EditError, ExtensionKey};
@@ -217,23 +217,6 @@ fn convert(value: Value) -> Result<Tree, ExtendedTagsError> {
     })
 }
 
-fn plain(tree: &Tree) -> Result<Value, ExtendedTagsError> {
-    Ok(match tree {
-        Tree::Null => Value::Null,
-        Tree::Bool(b) => Value::Bool(*b),
-        Tree::Int(n) => Value::from(*n),
-        Tree::Text(s) => Value::String(s.clone()),
-        Tree::List(items) => Value::Array(items.iter().map(plain).collect::<Result<_, _>>()?),
-        Tree::Object(members) => Value::Object(
-            members
-                .iter()
-                .map(|(n, v)| Ok((n.clone(), plain(v)?)))
-                .collect::<Result<Map<_, _>, ExtendedTagsError>>()?,
-        ),
-        Tree::Data(_) => return Err(malformed("asset data")),
-    })
-}
-
 /// Takes the text at `pointer` out, leaving 0, and returns the number.
 fn number<T: std::str::FromStr>(
     value: &mut Value,
@@ -253,7 +236,7 @@ fn number<T: std::str::FromStr>(
 }
 
 fn from_tree(tree: &Tree) -> Result<ExtendedTags, ExtendedTagsError> {
-    let mut value = plain(tree)?;
+    let mut value = tree.to_plain().ok_or_else(|| malformed("asset data"))?;
     let bpm: Option<f64> = number(&mut value, "/bpm")?;
     let count = value
         .pointer("/beat_grid/markers")

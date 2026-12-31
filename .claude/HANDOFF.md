@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Sidecar plan, step 11: the layout record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**; format PROVISIONAL)
+
+`meedya-sidecar` feature `presentation`: `Record`, `embed_record`, `read_record`, `derive_record` (`src/presentation.rs`); D-063, D-064. Measured on macOS: 1594 / 2101 (`--all-features`), 0 failing; Linux 1586 / 2092 worked out. NOT RUN: Linux CI, Windows, real media tools (test files are built byte by byte). Next: steps 12 (comparison) and 13 (output plan). Known: `cargo doc -D warnings` on `meedya-sidecar` fails on the older ambiguous `[`scan`]` link in `lib.rs`.
+
 ### Sidecar plan, step 9, the old `.meedya.json` part (2026-12-30, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**)
 
 `meedya-tags-extended`: `read_sidecar` only (the writers are removed). `meedya-sidecar` feature `extended-tags`: `carry_extended_tags` / `read_extended_tags`; D-062. Measured on macOS: 1594 / 2091 (`--all-features`), 0 failing; Linux 1586 / 2082 worked out. No `meedya-core` feature for `extended-tags` yet. NOT RUN: Linux CI, Windows. Next: step 11.

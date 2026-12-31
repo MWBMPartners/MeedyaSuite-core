@@ -1352,3 +1352,11 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `serde_json` `float_roundtrip` turned on so old numbers are read exactly.
 - An entry already holding tags from another source is left alone (refused), so nothing is replaced.
 - Measured on macOS: 1594 default, 2091 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-31 — the layout record (issue #170 plan step 11; not yet reviewed)
+
+- `meedya_sidecar::presentation`, feature `presentation`: the record's shape, storing, reading with the six checks, and `derive_record` after a job. Decisions D-063 and D-064 written. PROVISIONAL.
+- Choices where the plan was silent: a newer **minor** record is never replaced (nested unknown members could not be kept); `status` omits label and unreadable items and writes no `part`; a track drawn into a flatten counts as dropped.
+- Measured on macOS: 1594 default, 2101 `--all-features`, 0 failing.

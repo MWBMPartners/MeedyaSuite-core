@@ -54,6 +54,29 @@ pub(crate) fn mix_non_ascii(check: u64, at: u64, byte: u8) -> u64 {
 }
 
 impl Tree {
+    /// The same value for `serde_json` (member order is not kept). `None` for
+    /// asset data.
+    #[cfg(any(feature = "extended-tags", feature = "presentation"))]
+    pub(crate) fn to_plain(&self) -> Option<serde_json::Value> {
+        use serde_json::Value;
+        Some(match self {
+            Tree::Null => Value::Null,
+            Tree::Bool(b) => Value::Bool(*b),
+            Tree::Int(n) => Value::from(*n),
+            Tree::Text(s) => Value::String(s.clone()),
+            Tree::List(items) => {
+                Value::Array(items.iter().map(Tree::to_plain).collect::<Option<_>>()?)
+            }
+            Tree::Object(members) => Value::Object(
+                members
+                    .iter()
+                    .map(|(n, v)| Some((n.clone(), v.to_plain()?)))
+                    .collect::<Option<_>>()?,
+            ),
+            Tree::Data(_) => return None,
+        })
+    }
+
     /// The member `name`, when this is an object that has it. It looks
     /// through the members one by one.
     pub fn get(&self, name: &str) -> Option<&Tree> {

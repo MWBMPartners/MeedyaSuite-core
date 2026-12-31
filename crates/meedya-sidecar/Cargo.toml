@@ -24,6 +24,9 @@ meedya-metadata = { workspace = true, optional = true }
 # Carrying the old `.meedya.json` into an entry (feature `extended-tags`).
 meedya-tags-extended = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+# The layout record (feature `presentation`).
+meedya-composition = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Already dependencies; named again so the integration tests can use them.
@@ -40,3 +43,11 @@ default = []
 files = ["dep:meedya-metadata"]
 # Carry the old `.meedya.json` into an entry (`extended_tags`).
 extended-tags = ["dep:meedya-tags-extended", "dep:serde_json"]
+# The layout record in an entry (`presentation`, issue #170; provisional).
+presentation = [
+    "dep:meedya-composition",
+    "dep:serde",
+    "dep:serde_json",
+    "meedya-composition/matroska",
+    "meedya-composition/output-plan",
+]

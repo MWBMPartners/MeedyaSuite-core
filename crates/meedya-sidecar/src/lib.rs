@@ -36,6 +36,8 @@ pub mod identity;
 pub mod manifest;
 pub mod matching;
 mod picture;
+#[cfg(feature = "presentation")]
+pub mod presentation;
 pub mod reason;
 pub mod scan;
 pub mod tree;
