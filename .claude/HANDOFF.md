@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 13 re-check fix (2026-12-31, same branch; **not yet re-reviewed**; counts below are superseded)
+
+A saved plan's `RecordLost` on a label or time map is now accepted only while that value is not an instruction; `docs/API.md` overview rows corrected. Other re-check points are on #205. Measured on macOS: 1594 / 2187 (`--all-features`), 0 failing; Linux 1586 / 2178 worked out. NOT RUN: Linux CI, Windows.
+
 ### Step 13 review fixes (2026-12-31, same branch; **not yet re-reviewed**; counts in the step 13 note below are superseded)
 
 Fixed: nothing is marked kept in a record that could not be written (new problem `unstorable`; `meedya_composition::unstorable` is shared with the sidecar writer); a hybrid fallback's track, link and bytes are counted against the limits; `record_place` needs a free entry for `SuppliedByApp`; track labels kept by the record are marked kept; `validate_plan` refuses a kept loss with a code its item cannot have; `NotOffered` no longer blocks when a record would hold nothing. Left, on #205: the sidecar read twice in `record_check`, a shrunk group shown as kept, under-claiming. Measured on macOS: 1594 / 2186 (`--all-features`), 0 failing; Linux 1586 / 2177 worked out. NOT RUN: Linux CI, Windows, real media files or tools.

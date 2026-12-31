@@ -1323,6 +1323,44 @@ fn a_label_that_is_only_a_record_is_kept() {
 }
 
 #[test]
+fn a_saved_record_only_claim_fails_once_the_value_is_an_instruction() {
+    let (mut doc, facts) = inset();
+    let mut labels = TrackLabels::new();
+    labels.roles = Some(Stated::new(vec![Role::Sdh], Provenance::Archival));
+    doc.tracks[1].labels = Some(labels);
+    doc.tracks[1].time_map = Some(TimeMap::new(
+        Provenance::Archival,
+        vec![TimeSegment::new(r(0), Some(r(1)), r(0))],
+    ));
+    let o = record_options(OutputMode::TracksWithRecord, RecordPlace::Ready);
+    let p = plan(&doc, &facts, Container::Matroska, &o);
+    let label = ItemRef::Label {
+        track: tid("track-2"),
+        field: LabelField::Roles,
+    };
+    let map = ItemRef::TimeMap(tid("track-2"));
+    let found = |doc: &VideoPresentation, item: &ItemRef| {
+        (validate_plan(doc, &facts, &p).iter())
+            .any(|f| *f == PlanFault::KeptClaimNotPossible(item.clone()))
+    };
+    for item in [&label, &map] {
+        assert!((p.losses.iter())
+            .any(|l| &l.item == item && l.code == LossCode::RecordLost && l.kept_in_record));
+        assert!(!found(&doc, item));
+    }
+    let mut changed = doc.clone();
+    if let Some(l) = &mut changed.tracks[1].labels {
+        l.roles = Some(Stated::new(vec![Role::Sdh], Provenance::Native));
+    }
+    assert!(found(&changed, &label));
+    let mut changed = doc.clone();
+    if let Some(m) = &mut changed.tracks[1].time_map {
+        m.provenance = Provenance::Native;
+    }
+    assert!(found(&changed, &map));
+}
+
+#[test]
 fn a_kept_loss_cannot_take_another_code() {
     let (mut doc, facts) = inset_with_fallback();
     doc.links.push(Link::new(

@@ -20,12 +20,12 @@ use crate::model::{Composition, VideoPresentation, VideoTrack, ViewSource};
 use crate::mp4_translate::{plan_headers, Difference, PlanError};
 use crate::native::Provenance;
 use crate::output_plan::{
-    file_off_companion, file_off_video, kept_route, record_document, record_holds, record_unfit,
-    source_entries, stated_labels, turned, unknown_places, untouched, validate_with, AllowedBy,
-    Blocker, Disposition, FlattenRequest, HybridFallback, ItemRef, Kind, LabelField, LayoutAction,
-    Loss, LossCode, NewTrack, OutputMode, OutputOptions, OutputPlan, OutputPlanError, Owner,
-    PlanWarning, PlannedItem, RecordPlace, MAX_FRAME_RATE, MAX_JOINED, MAX_PLAN_TEXT_BYTES,
-    MAX_THREE_D, MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
+    file_off_companion, file_off_video, kept_route, label_provenance, record_document,
+    record_holds, record_unfit, source_entries, stated_labels, turned, unknown_places, untouched,
+    validate_with, AllowedBy, Blocker, Disposition, FlattenRequest, HybridFallback, ItemRef, Kind,
+    LabelField, LayoutAction, Loss, LossCode, NewTrack, OutputMode, OutputOptions, OutputPlan,
+    OutputPlanError, Owner, PlanWarning, PlannedItem, RecordPlace, MAX_FRAME_RATE, MAX_JOINED,
+    MAX_PLAN_TEXT_BYTES, MAX_THREE_D, MAX_UNREADABLE, PLAN_SCHEMA_VERSION,
 };
 use crate::rational::Rational;
 use crate::source_facts::{Hdr, NotReadKind, SourceFacts, ThreeDKind, TrackFacts, MAX_NOT_READ};
@@ -2085,13 +2085,7 @@ impl<'a> Planner<'a> {
                 Dec::dropped(LossCode::VideoNotInFlatten, false)
             };
         }
-        let provenance = match field {
-            LabelField::Language => labels.language.as_ref().map(|s| s.provenance),
-            LabelField::Original => labels.original.as_ref().map(|s| s.provenance),
-            LabelField::Default => labels.default.as_ref().map(|s| s.provenance),
-            LabelField::Roles => labels.roles.as_ref().map(|s| s.provenance),
-            LabelField::Title => labels.title.as_ref().map(|s| s.provenance),
-        };
+        let provenance = label_provenance(labels, field);
         let unchanged = self.unchanged_ok()
             && self.read().is_some_and(|r| {
                 let rl = r

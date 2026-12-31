@@ -1401,3 +1401,7 @@ The plan now says when something is kept only in the record, and still lists it 
 ## 2026-12-31 — step 13 review fixes (not yet re-reviewed)
 
 The plan promised records that could not be written. The check for what a sidecar cannot store now lives in one function that both the planner and the writer call, and the limits a fallback picture can break are counted before the promise. Also fixed: the entry limit, retained labels, swapped loss codes in a saved plan, and a needless block with no record offered. Lesson: a plan that promises a later write must ask the writer's own questions. Measured on macOS: 1594 / 2186, 0 failing.
+
+## 2026-12-31 — step 13 re-check fix (not yet re-reviewed)
+
+`validate_plan` now checks the particular label's or time map's provenance before accepting a kept `record_lost`, so a stale saved plan cannot put a minor loss in place of a major one. Measured on macOS: 1594 / 2187, 0 failing.

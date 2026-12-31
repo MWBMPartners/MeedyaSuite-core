@@ -1896,7 +1896,27 @@ fn kept_code_fits(doc: &VideoPresentation, plan: &OutputPlan, loss: &Loss) -> bo
         }
     };
     match &loss.item {
-        ItemRef::TimeMap(_) | ItemRef::Label { .. } => code == C::RecordLost,
+        // `RecordLost` only for a value that is not an instruction.
+        ItemRef::TimeMap(t) => {
+            code == C::RecordLost
+                && (doc.tracks.iter())
+                    .find(|x| &x.id == t)
+                    .and_then(|x| x.time_map.as_ref())
+                    .is_some_and(|m| !m.provenance.is_actionable())
+        }
+        ItemRef::Label { track, field } => {
+            code == C::RecordLost
+                && (doc.tracks.iter())
+                    .filter(|x| &x.id == track)
+                    .filter_map(|x| x.labels.as_ref())
+                    .chain(
+                        (doc.companion_tracks.iter())
+                            .filter(|x| &x.id == track)
+                            .filter_map(|x| x.labels.as_ref()),
+                    )
+                    .find_map(|l| label_provenance(l, *field))
+                    .is_some_and(|p| !p.is_actionable())
+        }
         ItemRef::AlternateGroup(g) => (doc.alternate_groups.iter())
             .find(|x| &x.id == g)
             .is_some_and(|x| by_provenance(x.provenance, C::AlternatesLost)),
@@ -2178,6 +2198,16 @@ fn is_filler_default(labels: &TrackLabels) -> bool {
 }
 
 /// Which labels a track states, in plan order.
+pub(crate) fn label_provenance(labels: &TrackLabels, field: LabelField) -> Option<Provenance> {
+    match field {
+        LabelField::Language => labels.language.as_ref().map(|s| s.provenance),
+        LabelField::Original => labels.original.as_ref().map(|s| s.provenance),
+        LabelField::Default => labels.default.as_ref().map(|s| s.provenance),
+        LabelField::Roles => labels.roles.as_ref().map(|s| s.provenance),
+        LabelField::Title => labels.title.as_ref().map(|s| s.provenance),
+    }
+}
+
 pub(crate) fn stated_labels(labels: &TrackLabels) -> Vec<LabelField> {
     let mut v = Vec::new();
     if labels.language.is_some() {
