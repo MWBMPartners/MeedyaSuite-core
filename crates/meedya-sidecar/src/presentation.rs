@@ -24,14 +24,16 @@
 //! applied stays in the file; the app plays the media normally and says why.
 //! Comparing a record with a file that states its own layout is a later step.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use meedya_composition::isobmff::Mp4Layout;
+use meedya_composition::isobmff::{Mp4Layout, VideoTrackFacts};
 use meedya_composition::matroska::{MkvLayout, MkvTrackFacts};
-use meedya_composition::output_plan::{Disposition, ItemRef, OutputPlan};
+use meedya_composition::mkv_translate::translate_matroska;
+use meedya_composition::mp4_links::translate_layout_with_links;
+use meedya_composition::output_plan::{Disposition, ItemRef, LossCode, OutputPlan};
 use meedya_composition::{
-    from_json, rebind, to_json, DocumentError, LinkTarget, Mp4TrackHeader, NativeTrackId,
-    NewTrackId, RebindError, TrackId, TrackKind, VideoPresentation, ViewSource,
+    from_json, rebind, to_json, AssetId, DocumentError, LinkTarget, Mp4TrackHeader, NativeTrackId,
+    NewTrackId, RawField, RebindError, TrackId, TrackKind, VideoPresentation, ViewSource,
 };
 
 use crate::edit::{EditError, ExtensionKey};
@@ -45,8 +47,38 @@ use crate::tree::Tree;
 pub const PRESENTATION_KEY: &str = "com.meedyasuite.presentation";
 /// The section version this code writes and understands.
 pub const RECORD_VERSION: i64 = 1;
-/// The newest minor version this code writes.
+/// The minor version this code writes, and the newest it fully understands.
 pub const RECORD_MINOR: i64 = 0;
+
+/// Every value of a track this version writes in `written_against`.
+const TRACK_FIELDS: &[&str] = &[
+    "track",
+    // MP4 and MOV.
+    "layer",
+    "flags",
+    "alternate_group",
+    "matrix",
+    "width",
+    "height",
+    "media_timescale",
+    "mdhd_version",
+    "media_duration",
+    "edit_list",
+    // Matroska.
+    "enabled",
+    "default",
+    "forced",
+    "pixel_width",
+    "pixel_height",
+    "crop_top",
+    "crop_bottom",
+    "crop_left",
+    "crop_right",
+    "display_width",
+    "display_height",
+    "display_unit",
+    "stereo_mode",
+];
 
 /// The members version 1.0 defines.
 const MEMBERS: &[&str] = &[
@@ -86,7 +118,8 @@ pub struct Mapping {
 /// A record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
-    /// The minor version read, or [`RECORD_MINOR`].
+    /// The minor version read, or [`RECORD_MINOR`]. What is written is
+    /// always [`RECORD_MINOR`].
     pub minor: i64,
     /// The layout of this media file.
     pub document: VideoPresentation,
@@ -170,6 +203,16 @@ pub enum NotApplied {
     /// Its version, or a member it says is essential, is not understood.
     #[error("the layout record is of a version that is not understood")]
     VersionUnknown,
+    /// The match is no longer good (the entry is gone or changed, another
+    /// entry has its ID or claims the file), or the file is read-only.
+    #[error(transparent)]
+    Entry(#[from] EditError),
+    /// Two tracks of the record are given one track of the file.
+    #[error("track {track} of the layout record shares a file track with another")]
+    TrackShared {
+        /// The second of them.
+        track: TrackId,
+    },
     /// Its members are not as version 1 writes them.
     #[error("the layout record is not understood: {0}")]
     Malformed(&'static str),
@@ -210,6 +253,8 @@ impl NotApplied {
     pub fn code(&self) -> &'static str {
         match self {
             Self::VersionUnknown => "presentation-version-unknown",
+            Self::Entry(_) => "presentation-entry",
+            Self::TrackShared { .. } => "presentation-track-shared",
             Self::Malformed(_) => "presentation-malformed",
             Self::Document(_) => "presentation-document-refused",
             Self::TrackMissing { .. } => "presentation-track-missing",
@@ -231,6 +276,8 @@ pub enum Note {
     /// They are kept and have no effect here, though another app's effect may
     /// depend on them.
     UnknownFieldsIgnored,
+    /// The file has this many tracks the record does not describe.
+    TracksNotDescribed(usize),
     /// A track is at another place among the file's tracks than it was.
     StreamIndexDiffers {
         /// Which.
@@ -248,6 +295,7 @@ impl Note {
         match self {
             Self::NewerMinor(_) => "presentation-newer-minor",
             Self::UnknownFieldsIgnored => "unknown-fields-ignored",
+            Self::TracksNotDescribed(_) => "tracks-not-described",
             Self::StreamIndexDiffers { .. } => "stream-index-differs",
         }
     }
@@ -271,6 +319,8 @@ struct Observed {
     stream_index: Option<u64>,
     header: Option<Mp4TrackHeader>,
     values: Vec<(String, Tree)>,
+    /// The evidence the file's own reader keeps for this track.
+    raw: Vec<RawField>,
 }
 
 fn int(n: impl TryInto<i64>) -> Tree {
@@ -288,6 +338,7 @@ fn mp4_track(id: u32, kind: TrackKind, header: &Mp4TrackHeader) -> Observed {
         kind,
         stream_index: None,
         header: Some(header.clone()),
+        raw: Vec::new(),
         values: vec![
             ("layer".into(), int(header.layer)),
             ("flags".into(), int(header.flags)),
@@ -297,6 +348,38 @@ fn mp4_track(id: u32, kind: TrackKind, header: &Mp4TrackHeader) -> Observed {
             ("height".into(), int(header.height)),
         ],
     }
+}
+
+/// The values `mp4_timing::track_time_map` works from, apart from the movie's
+/// own. Large numbers are written as text so that they stay exact.
+fn mp4_timing_values(t: &VideoTrackFacts) -> [(String, Tree); 4] {
+    fn text<T: ToString>(n: Option<T>) -> Tree {
+        n.map_or(Tree::Null, |n| Tree::Text(n.to_string()))
+    }
+    let edit_list = t.edit_list.as_ref().map_or(Tree::Null, |list| {
+        let entries = list
+            .entries
+            .iter()
+            .map(|e| {
+                Tree::List(vec![
+                    Tree::Text(e.segment_duration.to_string()),
+                    Tree::Text(e.media_time.to_string()),
+                    int(e.rate_integer),
+                    int(e.rate_fraction),
+                ])
+            })
+            .collect();
+        Tree::Object(vec![
+            ("version".into(), int(list.version)),
+            ("entries".into(), Tree::List(entries)),
+        ])
+    });
+    [
+        ("media_timescale".into(), text(t.media_timescale)),
+        ("mdhd_version".into(), text(t.mdhd_version)),
+        ("media_duration".into(), text(t.media_duration)),
+        ("edit_list".into(), edit_list),
+    ]
 }
 
 fn mkv_track(t: &MkvTrackFacts, uid: u64) -> Observed {
@@ -334,16 +417,45 @@ fn mkv_track(t: &MkvTrackFacts, uid: u64) -> Observed {
         stream_index: Some((t.entry as u64).saturating_sub(1)),
         header: None,
         values,
+        raw: Vec::new(),
     }
 }
 
+/// Each track's raw evidence, as a fresh reading of the file gives it.
+fn raw_evidence(file: &FileFacts<'_>) -> Vec<(NativeTrackId, Vec<RawField>)> {
+    let Ok(asset) = AssetId::new("file") else {
+        return Vec::new();
+    };
+    let document = match file {
+        FileFacts::Mp4(layout) => translate_layout_with_links(asset, layout)
+            .ok()
+            .map(|t| t.timed.translation.presentation),
+        FileFacts::Matroska(layout) => translate_matroska(asset, layout)
+            .ok()
+            .map(|t| t.presentation),
+    };
+    let Some(doc) = document else {
+        return Vec::new();
+    };
+    let video = doc.tracks.into_iter().map(|t| (t.native_id, t.raw));
+    let other = doc
+        .companion_tracks
+        .into_iter()
+        .map(|t| (t.native_id, t.raw));
+    video
+        .chain(other)
+        .filter_map(|(id, raw)| Some((id?, raw)))
+        .collect()
+}
+
 fn observe(file: &FileFacts<'_>) -> Vec<Observed> {
-    match file {
+    let mut observed: Vec<Observed> = match file {
         FileFacts::Mp4(layout) => {
-            let video = layout
-                .video_tracks
-                .iter()
-                .map(|t| mp4_track(t.track_id, TrackKind::Video, &t.header));
+            let video = layout.video_tracks.iter().map(|t| {
+                let mut o = mp4_track(t.track_id, TrackKind::Video, &t.header);
+                o.values.extend(mp4_timing_values(t));
+                o
+            });
             let other = layout.other_tracks.iter().map(|t| {
                 // As `mp4_links` sorts them.
                 let kind = match t.handler.map(|h| h.0) {
@@ -362,13 +474,37 @@ fn observe(file: &FileFacts<'_>) -> Vec<Observed> {
             .iter()
             .filter_map(|t| t.track_uid.map(|uid| mkv_track(t, uid)))
             .collect(),
+    };
+    let evidence: HashMap<_, _> = raw_evidence(file).into_iter().collect();
+    for o in &mut observed {
+        if let Some(raw) = evidence.get(&o.id) {
+            o.raw.clone_from(raw);
+        }
+    }
+    observed
+}
+
+/// How many tracks the file has, named or not.
+fn track_count(file: &FileFacts<'_>) -> usize {
+    match file {
+        FileFacts::Mp4(l) => {
+            l.video_tracks.len() + l.other_tracks.len() + l.unreadable_other_tracks
+        }
+        FileFacts::Matroska(l) => l.tracks.len(),
     }
 }
 
-fn movie_matrix(file: &FileFacts<'_>) -> Tree {
+/// The values of the movie itself, by name.
+const MOVIE_FIELDS: [&str; 3] = ["movie_matrix", "movie_timescale", "fragmented"];
+
+fn movie_values(file: &FileFacts<'_>) -> [Tree; 3] {
     match file {
-        FileFacts::Mp4(layout) => matrix(&layout.movie.matrix),
-        FileFacts::Matroska(_) => Tree::Null,
+        FileFacts::Mp4(layout) => [
+            matrix(&layout.movie.matrix),
+            int(layout.movie.timescale),
+            Tree::Bool(layout.fragmented),
+        ],
+        FileFacts::Matroska(_) => [Tree::Null, Tree::Null, Tree::Null],
     }
 }
 
@@ -413,10 +549,13 @@ fn written_against(file: &FileFacts<'_>, found: &[(&TrackId, &Observed)]) -> Tre
             Tree::Object(members)
         })
         .collect();
-    Tree::Object(vec![
-        ("movie_matrix".into(), movie_matrix(file)),
-        ("tracks".into(), Tree::List(tracks)),
-    ])
+    let mut members: Vec<(String, Tree)> = MOVIE_FIELDS
+        .iter()
+        .map(|n| (*n).to_owned())
+        .zip(movie_values(file))
+        .collect();
+    members.push(("tracks".into(), Tree::List(tracks)));
+    Tree::Object(members)
 }
 
 // -------------------------------------------------------------- documents
@@ -464,15 +603,20 @@ fn has_unknown_fields(doc: &VideoPresentation) -> bool {
 impl Record {
     /// A record of `document` for the file as just read. Every track of the
     /// document must name, by `native_id`, one track of the file of the same
-    /// kind. The document's `mp4_header` values are replaced by the file's
-    /// (none for Matroska). `status` is empty and there is no `original`.
+    /// kind, and no two tracks may name the same one. The document's
+    /// `mp4_header` and `raw` values, which are evidence about a particular
+    /// file, are replaced by this file's (no header for Matroska). `status` is
+    /// empty and there is no `original`.
     pub fn new(mut document: VideoPresentation, file: &FileFacts<'_>) -> Result<Self, RecordError> {
         // Refuse a faulty document before looking at its tracks.
         to_json(&document)?;
         let observed = observe(file);
         let mut mapping = Vec::new();
         let mut found = Vec::new();
-        let mut headers = Vec::new();
+        let mut evidence = Vec::new();
+        if let Some(track) = shared_track(tracks_of(&document).map(|(t, _, id)| (t, id))) {
+            return Err(shared_error(track));
+        }
         for (track, kind, id) in tracks_of(&document) {
             let fault = |why| RecordError::Track {
                 track: track.clone(),
@@ -490,17 +634,18 @@ impl Record {
                 id: id.clone(),
                 stream_index_seen: one.stream_index,
             });
-            headers.push(one.header.clone());
+            evidence.push((one.header.clone(), one.raw.clone()));
             found.push((track, one));
         }
         let against = written_against(file, &found);
         drop(found);
-        let mut headers = headers.into_iter();
+        // In the order of `tracks_of`: video tracks, then the others.
+        let mut evidence = evidence.into_iter();
         for t in &mut document.tracks {
-            t.mp4_header = headers.next().flatten();
+            (t.mp4_header, t.raw) = evidence.next().unwrap_or_default();
         }
         for t in &mut document.companion_tracks {
-            t.mp4_header = headers.next().flatten();
+            (t.mp4_header, t.raw) = evidence.next().unwrap_or_default();
         }
         Ok(Self {
             minor: RECORD_MINOR,
@@ -514,6 +659,10 @@ impl Record {
 
     /// The section as stored.
     fn to_tree(&self) -> Result<Tree, RecordError> {
+        let ids = self.mapping.iter().map(|m| (&m.track, Some(&m.id)));
+        if let Some(track) = shared_track(ids) {
+            return Err(shared_error(track));
+        }
         let mapping = self
             .mapping
             .iter()
@@ -530,7 +679,7 @@ impl Record {
             .collect::<Result<_, RecordError>>()?;
         let mut members = vec![
             ("version".to_owned(), Tree::Int(RECORD_VERSION)),
-            ("minor".to_owned(), Tree::Int(self.minor)),
+            ("minor".to_owned(), Tree::Int(RECORD_MINOR)),
             ("draft".to_owned(), Tree::Bool(true)),
             ("document".to_owned(), document_tree(&self.document)?),
             ("mapping".to_owned(), Tree::List(mapping)),
@@ -552,13 +701,31 @@ fn serde_tree<T: serde::Serialize>(value: &T) -> Result<Tree, RecordError> {
         .map_err(|_| RecordError::Unstorable(Reason::SchemaViolation))
 }
 
-fn section<'a>(manifest: &'a Manifest, at: &SameFile) -> Option<&'a Tree> {
-    manifest
-        .entries()
-        .find(|e| e.id() == Some(at.id().as_str()))?
-        .tree()
-        .get("extensions")?
-        .get(PRESENTATION_KEY)
+/// The first track given the same file track as one before it. Native
+/// identifiers are unique across the whole record, whatever its assets: they
+/// all name tracks of one file.
+fn shared_track<'a>(
+    tracks: impl Iterator<Item = (&'a TrackId, Option<&'a NativeTrackId>)>,
+) -> Option<&'a TrackId> {
+    let mut seen = HashSet::new();
+    let mut tracks = tracks;
+    tracks
+        .find(|(_, id)| id.is_some_and(|id| !seen.insert(id)))
+        .map(|(track, _)| track)
+}
+
+fn shared_error(track: &TrackId) -> RecordError {
+    RecordError::Track {
+        track: track.clone(),
+        why: "another track of the layout has its identifier",
+    }
+}
+
+/// The document of a held section, if this code can read all of it.
+fn held_document(held: &Tree) -> Option<VideoPresentation> {
+    let plain = held.get("document")?.to_plain()?;
+    let bytes = serde_json::to_vec(&plain).ok()?;
+    from_json(&bytes).ok().map(|(document, _)| document)
 }
 
 /// Whether version, minor and the essential list are all understood by this
@@ -585,8 +752,10 @@ fn understood(held: &Tree) -> Option<i64> {
 /// Puts `record` into the matched entry.
 ///
 /// A record already there keeps its `original` and the members this code does
-/// not know. One of a newer version or minor version, or with an unknown
-/// essential member, is never replaced ([`RecordError::NewerRecord`]).
+/// not know. One of a newer version or minor version, with an unknown
+/// essential member, or with a document this code cannot read (such as a newer
+/// document schema) is never replaced ([`RecordError::NewerRecord`]). A match
+/// that is no longer good is refused.
 pub fn embed_record(
     manifest: &mut Manifest,
     at: &SameFile,
@@ -594,9 +763,9 @@ pub fn embed_record(
     stamp: &Stamp,
 ) -> Result<(), RecordError> {
     let mut value = record.to_tree()?;
-    if let Some(held) = section(manifest, at) {
+    if let Some(held) = manifest.matched_extension(at, PRESENTATION_KEY)? {
         match understood(held) {
-            Some(minor) if minor <= RECORD_MINOR => {}
+            Some(minor) if minor <= RECORD_MINOR && held_document(held).is_some() => {}
             _ => return Err(RecordError::NewerRecord),
         }
         if let (Tree::Object(old), Tree::Object(new)) = (held, &mut value) {
@@ -665,9 +834,12 @@ fn parse_record(held: &Tree, minor: i64) -> Result<Record, NotApplied> {
     })
 }
 
-/// The differences between what was recorded and what the file holds now.
-fn compare(recorded: &Tree, now: &Tree) -> Vec<Changed> {
+/// The differences between what was recorded and what the file holds now, and
+/// whether recorded values were passed over. That happens only for a `newer`
+/// minor version, whose added values this code cannot check.
+fn compare(recorded: &Tree, now: &Tree, newer: bool) -> (Vec<Changed>, bool) {
     let mut out = Vec::new();
+    let mut passed_over = false;
     let differ =
         |out: &mut Vec<Changed>, track: Option<&TrackId>, field: &str, a, b: Option<&Tree>| {
             if a != b {
@@ -679,13 +851,9 @@ fn compare(recorded: &Tree, now: &Tree) -> Vec<Changed> {
                 });
             }
         };
-    differ(
-        &mut out,
-        None,
-        "movie_matrix",
-        recorded.get("movie_matrix"),
-        now.get("movie_matrix"),
-    );
+    for field in MOVIE_FIELDS {
+        differ(&mut out, None, field, recorded.get(field), now.get(field));
+    }
     let tracks = |t: &Tree| match t.get("tracks") {
         Some(Tree::List(l)) => l.clone(),
         _ => Vec::new(),
@@ -708,6 +876,10 @@ fn compare(recorded: &Tree, now: &Tree) -> Vec<Changed> {
             }
         }
         for field in names {
+            if newer && !TRACK_FIELDS.contains(&field) {
+                passed_over = true;
+                continue;
+            }
             differ(
                 &mut out,
                 Some(&track),
@@ -717,19 +889,20 @@ fn compare(recorded: &Tree, now: &Tree) -> Vec<Changed> {
             );
         }
     }
-    out
+    (out, passed_over)
 }
 
 /// The record of the matched entry, if it may be used with the file as just
 /// read. `Ok(None)`: the entry has none. The match itself is the first check
 /// (only [`Manifest::match_entry`] gives a [`SameFile`]); the others follow in
-/// order and the first failure is returned. Nothing is changed.
+/// order and the first failure is returned. A match that is no longer good for
+/// this manifest is an error ([`NotApplied::Entry`]). Nothing is changed.
 pub fn read_record(
     manifest: &Manifest,
     at: &SameFile,
     file: &FileFacts<'_>,
 ) -> Result<Option<Reading>, NotApplied> {
-    let Some(held) = section(manifest, at) else {
+    let Some(held) = manifest.matched_extension(at, PRESENTATION_KEY)? else {
         return Ok(None);
     };
     let minor = understood(held).ok_or(NotApplied::VersionUnknown)?;
@@ -773,8 +946,16 @@ pub fn read_record(
         }
     }
 
+    let ids = record.mapping.iter().map(|m| (&m.track, Some(&m.id)));
+    if let Some(track) = shared_track(ids) {
+        return Err(NotApplied::TrackShared {
+            track: track.clone(),
+        });
+    }
+
     // The file's own values are still those written against.
-    let changed = compare(&record.written_against, &written_against(file, &found));
+    let now = written_against(file, &found);
+    let (changed, passed_over) = compare(&record.written_against, &now, minor > RECORD_MINOR);
     if !changed.is_empty() {
         return Err(NotApplied::OutOfDate(changed));
     }
@@ -785,8 +966,12 @@ pub fn read_record(
     }
     let unknown_members = matches!(held, Tree::Object(m)
         if m.iter().any(|(n, _)| !MEMBERS.contains(&n.as_str())));
-    if unknown_members || has_unknown_fields(&record.document) {
+    if unknown_members || passed_over || has_unknown_fields(&record.document) {
         notes.push(Note::UnknownFieldsIgnored);
+    }
+    let left = track_count(file).saturating_sub(found.len());
+    if left > 0 {
+        notes.push(Note::TracksNotDescribed(left));
     }
     for (m, (_, one)) in record.mapping.iter().zip(&found) {
         if let (Some(recorded), Some(now)) = (m.stream_index_seen, one.stream_index) {
@@ -850,33 +1035,70 @@ fn dropped(plan: &OutputPlan) -> BTreeSet<&TrackId> {
 }
 
 /// Takes `gone` out of the document, with everything that depends on them.
-fn remove_tracks(doc: &mut VideoPresentation, gone: &BTreeSet<&TrackId>) {
-    if gone.is_empty() {
-        return;
+/// Part of a layout is never left to pass for the whole: a composition goes
+/// when any of its views does or when the plan did not carry it whole, and so
+/// does a group the planner drops.
+fn remove_tracks(doc: &mut VideoPresentation, plan: &OutputPlan, gone: &BTreeSet<&TrackId>) {
+    let mut dropped_groups = BTreeSet::new();
+    let mut dropped_companions = BTreeSet::new();
+    let mut not_whole = BTreeSet::new();
+    for p in &plan.items {
+        let Disposition::Dropped(code) = p.disposition else {
+            continue;
+        };
+        let group_goes = matches!(
+            code,
+            LossCode::NamesMissingTrack | LossCode::LayoutFlattened
+        );
+        match &p.item {
+            ItemRef::AlternateGroup(g) if group_goes => {
+                dropped_groups.insert(g);
+            }
+            ItemRef::CompanionGroup(g) if group_goes => {
+                dropped_companions.insert(g);
+            }
+            ItemRef::Composition(c)
+                if matches!(
+                    code,
+                    LossCode::NamesMissingTrack | LossCode::CompositionLeftOut
+                ) =>
+            {
+                not_whole.insert(c);
+            }
+            _ => {}
+        }
     }
     doc.tracks.retain(|t| !gone.contains(&t.id));
     doc.companion_tracks.retain(|t| !gone.contains(&t.id));
     let mut lost_groups = BTreeSet::new();
-    for groups in [&mut doc.alternate_groups, &mut doc.companion_groups] {
-        for g in groups.iter_mut() {
+    for (groups, dropped) in [
+        (&mut doc.alternate_groups, &dropped_groups),
+        (&mut doc.companion_groups, &dropped_companions),
+    ] {
+        groups.retain_mut(|g| {
+            let had = g.members.len();
             g.members.retain(|m| !gone.contains(m));
             if g.default.as_ref().is_some_and(|d| gone.contains(d)) {
                 g.default = None;
             }
-            if g.members.is_empty() {
+            // As the planner: one member left of more is no choice.
+            let goes = dropped.contains(&g.id)
+                || g.members.is_empty()
+                || (g.members.len() < had && g.members.len() <= 1);
+            if goes {
                 lost_groups.insert(g.id.clone());
             }
-        }
-        groups.retain(|g| !g.members.is_empty());
-    }
-    for c in &mut doc.compositions {
-        c.views.retain(|v| match &v.source {
-            ViewSource::Track(t) => !gone.contains(t),
-            ViewSource::AlternateGroup(g) => !lost_groups.contains(g),
-            _ => true,
+            !goes
         });
     }
-    doc.compositions.retain(|c| !c.views.is_empty());
+    doc.compositions.retain(|c| {
+        !not_whole.contains(&c.id)
+            && c.views.iter().all(|v| match &v.source {
+                ViewSource::Track(t) => !gone.contains(t),
+                ViewSource::AlternateGroup(g) => !lost_groups.contains(g),
+                _ => true,
+            })
+    });
     let compositions = &doc.compositions;
     if (doc.default_composition.as_ref()).is_some_and(|d| !compositions.iter().any(|c| c.id == *d))
     {
@@ -899,29 +1121,43 @@ fn remove_tracks(doc: &mut VideoPresentation, gone: &BTreeSet<&TrackId>) {
     });
 }
 
-/// Where each planned thing lives in the output.
-fn status(plan: &OutputPlan, gone: &BTreeSet<&TrackId>) -> Result<Vec<Tree>, RecordError> {
+/// Where each planned thing lives in the output: what `document` still holds
+/// and the file does not is in the sidecar only; what it no longer holds is in
+/// `original` only.
+fn status(
+    plan: &OutputPlan,
+    document: &VideoPresentation,
+    links_kept: bool,
+) -> Result<Vec<Tree>, RecordError> {
+    let track = |t: &TrackId| tracks_of(document).any(|(id, ..)| id == t);
+    let composition = |c| document.compositions.iter().find(|x| &x.id == c);
     let mut out = Vec::new();
     for p in &plan.items {
-        let named = match &p.item {
-            ItemRef::Track(_)
-            | ItemRef::TimeMap(_)
-            | ItemRef::AlternateGroup(_)
-            | ItemRef::CompanionGroup(_)
-            | ItemRef::Composition(_) => true,
-            // These are named by position, which holds only if nothing went.
-            ItemRef::Schedule { .. } | ItemRef::Link(_) => gone.is_empty(),
-            _ => false,
+        let held = match &p.item {
+            ItemRef::Track(t) => track(t),
+            ItemRef::TimeMap(t) => document
+                .tracks
+                .iter()
+                .any(|x| &x.id == t && x.time_map.is_some()),
+            ItemRef::AlternateGroup(g) => document.alternate_groups.iter().any(|x| &x.id == g),
+            ItemRef::CompanionGroup(g) => document.companion_groups.iter().any(|x| &x.id == g),
+            ItemRef::Composition(c) => composition(c).is_some(),
+            ItemRef::Schedule {
+                composition: c,
+                view,
+            } => composition(c)
+                .and_then(|c| c.views.get(*view))
+                .is_some_and(|v| v.shown.is_some()),
+            // Named by position, which holds only if no link went.
+            ItemRef::Link(_) if links_kept => true,
+            _ => continue,
         };
-        if !named {
-            continue;
-        }
         let state = match p.disposition {
-            Disposition::CopyNative => "native",
-            Disposition::CopyTranslated => "translated",
-            Disposition::KeptAsRecord => "sidecar_only",
-            Disposition::Dropped(_) | Disposition::NeedsReencode => "archival_only",
-            _ => "unsupported",
+            Disposition::CopyNative if held => "native",
+            Disposition::CopyTranslated if held => "translated",
+            _ if held => "sidecar_only",
+            Disposition::NotSupported => "unsupported",
+            _ => "archival_only",
         };
         out.push(Tree::Object(vec![
             ("item".into(), serde_tree(&p.item)?),
@@ -934,7 +1170,8 @@ fn status(plan: &OutputPlan, gone: &BTreeSet<&TrackId>) -> Result<Vec<Tree>, Rec
 /// The record of a job's output.
 ///
 /// Tracks the plan does not carry leave the document, with everything that
-/// depends on them; they stay in `original`, which comes from the source's
+/// depends on them, and so does any composition or group that would be left
+/// showing only part of itself; they stay in `original`, which comes from the source's
 /// record when it has one, else is made from the source document. Every other
 /// track takes its new identifier by [`rebind`] and must be in the output.
 pub fn derive_record(job: &Job<'_>) -> Result<Record, RecordError> {
@@ -942,11 +1179,13 @@ pub fn derive_record(job: &Job<'_>) -> Result<Record, RecordError> {
         Timeline::Unchanged => job.source.clone(),
         Timeline::Changed { corrected } => corrected.ok_or(RecordError::TimelineChanged)?.clone(),
     };
+    let links = document.links.len();
     let gone = dropped(job.plan);
-    remove_tracks(&mut document, &gone);
+    remove_tracks(&mut document, job.plan, &gone);
+    let links_kept = document.links.len() == links;
     let document = rebind(&document, job.new_ids)?;
     let mut record = Record::new(document, &job.output)?;
-    record.status = status(job.plan, &gone)?;
+    record.status = status(job.plan, &record.document, links_kept)?;
     record.original = match job.source_record.and_then(|r| r.original.clone()) {
         Some(original) => Some(original),
         None => Some(Tree::Object(vec![

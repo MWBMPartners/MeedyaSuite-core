@@ -1360,3 +1360,10 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `meedya_sidecar::presentation`, feature `presentation`: the record's shape, storing, reading with the six checks, and `derive_record` after a job. Decisions D-063 and D-064 written. PROVISIONAL.
 - Choices where the plan was silent: a newer **minor** record is never replaced (nested unknown members could not be kept); `status` omits label and unreadable items and writes no `part`; a track drawn into a flatten counts as dropped.
 - Measured on macOS: 1594 default, 2101 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-31 — step 11 review findings fixed (not yet re-reviewed)
+
+- Both reviews' must-fix findings on `meedya-sidecar` (entry lookup, partial layouts, unreadable documents, shared track IDs, timing, raw evidence) and the cheap ones; each with a test seen to fail when its fix was taken out.
+- Measured on macOS: 1594 default, 2114 `--all-features`, 0 failing.

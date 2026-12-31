@@ -521,11 +521,9 @@ fn a_dropped_track_leaves_the_document_and_stays_in_the_original() {
     })
     .unwrap();
     assert_eq!(record.document.tracks.len(), 1);
-    assert!(record
-        .document
-        .compositions
-        .iter()
-        .all(|c| c.views.len() == 1));
+    // A layout that lost a view is not offered as a layout.
+    assert!(record.document.compositions.is_empty());
+    assert!(record.document.default_composition.is_none());
     let original = record.original.unwrap();
     let held = original.get("document").unwrap().get("tracks").unwrap();
     assert!(matches!(held, Tree::List(l) if l.len() == 2));
@@ -549,4 +547,322 @@ fn a_job_that_changed_time_needs_a_corrected_document() {
     assert_eq!(error.code(), "timeline-changed");
     let corrected = Some(&first);
     assert!(derive_record(&job(Timeline::Changed { corrected })).is_ok());
+}
+
+/// The first entry's extension `key`, as text.
+fn held_text(m: &Manifest, key: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(&written(m)).unwrap();
+    v["entries"][0]["extensions"][key].to_string()
+}
+
+/// Entry 1 as `MEDIA` with `more`, and one with the same ID for other media.
+fn two_with_one_id(more: &str) -> (Manifest, MediaIdentity) {
+    let other = MEDIA
+        .replace("Clip.mkv", "Other.mkv")
+        .replace(r#""sizeBytes":1"#, r#""sizeBytes":2"#)
+        .replace(&"a".repeat(64), &"b".repeat(64));
+    let m = read(&manifest(
+        &[entry(1, MEDIA, more), entry(1, &other, "")],
+        "",
+    ))
+    .unwrap();
+    let print = Fingerprint {
+        algorithm: "sha256-ht4m".into(),
+        value: "b".repeat(64),
+    };
+    let id = MediaIdentity::new("Other.mkv", "matroska", 2, Some(0), print);
+    (m, id)
+}
+
+#[test]
+fn another_entrys_record_is_never_read_or_replaced() {
+    let file = mkv(&[(11, 1), (22, 1)]);
+    let facts = FileFacts::Matroska(&file);
+    let (first, at) = with_record(&facts, matroska_doc());
+    let record = Record::new(matroska_doc(), &facts).unwrap();
+    // Two entries with one ID: the second has no record of its own.
+    let held = held_text(&first, PRESENTATION_KEY);
+    let more = format!(r#","extensions":{{"{PRESENTATION_KEY}":{held}}}"#);
+    let (mut m, other) = two_with_one_id(&more);
+    let second = matched(&m, &other);
+    refused(&m, &second, &facts, "presentation-entry");
+    let error = embed_record(&mut m, &second, &record, &stamp()).unwrap_err();
+    assert_eq!(error.code(), "edit-refused");
+    // A match kept while the entry changed, and one whose entry went.
+    for (from, to) in [
+        (&"a".repeat(64), "c".repeat(64)),
+        (&entry_id(&first), "0".repeat(32)),
+    ] {
+        let m = read(&written(&first).replace(from, &to)).unwrap();
+        refused(&m, &at, &facts, "presentation-entry");
+    }
+    // A file that became read-only.
+    let text = written(&first).replace(r#""schemaVersion": "1.0""#, r#""schemaVersion": "2.0""#);
+    let m = read(&text).unwrap();
+    let error = read_record(&m, &at, &facts).unwrap_err();
+    assert_eq!(error.code(), "presentation-entry");
+}
+
+fn entry_id(m: &Manifest) -> String {
+    m.entries().next().unwrap().id().unwrap().to_owned()
+}
+
+#[test]
+fn a_document_of_a_newer_schema_is_not_replaced() {
+    let file = layout(&[(1, 0), (2, 1)]);
+    let facts = FileFacts::Mp4(&file);
+    let (m, _) = with_record(&facts, source());
+    let (mut m, at) = altered(&m, r#""schema_version": 1"#, r#""schema_version": 9"#);
+    let before = written(&m);
+    let record = Record::new(source(), &facts).unwrap();
+    let error = embed_record(&mut m, &at, &record, &stamp()).unwrap_err();
+    assert_eq!(error.code(), "newer-record");
+    assert_eq!(written(&m), before);
+}
+
+#[test]
+fn two_assets_cannot_share_a_track_of_the_file() {
+    let file = layout(&[(1, 0), (2, 0)]);
+    let facts = FileFacts::Mp4(&file);
+    let mut doc = translate_layout(AssetId::new("f").unwrap(), &file)
+        .unwrap()
+        .presentation;
+    doc.assets.push(Asset::new(AssetId::new("g").unwrap()));
+    doc.tracks[1].asset = AssetId::new("g").unwrap();
+    let (m, at) = with_record(&facts, doc.clone());
+    // On reading: both `document` and `mapping` give track 2 the number 1.
+    let text = written(&m).replace(r#""track_id": 2"#, r#""track_id": 1"#);
+    let bad = read(&text).unwrap();
+    refused(&bad, &at, &facts, "presentation-track-shared");
+    // On making, and on storing a record built by hand.
+    let mut record = Record::new(doc.clone(), &facts).unwrap();
+    doc.tracks[1].native_id = Some(NativeTrackId::Mp4 { track_id: 1 });
+    let error = Record::new(doc, &facts).unwrap_err();
+    assert_eq!(error.code(), "track-not-in-file");
+    record.mapping[1].id = record.mapping[0].id.clone();
+    let (mut m, at) = blank();
+    let error = embed_record(&mut m, &at, &record, &stamp()).unwrap_err();
+    assert_eq!(error.code(), "track-not-in-file");
+}
+
+/// `mp4` with one video track that has an edit list starting at `media_time`,
+/// in a movie of `timescale` ticks a second.
+fn timed(timescale: u32, media_time: u32) -> Mp4Layout {
+    let mut elst = vec![0, 0, 0, 0];
+    elst.extend(1u32.to_be_bytes());
+    elst.extend(1000u32.to_be_bytes());
+    elst.extend(media_time.to_be_bytes());
+    elst.extend(0x0001_0000u32.to_be_bytes());
+    let plain = trak(1, 0, b"vide");
+    let edts = bx(b"edts", &bx(b"elst", &elst));
+    let track = bx(b"trak", &[&plain[8..], &edts].concat());
+    let mut mvhd = vec![0; 12];
+    mvhd.extend(timescale.to_be_bytes());
+    mvhd.extend([0; 20]);
+    mvhd.extend(mat());
+    mvhd.extend([0; 28]);
+    let moov = [bx(b"mvhd", &mvhd), track].concat();
+    let file = [bx(b"ftyp", b"isom\0\0\x02\0"), bx(b"moov", &moov)].concat();
+    read_layout(&file).unwrap()
+}
+
+#[test]
+fn a_change_of_timing_is_out_of_date() {
+    let file = timed(1000, 0);
+    let doc = translate_layout(AssetId::new("f").unwrap(), &file)
+        .unwrap()
+        .presentation;
+    let (m, at) = with_record(&FileFacts::Mp4(&file), doc);
+    assert!(read_record(&m, &at, &FileFacts::Mp4(&file)).is_ok());
+    for (changed, field) in [
+        (timed(1000, 100), "edit_list"),
+        (timed(600, 0), "movie_timescale"),
+    ] {
+        match read_record(&m, &at, &FileFacts::Mp4(&changed)) {
+            Err(NotApplied::OutOfDate(found)) => assert_eq!(found[0].field, field),
+            other => panic!("{field}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn evidence_is_the_output_files_not_the_sources() {
+    let file = layout(&[(1, 0), (2, 1)]);
+    let mut doc = source();
+    doc.tracks[0].raw = vec![RawField::new("FlagEnabled", "0")];
+    let record = Record::new(doc, &FileFacts::Mp4(&file)).unwrap();
+    assert!(record.document.tracks[0].raw.is_empty());
+    let out = mkv(&[(11, 1), (22, 1)]);
+    let mut doc = matroska_doc();
+    doc.tracks[0].raw = vec![RawField::new("FlagEnabled", "0")];
+    let record = Record::new(doc, &FileFacts::Matroska(&out)).unwrap();
+    let raw = &record.document.tracks[0].raw;
+    assert!(raw.iter().any(|r| r.name == "TrackNumber"), "{raw:?}");
+    assert!(raw.iter().all(|r| r.name != "FlagEnabled"), "{raw:?}");
+}
+
+#[test]
+fn a_newer_minor_may_record_more_and_is_written_as_ours() {
+    let file = layout(&[(1, 0), (2, 1)]);
+    let facts = FileFacts::Mp4(&file);
+    let (m, _) = with_record(&facts, source());
+    let text = written(&m)
+        .replace(r#""minor": 0"#, r#""minor": 1"#)
+        .replace(r#""layer": 1"#, r#""layer": 1, "volume": 256"#);
+    let m = read(&text).unwrap();
+    let at = matched(&m, &identity());
+    let got = read_record(&m, &at, &facts).unwrap().unwrap();
+    assert_eq!(got.notes, [Note::NewerMinor(1), Note::UnknownFieldsIgnored]);
+    let (mut other, at) = blank();
+    embed_record(&mut other, &at, &got.record, &stamp()).unwrap();
+    assert_eq!(section(&other).get("minor"), Some(&Tree::Int(0)));
+}
+
+#[test]
+fn a_track_the_record_does_not_describe_is_reported() {
+    let file = mkv(&[(11, 1), (22, 1)]);
+    let (m, at) = with_record(&FileFacts::Matroska(&file), matroska_doc());
+    let more = mkv(&[(11, 1), (22, 1), (33, 2)]);
+    let got = read_record(&m, &at, &FileFacts::Matroska(&more))
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.notes, [Note::TracksNotDescribed(1)]);
+}
+
+/// Two pictures, one inset on the other, and nothing else.
+fn inset() -> VideoPresentation {
+    let mut doc = source();
+    let n = |n| Rational::new(n, 1).unwrap();
+    let rect = |x, y, w, h| Rect::new(n(x), n(y), n(w), n(h));
+    doc.compositions = vec![Composition::new(
+        CompositionId::new("pip").unwrap(),
+        Provenance::Meedya,
+        Canvas::new(n(1920), n(1080)),
+        vec![
+            View::new(ViewSource::Track(tid("track-1")), rect(0, 0, 1920, 1080)),
+            View::new(ViewSource::Track(tid("track-2")), rect(1440, 810, 480, 270)),
+        ],
+    )];
+    doc.default_composition = Some(CompositionId::new("pip").unwrap());
+    doc.alternate_groups.clear();
+    doc
+}
+
+fn states(record: &Record, kind: &str) -> Vec<String> {
+    let of_kind = record.status.iter().filter(|s| {
+        let item = s.get("item").unwrap();
+        matches!(item, Tree::Object(m) if m.iter().any(|(n, _)| n == kind))
+    });
+    of_kind
+        .map(|s| match s.get("state") {
+            Some(Tree::Text(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// `doc` to Matroska with the tracks in `out` left out.
+fn to_matroska(doc: &VideoPresentation, out: &[&str]) -> Record {
+    let all = [("track-1", 11), ("track-2", 22)];
+    let kept: Vec<_> = all.iter().filter(|(t, _)| !out.contains(t)).collect();
+    let file = mkv(&kept.iter().map(|(_, u)| (*u, 1)).collect::<Vec<_>>());
+    let ids: Vec<_> = kept
+        .iter()
+        .map(|(t, u)| NewTrackId::new(tid(t), TrackKind::Video, uid(*u)))
+        .collect();
+    derive_record(&Job {
+        source: doc,
+        source_record: None,
+        output: FileFacts::Matroska(&file),
+        plan: &plan(doc, Container::Mp4, Container::Matroska, out),
+        new_ids: &ids,
+        timeline: Timeline::Unchanged,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_layout_kept_only_here_is_sidecar_only() {
+    let record = to_matroska(&inset(), &[]);
+    assert_eq!(record.document.compositions.len(), 1);
+    assert_eq!(states(&record, "composition"), ["sidecar_only"]);
+}
+
+#[test]
+fn a_layout_or_group_that_lost_a_track_is_removed() {
+    let record = to_matroska(&inset(), &["track-1"]);
+    assert!(record.document.compositions.is_empty());
+    assert!(record.document.default_composition.is_none());
+    assert_eq!(states(&record, "composition"), ["archival_only"]);
+    let mut doc = inset();
+    doc.compositions.clear();
+    doc.default_composition = None;
+    doc.alternate_groups.push(AlternateGroup::new(
+        GroupId::new("g").unwrap(),
+        Provenance::Meedya,
+        vec![tid("track-1"), tid("track-2")],
+    ));
+    let record = to_matroska(&doc, &["track-1"]);
+    assert!(record.document.alternate_groups.is_empty());
+    assert_eq!(states(&record, "alternate_group"), ["archival_only"]);
+}
+
+#[test]
+fn a_layout_the_plan_did_not_make_goes_by_its_own_views() {
+    // A corrected document may hold what the plan never saw.
+    let mut planned = inset();
+    planned.compositions.clear();
+    planned.default_composition = None;
+    let mut corrected = inset();
+    corrected.alternate_groups.push(AlternateGroup::new(
+        GroupId::new("g").unwrap(),
+        Provenance::Meedya,
+        vec![tid("track-1"), tid("track-2")],
+    ));
+    let out = mkv(&[(22, 1)]);
+    let ids = [NewTrackId::new(tid("track-2"), TrackKind::Video, uid(22))];
+    let record = derive_record(&Job {
+        source: &planned,
+        source_record: None,
+        output: FileFacts::Matroska(&out),
+        plan: &plan(&planned, Container::Mp4, Container::Matroska, &["track-1"]),
+        new_ids: &ids,
+        timeline: Timeline::Changed {
+            corrected: Some(&corrected),
+        },
+    })
+    .unwrap();
+    assert!(record.document.compositions.is_empty());
+    assert!(record.document.default_composition.is_none());
+    assert!(record.document.alternate_groups.is_empty());
+}
+
+#[test]
+fn a_layout_the_plan_leaves_out_is_removed_though_every_track_stays() {
+    let doc = inset();
+    let mut options = OutputOptions::new();
+    options.mode = OutputMode::AlternatesOnly;
+    let allowed = LossCode::ALL.into_iter().filter(|c| c.can_be_allowed());
+    options.loss_policy = LossPolicy::Allow(allowed.collect());
+    let plan = plan_output(
+        &doc,
+        &SourceFacts::new(Container::Mp4),
+        &Target::new(Container::Matroska),
+        &options,
+    )
+    .unwrap();
+    let out = mkv(&[(11, 1), (22, 1)]);
+    let record = derive_record(&Job {
+        source: &doc,
+        source_record: None,
+        output: FileFacts::Matroska(&out),
+        plan: &plan,
+        new_ids: &new_ids([uid(11), uid(22)]),
+        timeline: Timeline::Unchanged,
+    })
+    .unwrap();
+    assert_eq!(record.document.tracks.len(), 2);
+    assert!(record.document.compositions.is_empty());
+    assert!(record.document.default_composition.is_none());
+    assert_eq!(states(&record, "composition"), ["archival_only"]);
 }

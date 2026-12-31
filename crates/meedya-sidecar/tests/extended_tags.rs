@@ -224,3 +224,59 @@ fn the_codes_are_fixed() {
         ]
     );
 }
+
+#[test]
+fn another_entrys_tags_are_never_read_or_counted() {
+    let (mut first, at) = matched();
+    let given = old(tags(128.5, EnergyValue::Mik(7)), 1);
+    carry_extended_tags(&mut first, &at, &given, &stamp()).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&written(&first)).unwrap();
+    let held = v["entries"][0]["extensions"][EXTENDED_TAGS_KEY].to_string();
+    let more = format!(r#","extensions":{{"{EXTENDED_TAGS_KEY}":{held}}}"#);
+    // A second entry with the same ID, for other media, with no tags.
+    let other = MEDIA
+        .replace("Clip.mkv", "Other.mkv")
+        .replace(r#""sizeBytes":1"#, r#""sizeBytes":2"#)
+        .replace(&"a".repeat(64), &"b".repeat(64));
+    let mut m = read(&manifest(
+        &[entry(1, MEDIA, &more), entry(1, &other, "")],
+        "",
+    ))
+    .unwrap();
+    let print = Fingerprint {
+        algorithm: "sha256-ht4m".into(),
+        value: "b".repeat(64),
+    };
+    let file = MediaIdentity::new("Other.mkv", "matroska", 2, Some(0), print);
+    let Match::SameFile(second) = m.match_entry(&file).result else {
+        panic!("no match");
+    };
+    let error = read_extended_tags(&m, &second).unwrap_err();
+    assert_eq!(error.code(), "edit-refused");
+    let error = carry_extended_tags(&mut m, &second, &given, &stamp()).unwrap_err();
+    assert_eq!(error.code(), "edit-refused");
+}
+
+#[test]
+fn a_whole_bpm_is_read_and_a_number_that_is_not_finite_is_refused() {
+    let read_tags = |name: &str, value: serde_json::Value| {
+        let mut held = serde_json::to_value(ExtendedTags::default()).unwrap();
+        held[name] = value;
+        let more =
+            format!(r#","extensions":{{"{EXTENDED_TAGS_KEY}":{{"version":1,"tags":{held}}}}}"#);
+        let m = read(&manifest(&[entry(1, MEDIA, &more)], "")).unwrap();
+        let at = matched().1;
+        read_extended_tags(&m, &at).map(Option::unwrap)
+    };
+    let tags = read_tags("bpm", serde_json::json!(128)).unwrap();
+    assert_eq!(tags.bpm, Some(128.0));
+    for (name, value) in [
+        ("bpm", serde_json::json!("NaN")),
+        ("bpm", serde_json::json!("inf")),
+        ("bpm", serde_json::json!("1e999")),
+        ("energy", serde_json::json!({"Serato": "-inf"})),
+    ] {
+        let error = read_tags(name, value.clone()).unwrap_err();
+        assert_eq!(error.code(), "not-finite", "{value}");
+    }
+}

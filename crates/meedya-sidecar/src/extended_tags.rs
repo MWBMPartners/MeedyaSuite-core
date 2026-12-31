@@ -88,7 +88,7 @@ pub fn carry_extended_tags(
     stamp: &Stamp,
 ) -> Result<Carried, ExtendedTagsError> {
     let digest = hex(&old.sha256);
-    if let Some(held) = section(manifest, at) {
+    if let Some(held) = manifest.matched_extension(at, EXTENDED_TAGS_KEY)? {
         return match held.get("carriedFrom").and_then(|c| c.get("sha256")) {
             Some(Tree::Text(held)) if *held == digest => Ok(Carried::Already),
             _ => Err(ExtendedTagsError::AlreadyHoldsOther),
@@ -117,7 +117,7 @@ pub fn read_extended_tags(
     manifest: &Manifest,
     at: &SameFile,
 ) -> Result<Option<ExtendedTags>, ExtendedTagsError> {
-    let Some(held) = section(manifest, at) else {
+    let Some(held) = manifest.matched_extension(at, EXTENDED_TAGS_KEY)? else {
         return Ok(None);
     };
     match held.get("version") {
@@ -127,15 +127,6 @@ pub fn read_extended_tags(
     }
     let tags = held.get("tags").ok_or_else(|| malformed("no tags"))?;
     from_tree(tags).map(Some)
-}
-
-fn section<'a>(manifest: &'a Manifest, at: &SameFile) -> Option<&'a Tree> {
-    manifest
-        .entries()
-        .find(|e| e.id() == Some(at.id().as_str()))?
-        .tree()
-        .get("extensions")?
-        .get(EXTENDED_TAGS_KEY)
 }
 
 fn malformed(why: impl Into<String>) -> ExtendedTagsError {
@@ -217,20 +208,26 @@ fn convert(value: Value) -> Result<Tree, ExtendedTagsError> {
     })
 }
 
-/// Takes the text at `pointer` out, leaving 0, and returns the number.
-fn number<T: std::str::FromStr>(
+/// Takes the number at `pointer` out, written as text or as a number, leaving
+/// 0, and returns it. NaN and the infinities are refused.
+fn number<T: std::str::FromStr + Copy + Into<f64>>(
     value: &mut Value,
     pointer: &str,
 ) -> Result<Option<T>, ExtendedTagsError> {
     let text = match value.pointer(pointer) {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(s)) => s.clone(),
-        // A whole-number energy stays as it is.
+        Some(Value::Number(n)) => n.to_string(),
+        // Anything else is refused when the tags are read.
         Some(_) => return Ok(None),
     };
-    let number = text
+    let number: T = text
         .parse()
         .map_err(|_| malformed(format!("{pointer} is not a number")))?;
+    if !number.into().is_finite() {
+        let field = pointer.to_owned();
+        return Err(ExtendedTagsError::NotFinite { field });
+    }
     set(value, pointer, Value::from(0))?;
     Ok(Some(number))
 }

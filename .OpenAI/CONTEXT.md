@@ -32,7 +32,7 @@ use it as a code dependency. Its contract with those apps is [`docs/API.md`](../
 `.claude/HANDOFF.md` §0.
 - Issue #140 step 7 (2026-12-30): `meedya-sidecar` feature `files` loads, saves and checks a sidecar (D-060). Built; review findings fixed, not yet re-reviewed (data-loss risk).
 - Issue #140 step 9, old-file part (2026-12-30): `.meedya.json` is read only and can be carried into a sidecar entry (`meedya-sidecar` feature `extended-tags`, D-062). Built; not yet reviewed.
-- Plan step 11 (2026-12-31): `meedya-sidecar` feature `presentation` stores, reads and carries the layout record (PROVISIONAL; D-063, D-064). Built; not yet reviewed.
+- Plan step 11 (2026-12-31): `meedya-sidecar` feature `presentation` stores, reads and carries the layout record (PROVISIONAL; D-063, D-064). Built; review findings fixed, not yet re-reviewed.
 - Issue #140 step 6 (2026-12-30, branch `work/140-lane-companion`): new `meedya-metadata::companion`,
   safe reading and writing of the file beside a media file. Built; review findings fixed, not yet re-reviewed (data-loss risk).
 

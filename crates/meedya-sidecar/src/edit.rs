@@ -802,6 +802,23 @@ impl Manifest {
         Ok(i)
     }
 
+    /// The extension `key` of the matched entry, for reading. The entry is
+    /// found by the same checks as before an edit, so a match that is no
+    /// longer good is an error and never "there is none".
+    #[cfg(any(feature = "extended-tags", feature = "presentation"))]
+    pub(crate) fn matched_extension(
+        &self,
+        at: &SameFile,
+        key: &str,
+    ) -> Result<Option<&Tree>, EditError> {
+        if let ReadState::ReadOnly(reason) = self.state {
+            return Err(EditError::ReadOnly(reason));
+        }
+        let i = self.position(at)?;
+        let entry = self.entries().nth(i).ok_or(EditError::NoSuchEntry)?;
+        Ok(entry.tree().get("extensions").and_then(|e| e.get(key)))
+    }
+
     /// Refuses when an entry other than the one at `except` is for `media`.
     fn only_description(
         &self,
