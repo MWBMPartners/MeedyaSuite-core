@@ -65,6 +65,10 @@ fn mat() -> Vec<u8> {
 }
 
 fn trak(t: &T) -> Vec<u8> {
+    trak_naming(t, &t.fallback.into_iter().collect::<Vec<_>>())
+}
+
+fn trak_naming(t: &T, fallbacks: &[u32]) -> Vec<u8> {
     let mut h = vec![0, 0, 0, t.flags];
     h.extend([0; 8]);
     h.extend(t.id.to_be_bytes());
@@ -89,8 +93,9 @@ fn trak(t: &T) -> Vec<u8> {
     hdlr.extend([0; 13]);
     let mdia = bx(b"mdia", &[bx(b"mdhd", &mdhd), bx(b"hdlr", &hdlr)].concat());
     let mut parts = vec![bx(b"tkhd", &h)];
-    if let Some(to) = t.fallback {
-        parts.push(bx(b"tref", &bx(b"fall", &to.to_be_bytes())));
+    if !fallbacks.is_empty() {
+        let ids: Vec<u8> = fallbacks.iter().flat_map(|i| i.to_be_bytes()).collect();
+        parts.push(bx(b"tref", &bx(b"fall", &ids)));
     }
     if let Some(rate) = t.speed {
         let mut elst = vec![0, 0, 0, 0, 0, 0, 0, 1];
@@ -105,6 +110,10 @@ fn trak(t: &T) -> Vec<u8> {
 }
 
 fn mp4(tracks: &[T]) -> Mp4Layout {
+    mp4_of(tracks.iter().map(trak))
+}
+
+fn mp4_of(traks: impl Iterator<Item = Vec<u8>>) -> Mp4Layout {
     let mut mvhd = vec![0; 12];
     mvhd.extend(1000u32.to_be_bytes());
     mvhd.extend(10_000u32.to_be_bytes());
@@ -112,8 +121,8 @@ fn mp4(tracks: &[T]) -> Mp4Layout {
     mvhd.extend(mat());
     mvhd.extend([0; 28]);
     let mut moov = bx(b"mvhd", &mvhd);
-    for t in tracks {
-        moov.extend(trak(t));
+    for t in traks {
+        moov.extend(t);
     }
     let mut ftyp = b"isom\0\0\x02\0".to_vec();
     ftyp.extend_from_slice(b"isommp41");
@@ -658,10 +667,14 @@ fn a_composition_kept_for_reference_is_not_compared_or_replaced() {
     doc.default_composition = None;
     let out = compare(&layout, doc.clone());
     assert!(out.differences().is_empty(), "{:?}", out.differences());
-    let used = out.effective(false);
-    assert_eq!(used.compositions[0], doc.compositions[0]);
-    assert_eq!(used.compositions[1].id, cid("file-layout-file"));
-    assert_eq!(used.default_composition, Some(cid("file-layout-file")));
+    // It is in neither view, and its name is not given to another layout.
+    for prefer in [false, true] {
+        let used = out.effective(prefer);
+        assert_eq!(used.compositions.len(), 1);
+        assert_eq!(used.compositions[0].id, cid("file-layout-file"));
+        assert_eq!(used.default_composition, Some(cid("file-layout-file")));
+        assert!(out.left_out(prefer).is_empty());
+    }
 }
 
 #[test]
@@ -1049,4 +1062,373 @@ fn an_identifier_is_never_taken_twice_when_none_is_left() {
     let record = Record::new(doc, &file).unwrap();
     let why = compare_with_file(&record, &file).unwrap_err();
     assert_eq!(why.code(), "presentation-document-refused");
+}
+
+/// Compares, and checks that both views hold only the file's own layout and no
+/// word is said about what is kept for reference.
+fn silent(layout: &Mp4Layout, doc: VideoPresentation) {
+    let out = compare(layout, doc);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    let file = said_by(layout);
+    for prefer in [false, true] {
+        let used = out.effective(prefer);
+        assert!(out.left_out(prefer).is_empty());
+        assert_eq!(used.compositions, file.compositions);
+        assert_eq!(used.default_composition, file.default_composition);
+        assert_eq!(used.links, file.links);
+        assert_eq!(used.alternate_groups, file.alternate_groups);
+    }
+}
+
+#[test]
+fn a_group_or_link_kept_for_reference_is_in_neither_view() {
+    let layout = mp4(&[video(1), video(2)]);
+    for provenance in [Provenance::Archival, Provenance::Unknown] {
+        let mut doc = said_by(&layout);
+        doc.alternate_groups = vec![AlternateGroup::new(
+            gid("old"),
+            provenance,
+            vec![tid("track-1"), tid("track-2")],
+        )];
+        doc.compositions.clear();
+        doc.default_composition = None;
+        silent(&layout, doc);
+    }
+
+    let stand_in = T {
+        fallback: Some(3),
+        ..sound(2)
+    };
+    let layout = mp4(&[video(1), stand_in, sound(3)]);
+    let mut doc = said_by(&layout);
+    doc.links[0].provenance = Provenance::Archival;
+    silent(&layout, doc.clone());
+    let LinkTarget::Track(to) = doc.links[0].to.clone() else {
+        panic!("{:?}", doc.links)
+    };
+    let from = std::mem::replace(&mut doc.links[0].from, to);
+    doc.links[0].to = LinkTarget::Track(from);
+    silent(&layout, doc);
+}
+
+#[test]
+fn a_time_map_kept_for_reference_fills_nothing() {
+    let layout = mkv_many(&[(1, 1, vec![])]);
+    let mut doc = mkv_said(&layout);
+    let mut map = said_by(&mp4(&[video(1)])).tracks[0]
+        .time_map
+        .clone()
+        .unwrap();
+    map.provenance = Provenance::Archival;
+    doc.tracks[0].time_map = Some(map);
+    let out = mkv_compare(&layout, doc);
+    for prefer in [false, true] {
+        assert_eq!(out.effective(prefer).tracks[0].time_map, None);
+    }
+}
+
+#[test]
+fn what_is_in_use_but_rests_on_what_is_not_is_left_out_and_said() {
+    // A composition showing a group kept only for reference.
+    let layout = mp4(&[video(1), video(2)]);
+    let mut doc = said_by(&layout);
+    doc.alternate_groups = vec![AlternateGroup::new(
+        gid("old"),
+        Provenance::Archival,
+        vec![tid("track-1"), tid("track-2")],
+    )];
+    doc.compositions[0].views.truncate(1);
+    doc.compositions[0].views[0].source = ViewSource::AlternateGroup(gid("old"));
+    let out = compare(&layout, doc);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    for prefer in [false, true] {
+        assert_eq!(
+            out.left_out(prefer),
+            [LeftOut::Composition(cid("file-layout"))]
+        );
+        let used = out.effective(prefer);
+        assert_eq!(used.compositions[0].id, cid("file-layout-file"));
+    }
+
+    // A link to a composition kept only for reference.
+    let layout = mp4(&[video(1), video(2), sound(3)]);
+    let mut doc = said_by(&layout);
+    doc.compositions[0].provenance = Provenance::Archival;
+    doc.default_composition = None;
+    doc.links.push(Link::new(
+        tid("track-3"),
+        LinkTarget::Composition(cid("file-layout")),
+        LinkKind::SoundFor,
+        Provenance::Meedya,
+    ));
+    let out = compare(&layout, doc);
+    for prefer in [false, true] {
+        assert_eq!(out.left_out(prefer), [LeftOut::Link(tid("track-3"))]);
+        assert!(out.effective(prefer).links.is_empty());
+    }
+}
+
+#[test]
+fn a_hybrid_default_kept_for_reference_is_no_difference() {
+    let (layout, mut doc) = hybrid(2);
+    let mut old = doc.compositions[0].clone();
+    old.id = cid("old");
+    old.provenance = Provenance::Archival;
+    old.views.truncate(1);
+    old.views[0].source = ViewSource::Track(tid("track-1"));
+    doc.compositions.push(old);
+    doc.default_composition = Some(cid("old"));
+    let out = compare(&layout, doc);
+    assert!(out.differences().is_empty(), "{:?}", out.differences());
+    assert_eq!(out.either_or(), Some(&cid("pip")));
+    assert_eq!(out.effective(true).default_composition, Some(cid("pip")));
+}
+
+#[test]
+fn an_mp4_picture_the_reader_does_not_show_makes_no_hybrid() {
+    let only = |id, flags| T { flags, ..video(id) };
+    let layout = mp4(&[only(1, 1), only(2, 2), only(3, 2)]);
+    let (_, hybrid) = hybrid(2);
+    let mut doc = said_by(&layout);
+    doc.compositions = hybrid.compositions.clone();
+    doc.default_composition = hybrid.default_composition.clone();
+    doc.links = hybrid.links.clone();
+    assert_eq!(compare(&layout, doc).either_or(), None);
+}
+
+#[test]
+fn a_hybrid_with_two_alternatives_is_no_exception() {
+    let off = |id| T {
+        flags: 2,
+        ..video(id)
+    };
+    let layout = mp4(&[video(1), off(2), off(3), off(4), off(5)]);
+    let (_, hybrid) = hybrid(2);
+    let mut doc = said_by(&layout);
+    let mut second = hybrid.compositions[0].clone();
+    second.id = cid("pip2");
+    second.views[0].source = ViewSource::Track(tid("track-4"));
+    second.views[1].source = ViewSource::Track(tid("track-5"));
+    doc.compositions = vec![hybrid.compositions[0].clone(), second];
+    doc.default_composition = Some(cid("pip"));
+    doc.links = hybrid.links.clone();
+    let mut other = doc.links[0].clone();
+    other.to = LinkTarget::Composition(cid("pip2"));
+    doc.links.push(other);
+    let out = compare(&layout, doc);
+    assert_eq!(out.either_or(), None);
+    assert!(!out.differences().is_empty());
+}
+
+#[test]
+fn the_hybrid_default_is_judged_by_the_picture_that_is_shown() {
+    let off = |id| T {
+        flags: 2,
+        ..video(id)
+    };
+    let layout = mp4(&[video(1), off(2), off(3), off(4)]);
+    let (_, hybrid) = hybrid(2);
+    let mut doc = said_by(&layout);
+    let mut both = hybrid.compositions[0].clone();
+    both.id = cid("both");
+    both.views[1].source = ViewSource::Track(tid("track-1"));
+    doc.compositions = vec![hybrid.compositions[0].clone(), both];
+    doc.default_composition = Some(cid("both"));
+    // Another track, switched off, also stands in, and is listed first.
+    let mut first = hybrid.links[0].clone();
+    first.from = tid("track-4");
+    doc.links = vec![first, hybrid.links[0].clone()];
+    let out = compare(&layout, doc);
+    assert_eq!(out.either_or(), Some(&cid("pip")));
+    for prefer in [false, true] {
+        assert_eq!(out.effective(prefer).default_composition, Some(cid("pip")));
+        assert!(out
+            .left_out(prefer)
+            .contains(&LeftOut::Composition(cid("both"))));
+    }
+}
+
+#[test]
+fn links_to_a_rejected_alternative_never_move_to_the_files_layout() {
+    let grouped = |id| T {
+        group: 1,
+        flags: 2,
+        ..video(id)
+    };
+    let layout = mp4(&[video(1), grouped(2), grouped(3), sound(4), sound(5)]);
+    let (_, hybrid) = hybrid(2);
+    let mut doc = said_by(&layout);
+    doc.alternate_groups.clear();
+    // The alternative has the name the file's own layout would take.
+    doc.compositions = hybrid.compositions.clone();
+    doc.compositions[0].id = cid("file-layout");
+    doc.default_composition = Some(cid("file-layout"));
+    doc.links = hybrid.links.clone();
+    doc.links[0].to = LinkTarget::Composition(cid("file-layout"));
+    for (from, to) in [
+        ("track-4", LinkTarget::Composition(cid("file-layout"))),
+        (
+            "track-5",
+            LinkTarget::View {
+                composition: cid("file-layout"),
+                source: ViewSource::Track(tid("track-2")),
+            },
+        ),
+    ] {
+        doc.links.push(Link::new(
+            tid(from),
+            to,
+            LinkKind::SoundFor,
+            Provenance::Meedya,
+        ));
+    }
+    let out = compare(&layout, doc);
+    assert_eq!(out.either_or(), None);
+    for prefer in [false, true] {
+        let used = out.effective(prefer);
+        assert_eq!(used.compositions[0].id, cid("file-layout-file"));
+        assert!(used.links.is_empty(), "{:?}", used.links);
+        for t in ["track-1", "track-4", "track-5"] {
+            assert!(out.left_out(prefer).contains(&LeftOut::Link(tid(t))));
+        }
+    }
+}
+
+#[test]
+fn a_matroska_picture_alone_enabled_is_shown_whatever_its_default_flag() {
+    let off = el(&[0xB9], &[0]);
+    let layout = mkv_many(&[(1, 1, el(&[0x88], &[0])), (2, 1, off.clone()), (3, 1, off)]);
+    let mut doc = mkv_said(&layout);
+    let (_, hybrid) = hybrid(2);
+    doc.compositions = hybrid.compositions.clone();
+    doc.default_composition = hybrid.default_composition.clone();
+    doc.links = hybrid.links.clone();
+    let out = mkv_compare(&layout, doc);
+    assert_eq!(out.either_or(), Some(&cid("pip")));
+}
+
+#[test]
+fn a_matroska_role_flag_of_0_keeps_that_role_and_no_other_out() {
+    for (flag, role) in [
+        (0xAA, Role::Forced),
+        (0xAB, Role::Sdh),
+        (0xAC, Role::AudioDescription),
+        (0xAD, Role::Other),
+        (0xAF, Role::Commentary),
+    ] {
+        let keep = if role == Role::Commentary {
+            Role::Sdh
+        } else {
+            Role::Commentary
+        };
+        // A subtitle track.
+        let layout = mkv_many(&[(1, 0x11, el(&[0x55, flag], &[0]))]);
+        for claimed in [vec![role], vec![role, keep]] {
+            let mut doc = mkv_said(&layout);
+            let held = doc.companion_tracks[0].labels.as_mut().unwrap();
+            held.roles = stated(claimed.clone());
+            let out = mkv_compare(&layout, doc);
+            assert_eq!(
+                groups_and_subjects(&out),
+                [(PropertyGroup::Labels, Subject::Track(tid("track-1")))],
+                "{role:?}"
+            );
+            let roles = |prefer| {
+                let l = labels(out.effective(prefer), "track-1");
+                l.roles.map(|r| r.value).unwrap_or_default()
+            };
+            assert_eq!(roles(false), claimed[1..], "{role:?}");
+            assert_eq!(roles(true), claimed, "{role:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rejected_link_names_only_the_links_in_its_way() {
+    // 32 sound tracks each naming 32 others: 1,024 links. The record holds
+    // every one the other way round.
+    let traks = std::iter::once(trak(&video(1))).chain((2..=65).map(|i| {
+        let named: Vec<u32> = if i <= 33 {
+            (34..=65).collect()
+        } else {
+            Vec::new()
+        };
+        trak_naming(&sound(i), &named)
+    }));
+    let layout = mp4_of(traks);
+    let mut doc = said_by(&layout);
+    assert_eq!(doc.links.len(), 1024);
+    let in_file = doc.links.clone();
+    for l in &mut doc.links {
+        let LinkTarget::Track(to) = l.to.clone() else {
+            panic!("{l:?}")
+        };
+        let from = std::mem::replace(&mut l.from, to);
+        *l = Link::new(
+            l.from.clone(),
+            LinkTarget::Track(from),
+            LinkKind::FallbackFor,
+            Provenance::Meedya,
+        );
+    }
+    let file = FileFacts::Mp4(&layout);
+    let record = Record::new(doc, &file).unwrap();
+    let out = compare_with_file(&record, &file).unwrap();
+    assert_eq!(out.differences().len(), 1024);
+    for d in out.differences() {
+        let Tree::List(named) = &d.file else {
+            panic!("{d:?}")
+        };
+        assert_eq!(named.len(), 1);
+    }
+    let used = &out.effective(false).links;
+    assert_eq!(used.len(), in_file.len());
+    assert!(in_file.iter().all(|l| used.contains(l)));
+}
+
+#[test]
+fn a_rejected_link_names_the_whole_chain_that_would_loop() {
+    let naming = |id, to| T {
+        fallback: Some(to),
+        ..sound(id)
+    };
+    let layout = mp4(&[video(1), naming(2, 3), naming(3, 4), sound(4)]);
+    let mut doc = said_by(&layout);
+    // The file: 3 stands in for 2, 4 for 3. The record: 2 for 4.
+    doc.links = vec![Link::new(
+        tid("track-2"),
+        LinkTarget::Track(tid("track-4")),
+        LinkKind::FallbackFor,
+        Provenance::Meedya,
+    )];
+    let out = compare(&layout, doc);
+    let [d] = out.differences() else {
+        panic!("{:?}", out.differences())
+    };
+    let Tree::List(named) = &d.file else {
+        panic!("{d:?}")
+    };
+    assert_eq!(named.len(), 2);
+}
+
+#[test]
+fn a_name_or_flag_that_could_not_be_read_is_told() {
+    for (element, code, value) in [
+        (el(&[0x53, 0x6E], &[0xFF, 0xFE]), "name_unreadable", None),
+        (el(&[0x53, 0x6E], &[b'a'; 2000]), "name_too_long", None),
+        (
+            el(&[0x55, 0xAA], &[2]),
+            "flag_out_of_range",
+            Some("FlagForced=2"),
+        ),
+    ] {
+        let layout = mkv(&[element]);
+        let out = mkv_compare(&layout, mkv_said(&layout));
+        let [note] = out.notes() else {
+            panic!("{code}: {:?}", out.notes())
+        };
+        assert_eq!(note.code, code);
+        assert_eq!(note.track, Some(tid("track-7")));
+        assert_eq!(note.value.as_deref(), value);
+    }
 }

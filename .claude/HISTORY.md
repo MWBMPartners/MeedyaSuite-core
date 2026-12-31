@@ -1389,3 +1389,7 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 - `meedya-sidecar` `compare` failed review; serious findings and the listed smaller ones fixed, each with a test that fails on 54b50f9. D-072 supersedes D-065 for labels.
 - Also fixed two findings rated serious that were not on the coordinator's list: a record-only group removing the file's layout, and a record's timing standing in for one the model cannot hold.
 - Measured on macOS: 1594 default, 2149 `--all-features`, 0 failing.
+
+## 2026-12-31 — step 12: second round of review fixes
+
+Simplified rather than special-cased: the record's reference-only groups, links, time maps and compositions are taken out once, before anything is compared (D-074). A hybrid is recognised only when one picture is shown and it stands in for one composition. A Matroska role flag of 0 states absence (D-073). A refused link's difference lists only the file's links in conflict (32 x 32 test). Three more reader notes are passed on. Measured on macOS: 1594 default / 2162 all features, 0 failing; meedya-sidecar 187. Lesson: judge "what takes part" at the door, not in every function that chooses.

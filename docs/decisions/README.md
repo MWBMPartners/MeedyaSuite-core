@@ -84,3 +84,5 @@ Checked for shape by `tools/audit-checks/check_decisions_recorded.py`.
 | D-070 | 2026-12-30 | [A companion file with more than one name is read but never written, and is never saved in two steps](070-companion-with-several-names-refused.md) | Current |
 | D-071 | 2026-12-30 | [An MP4/MOV file that marks no track is read by the "on" flag alone](071-files-that-mark-no-track-are-read-by-the-on-flag-alone.md) | Current |
 | D-072 | 2026-12-31 | [Each label is chosen on its own: the file wins what it states, the record fills the rest (applied from principles; owner may overrule)](072-each-label-is-chosen-on-its-own.md) | Current |
+| D-073 | 2026-12-31 | [A Matroska role flag written as 0 states that the role is absent (applied from principles; owner may overrule)](073-a-matroska-role-flag-of-0-states-the-role-is-absent.md) | Current |
+| D-074 | 2026-12-31 | [What a layout record keeps only for reference is in neither worked-out layout (applied from principles; owner may overrule)](074-what-a-record-keeps-only-for-reference-is-in-neither-view.md) | Current |

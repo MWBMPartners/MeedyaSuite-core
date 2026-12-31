@@ -17,26 +17,29 @@
 //!
 //! A value the file only has because the container's rules fill it in (a
 //! Matroska element that is absent) and a language of `und` do not count as
-//! stated. A record value kept only for reference (archival or unknown) never
-//! masks the file's.
+//! stated. A Matroska role flag written as 0 states that the role is absent.
+//! A record value kept only for reference (archival or unknown) never masks
+//! the file's, and a group, link, time map or composition kept only for
+//! reference is in neither effective layout and is never a difference: it
+//! stays in the record.
 //!
 //! **One exception** (the draft multiview standard's M18 and O6): in a hybrid
-//! file, where only a flattened picture is on and the record says it stands in
-//! for a composition of switched-off tracks, the record's "either this one or
-//! those" is not a disagreement ([`Comparison::either_or`]).
+//! file, where exactly one picture is shown and the record says it stands in
+//! for exactly one composition of switched-off tracks, the record's "either
+//! this one or those" is not a disagreement ([`Comparison::either_or`]).
 //!
 //! Nothing here changes the file, the record or the sidecar. Asking for the
 //! record to be preferred changes only the effective layout.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use meedya_composition::mkv_translate::{translate_matroska, MkvNote};
 use meedya_composition::mp4_links::{translate_layout_with_links, LinkNote};
 use meedya_composition::mp4_timing::TimeNotTranslated;
 use meedya_composition::{
     from_json, to_json, AlternateGroup, Asset, AssetId, Composition, CompositionId, GroupId, Link,
-    LinkKind, LinkTarget, NativeTrackId, RawField, Stated, TrackId, TrackLabels, VideoPresentation,
-    ViewSource,
+    LinkKind, LinkTarget, NativeTrackId, RawField, Role, Stated, TrackId, TrackLabels,
+    VideoPresentation, ViewSource,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -191,38 +194,97 @@ pub fn compare_with_file(record: &Record, file: &FileFacts<'_>) -> Result<Compar
         .map_err(|e| NotApplied::Document(e.to_string()))?;
     check_file(record, file)?;
 
-    let first = attempt(record, &record.document, file)?;
-    let Some(target) = first.either_or.clone() else {
-        return Ok(first);
-    };
-    let holds = |side: &Effective| {
-        let doc = &side.document;
-        doc.compositions.iter().any(|c| c.id == target)
-            && doc.links.iter().any(|l| stands_for(l, &target))
-    };
-    if holds(&first.file_first) && holds(&first.record_first) {
-        return Ok(first);
+    let (mut recorded, mut removed) = usable(&record.document);
+    let mut out = attempt(record, &recorded, file, true)?;
+    if let Some(target) = out.either_or.clone() {
+        let holds = |side: &Effective| {
+            let doc = &side.document;
+            doc.compositions.iter().any(|c| c.id == target)
+                && doc.links.iter().any(|l| stands_for(l, &target))
+        };
+        if !(holds(&out.file_first) && holds(&out.record_first)) {
+            // The alternative cannot be used with what the file states: it is
+            // left out, and the file's own picture is compared as any other.
+            // Its identifier stays taken, so nothing is made to mean another
+            // layout.
+            removed.extend(remove(&mut recorded, std::slice::from_ref(&target)));
+            out = attempt(record, &recorded, file, false)?;
+        }
     }
-    // The alternative cannot be used with what the file states: it is left
-    // out, and the file's own picture is compared as any other.
-    let mut without = record.document.clone();
-    without.compositions.retain(|c| c.id != target);
-    let from: Vec<TrackId> = (without.links.iter())
-        .filter(|l| stands_for(l, &target))
-        .map(|l| l.from.clone())
-        .collect();
-    without.links.retain(|l| !stands_for(l, &target));
-    if without.default_composition.as_ref() == Some(&target) {
-        without.default_composition = None;
-    }
-    let mut out = attempt(record, &without, file)?;
-    out.either_or = None;
     for side in [&mut out.file_first, &mut out.record_first] {
-        side.left_out.push(LeftOut::Composition(target.clone()));
-        side.left_out
-            .extend(from.iter().cloned().map(LeftOut::Link));
+        side.left_out.extend(removed.iter().cloned());
     }
     Ok(out)
+}
+
+/// The record's document without what it keeps only for reference, and what of
+/// the rest then has to go with it.
+fn usable(record: &VideoPresentation) -> (VideoPresentation, Vec<LeftOut>) {
+    let mut doc = record.clone();
+    let gone: HashSet<&GroupId> = (record.alternate_groups.iter())
+        .filter(|g| !g.provenance.is_actionable())
+        .map(|g| &g.id)
+        .collect();
+    doc.alternate_groups
+        .retain(|g| g.provenance.is_actionable());
+    doc.companion_groups
+        .retain(|g| g.provenance.is_actionable());
+    doc.links.retain(|l| {
+        l.provenance.is_actionable()
+            && !matches!(&l.to, LinkTarget::AlternateGroup(g) if gone.contains(g))
+    });
+    let mut left_out: Vec<LeftOut> = (record.links.iter())
+        .filter(|l| l.provenance.is_actionable())
+        .filter(|l| matches!(&l.to, LinkTarget::AlternateGroup(g) if gone.contains(g)))
+        .map(|l| LeftOut::Link(l.from.clone()))
+        .collect();
+    for t in &mut doc.tracks {
+        if (t.time_map.as_ref()).is_some_and(|m| !m.provenance.is_actionable()) {
+            t.time_map = None;
+        }
+    }
+    // Kept for reference: gone without a word.
+    let reference: Vec<CompositionId> = (doc.compositions.iter())
+        .filter(|c| !c.provenance.is_actionable())
+        .map(|c| c.id.clone())
+        .collect();
+    let silent = remove(&mut doc, &reference);
+    left_out.extend(silent.into_iter().filter(|x| matches!(x, LeftOut::Link(_))));
+    // In use, but drawing on a group that is not: gone, and said.
+    let stranded: Vec<CompositionId> = (doc.compositions.iter())
+        .filter(|c| {
+            c.views
+                .iter()
+                .any(|v| matches!(&v.source, ViewSource::AlternateGroup(g) if gone.contains(g)))
+        })
+        .map(|c| c.id.clone())
+        .collect();
+    left_out.extend(remove(&mut doc, &stranded));
+    (doc, left_out)
+}
+
+/// Takes these compositions out, with every link to them or to their views.
+fn remove(doc: &mut VideoPresentation, ids: &[CompositionId]) -> Vec<LeftOut> {
+    let ids: HashSet<&CompositionId> = ids.iter().collect();
+    let mut left_out: Vec<LeftOut> = (doc.compositions.iter())
+        .filter(|c| ids.contains(&c.id))
+        .map(|c| LeftOut::Composition(c.id.clone()))
+        .collect();
+    doc.compositions.retain(|c| !ids.contains(&c.id));
+    doc.links.retain(|l| {
+        let goes = match &l.to {
+            LinkTarget::Composition(c) | LinkTarget::View { composition: c, .. } => ids.contains(c),
+            _ => false,
+        };
+        if goes {
+            left_out.push(LeftOut::Link(l.from.clone()));
+        }
+        !goes
+    });
+    if (doc.default_composition.as_ref()).is_some_and(|d| ids.contains(d)) {
+        doc.default_composition = None;
+    }
+    left_out
 }
 
 fn stands_for(l: &Link, composition: &CompositionId) -> bool {
@@ -230,11 +292,12 @@ fn stands_for(l: &Link, composition: &CompositionId) -> bool {
         && matches!(&l.to, LinkTarget::Composition(c) if c == composition)
 }
 
-/// One comparison of `recorded`, the record's document or part of it.
+/// One comparison of `recorded`, the usable part of the record's document.
 fn attempt(
     record: &Record,
     recorded: &VideoPresentation,
     file: &FileFacts<'_>,
+    hybrid: bool,
 ) -> Result<Comparison, NotApplied> {
     let mut stated = file_document(file)?;
     let tracks = rename(&mut stated.document, record, recorded)?;
@@ -247,19 +310,14 @@ fn attempt(
     for note in &mut stated.notes {
         note.track = note.track.as_ref().map(renamed);
     }
-    let either_or = either_or(recorded, &stated.document);
+    stated.shown = stated.shown.iter().map(renamed).collect();
+    let found = hybrid.then(|| either_or(recorded, &stated)).flatten();
     let mut differences = Vec::new();
-    let file_first = build(
-        recorded,
-        &stated,
-        either_or.as_ref(),
-        false,
-        &mut differences,
-    );
-    let record_first = build(recorded, &stated, either_or.as_ref(), true, &mut Vec::new());
+    let file_first = build(recorded, &stated, found.as_ref(), false, &mut differences);
+    let record_first = build(recorded, &stated, found.as_ref(), true, &mut Vec::new());
     Ok(Comparison {
         differences,
-        either_or,
+        either_or: found.map(|h| h.target),
         notes: stated.notes,
         file_first,
         record_first,
@@ -269,6 +327,8 @@ fn attempt(
 /// What the file itself states.
 struct Stating {
     document: VideoPresentation,
+    /// The video tracks a player that knows nothing else shows.
+    shown: Vec<TrackId>,
     /// Video tracks whose timing the file states in a way the model cannot.
     unsupported: Vec<(TrackId, &'static str)>,
     notes: Vec<FileNote>,
@@ -279,6 +339,7 @@ fn file_document(file: &FileFacts<'_>) -> Result<Stating, NotApplied> {
     let asset = AssetId::new("file").map_err(|e| unreadable(e.to_string()))?;
     let mut notes = Vec::new();
     let mut unsupported = Vec::new();
+    let shown;
     let note = |code, track: String, value: Option<String>| FileNote {
         code,
         track: TrackId::new(track).ok(),
@@ -311,6 +372,11 @@ fn file_document(file: &FileFacts<'_>) -> Result<Stating, NotApplied> {
                 };
                 notes.push(note(n.code(), format!("track-{id}"), value));
             }
+            // The reader's own answer (decision D-071).
+            shown = (t.timed.translation.tracks.iter())
+                .filter(|p| p.shown)
+                .map(|p| p.track.clone())
+                .collect();
             t.timed.translation.presentation
         }
         FileFacts::Matroska(layout) => {
@@ -322,6 +388,14 @@ fn file_document(file: &FileFacts<'_>) -> Result<Stating, NotApplied> {
                     MkvNote::LanguageNotRecognised { entry, value, .. } => {
                         (*entry, Some(value.clone()))
                     }
+                    MkvNote::NameUnreadable { entry, .. } | MkvNote::NameTooLong { entry, .. } => {
+                        (*entry, None)
+                    }
+                    MkvNote::FlagOutOfRange {
+                        entry,
+                        element,
+                        value,
+                    } => (*entry, Some(format!("{element}={value}"))),
                     _ => continue,
                 };
                 // As the translation names it.
@@ -336,11 +410,13 @@ fn file_document(file: &FileFacts<'_>) -> Result<Stating, NotApplied> {
                     value,
                 ));
             }
+            shown = shown_in_matroska(&t.presentation);
             t.presentation
         }
     };
     Ok(Stating {
         document,
+        shown,
         unsupported,
         notes,
     })
@@ -439,8 +515,9 @@ fn rename(
             }
             c.id = as_recorded.id.clone();
         } else {
-            // Not to be taken for a composition only kept for reference.
-            let used: BTreeSet<CompositionId> = (recorded_doc.compositions.iter())
+            // Never the identifier of a composition that is not in use here:
+            // one kept for reference, or one left out.
+            let used: BTreeSet<CompositionId> = (record.document.compositions.iter())
                 .map(|c| c.id.clone())
                 .collect();
             let new = free(&c.id, &used, |c| {
@@ -468,18 +545,13 @@ fn rename(
 }
 
 /// The record's composition that the file's one layout answers to: the same
-/// identifier, else the default, else the first. Never a composition that is
-/// only kept for reference.
+/// identifier, else the default, else the first.
 fn counterpart<'a>(doc: &'a VideoPresentation, file: &CompositionId) -> Option<&'a Composition> {
-    let usable = || {
-        doc.compositions
-            .iter()
-            .filter(|c| c.provenance.is_actionable())
-    };
-    usable()
+    let all = || doc.compositions.iter();
+    all()
         .find(|c| c.id == *file)
-        .or_else(|| usable().find(|c| doc.default_composition.as_ref() == Some(&c.id)))
-        .or_else(|| usable().next())
+        .or_else(|| all().find(|c| doc.default_composition.as_ref() == Some(&c.id)))
+        .or_else(|| all().next())
 }
 
 // -------------------------------------------------------------------- hybrid
@@ -499,42 +571,56 @@ fn shown_by<'a>(doc: &'a VideoPresentation, c: &'a Composition) -> Vec<&'a Track
         .collect()
 }
 
-/// The video tracks the file has switched on: those of its layout, else, when
-/// it states none (Matroska), those not switched off.
-fn on_in(stated: &VideoPresentation) -> Vec<&TrackId> {
-    if let Some(c) = stated.compositions.first() {
-        return shown_by(stated, c);
-    }
-    (stated.tracks.iter())
-        .filter(|t| {
-            let enabled = t.mp4_header.as_ref().map(|h| h.is_enabled());
-            file_on(enabled, &t.raw, t.labels.as_ref()) != Some(false)
-        })
-        .map(|t| &t.id)
+/// The video tracks a Matroska file shows: enabled and not `FlagDefault` 0;
+/// the only enabled one is shown whatever its `FlagDefault`.
+fn shown_in_matroska(doc: &VideoPresentation) -> Vec<TrackId> {
+    let flag_off =
+        |raw: &[RawField], name: &str| raw.iter().any(|r| r.name == name && r.value == "0");
+    let enabled: Vec<_> = (doc.tracks.iter())
+        .filter(|t| !flag_off(&t.raw, "FlagEnabled"))
+        .collect();
+    let only = enabled.len() == 1;
+    (enabled.into_iter())
+        .filter(|t| only || !flag_off(&t.raw, "FlagDefault"))
+        .map(|t| t.id.clone())
         .collect()
 }
 
-/// The record's composition that a flattened picture, alone on in the file,
-/// stands in for.
-fn either_or(record: &VideoPresentation, stated: &VideoPresentation) -> Option<CompositionId> {
-    let [flat] = on_in(stated)[..] else {
+/// A hybrid's two choices.
+struct Hybrid {
+    /// The flattened picture the file shows.
+    flat: TrackId,
+    /// The composition it stands in for.
+    target: CompositionId,
+}
+
+/// The hybrid, only when it is unambiguous: the file shows exactly one picture,
+/// and the record says it stands in for exactly one composition, all of whose
+/// tracks are others of the file.
+fn either_or(record: &VideoPresentation, file: &Stating) -> Option<Hybrid> {
+    let [flat] = &file.shown[..] else {
         return None;
     };
-    let in_file: HashSet<&TrackId> = stated.tracks.iter().map(|t| &t.id).collect();
-    (record.links.iter())
-        .filter(|l| l.provenance.is_actionable() && l.kind == LinkKind::FallbackFor)
-        .filter(|l| l.from == *flat)
-        .find_map(|l| {
-            let LinkTarget::Composition(id) = &l.to else {
-                return None;
-            };
-            let c = record.compositions.iter().find(|c| c.id == *id)?;
-            let tracks = shown_by(record, c);
-            let off = !tracks.is_empty()
-                && c.provenance.is_actionable()
-                && tracks.iter().all(|t| *t != flat && in_file.contains(t));
-            off.then(|| id.clone())
+    let targets: BTreeSet<&CompositionId> = (record.links.iter())
+        .filter(|l| l.from == *flat && l.kind == LinkKind::FallbackFor)
+        .filter_map(|l| match &l.to {
+            LinkTarget::Composition(id) => Some(id),
+            _ => None,
         })
+        .collect();
+    let [target] = targets.into_iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let in_file: HashSet<&TrackId> = file.document.tracks.iter().map(|t| &t.id).collect();
+    let tracks = shown_by(
+        record,
+        record.compositions.iter().find(|c| c.id == *target)?,
+    );
+    let off = !tracks.is_empty() && tracks.iter().all(|t| *t != flat && in_file.contains(t));
+    off.then(|| Hybrid {
+        flat: flat.clone(),
+        target: target.clone(),
+    })
 }
 
 // ------------------------------------------------------------------ choosing
@@ -613,6 +699,57 @@ fn text_of(t: Tree) -> String {
     }
 }
 
+/// A Matroska role flag written as 0 states that this role, and no other, is
+/// absent: the record cannot fill it in.
+fn without_denied(
+    track: &TrackId,
+    raw: &[RawField],
+    (recorded, file_lists): (Option<&TrackLabels>, bool),
+    out: &mut TrackLabels,
+    prefer_record: bool,
+    differences: &mut Vec<Difference>,
+) {
+    let denied: Vec<Tree> = [
+        ("FlagForced", Role::Forced),
+        ("FlagHearingImpaired", Role::Sdh),
+        ("FlagVisualImpaired", Role::AudioDescription),
+        ("FlagCommentary", Role::Commentary),
+        ("FlagTextDescriptions", Role::Other),
+    ]
+    .into_iter()
+    .filter(|(name, _)| raw.iter().any(|r| r.name == *name && r.value == "0"))
+    .map(|(_, role)| tree(&role))
+    .collect();
+    let Some(Tree::List(record)) = recorded.and_then(roles_said) else {
+        return;
+    };
+    let claimed: Vec<Tree> = (record.iter())
+        .filter(|r| denied.contains(r))
+        .cloned()
+        .collect();
+    // Where the file lists roles of its own, the two lists already differ.
+    if !claimed.is_empty() && !file_lists {
+        differences.push(Difference {
+            group: PropertyGroup::Labels,
+            subject: Subject::Track(track.clone()),
+            file: Tree::Object(vec![(
+                "roles_absent".to_owned(),
+                Tree::List(claimed.clone()),
+            )]),
+            record: Tree::Object(vec![("roles".to_owned(), Tree::List(record))]),
+        });
+    }
+    if prefer_record || claimed.is_empty() {
+        return;
+    }
+    if let Some(roles) = &mut out.roles {
+        roles.value.retain(|r| !denied.contains(&tree(r)));
+        if roles.value.is_empty() {
+            out.roles = None;
+        }
+    }
+}
+
 /// What a track of the file says about being on or chosen: `false` for a
 /// track switched off, else a stated default.
 fn file_on(
@@ -667,6 +804,15 @@ fn labels_of(
         label!(original, "original", |l| said(&l.original).map(tree));
         label!(roles, "roles", roles_said);
         label!(title, "title", |l| said(&l.title).map(tree));
+        let file_lists = stated.and_then(roles_said).is_some();
+        without_denied(
+            track,
+            raw,
+            (recorded, file_lists),
+            out,
+            prefer_record,
+            differences,
+        );
     }
 
     let off = file_on(enabled, raw, None) == Some(false);
@@ -720,10 +866,6 @@ fn groups_of(
     differences: &mut Vec<Difference>,
 ) -> Vec<AlternateGroup> {
     let overlap = |a: &AlternateGroup, b: &AlternateGroup| !members(a).is_disjoint(&members(b));
-    let usable: Vec<&AlternateGroup> = recorded
-        .iter()
-        .filter(|g| g.provenance.is_actionable())
-        .collect();
     let mut differ = |group, subject: &GroupId, file: Tree, record: Tree| {
         differences.push(Difference {
             group,
@@ -734,13 +876,6 @@ fn groups_of(
     };
     let mut out = Vec::new();
     for r in recorded {
-        // A group only kept for reference never takes the place of the file's.
-        if !r.provenance.is_actionable() {
-            if !stated.iter().any(|s| overlap(s, r)) {
-                out.push(r.clone());
-            }
-            continue;
-        }
         let same = stated.iter().find(|s| members(s) == members(r));
         if let Some(s) = same {
             let mut g = r.clone();
@@ -769,7 +904,7 @@ fn groups_of(
     for s in stated {
         let held = out.iter().any(|g| overlap(g, s));
         // With the record preferred, its group takes the place of the file's.
-        let replaced = prefer_record && usable.iter().any(|r| overlap(r, s));
+        let replaced = prefer_record && recorded.iter().any(|r| overlap(r, s));
         if !held && !replaced {
             out.push(s.clone());
         }
@@ -789,10 +924,7 @@ fn links_of(
     differences: &mut Vec<Difference>,
 ) -> Vec<Link> {
     fn from<'a>(links: &'a [Link], t: &TrackId) -> Vec<&'a Link> {
-        links
-            .iter()
-            .filter(|l| l.from == *t && l.provenance.is_actionable())
-            .collect()
+        links.iter().filter(|l| l.from == *t).collect()
     }
     // The record's "either this one or those" link is kept whatever the file
     // states.
@@ -838,8 +970,8 @@ fn links_of(
         // Where both say the same, the record's links keep their detail.
         if file_wins && keys(&in_file) != keys(&in_record) {
             out.extend(in_file.into_iter().cloned());
-            // Links only kept for reference stay with them.
-            let stays = |l: &&Link| l.from == *t && (kept(l) || !l.provenance.is_actionable());
+            // The hybrid's own link stays with them.
+            let stays = |l: &&Link| l.from == *t && kept(l);
             out.extend(recorded.iter().filter(stays).cloned());
         } else {
             out.extend(recorded.iter().filter(|l| l.from == *t).cloned());
@@ -869,17 +1001,17 @@ fn placement(c: &Composition) -> Tree {
 fn compositions_of(
     record: &VideoPresentation,
     stated: &VideoPresentation,
-    either_or: Option<&CompositionId>,
+    either_or: Option<&Hybrid>,
     prefer_record: bool,
     differences: &mut Vec<Difference>,
     left_out: &mut Vec<LeftOut>,
 ) -> (Vec<Composition>, Option<CompositionId>) {
     let mut out = record.compositions.clone();
     let recorded_default = record.default_composition.clone();
-    if let Some(target) = either_or {
+    if let Some(hybrid) = either_or {
         let default = hybrid_default(
             record,
-            target,
+            hybrid,
             &mut out,
             prefer_record,
             differences,
@@ -893,12 +1025,7 @@ fn compositions_of(
     let Some(at) = out.iter().position(|c| c.id == file.id) else {
         // The record says nothing about a layout: the file's is used.
         out.push(file.clone());
-        let id = recorded_default
-            .filter(|d| {
-                let usable = |c: &Composition| c.id == *d && c.provenance.is_actionable();
-                record.compositions.iter().any(usable)
-            })
-            .unwrap_or_else(|| file.id.clone());
+        let id = recorded_default.unwrap_or_else(|| file.id.clone());
         return (out, Some(id));
     };
     let held = out[at].clone();
@@ -961,17 +1088,12 @@ fn compositions_of(
 /// picture together with what it stands in for is left out: never both.
 fn hybrid_default(
     record: &VideoPresentation,
-    target: &CompositionId,
+    Hybrid { flat, target }: &Hybrid,
     compositions: &mut Vec<Composition>,
     prefer_record: bool,
     differences: &mut Vec<Difference>,
     left_out: &mut Vec<LeftOut>,
 ) -> Option<CompositionId> {
-    let flat = record
-        .links
-        .iter()
-        .find(|l| l.provenance.is_actionable() && stands_for(l, target))
-        .map(|l| l.from.clone());
     let replaced: Vec<TrackId> = (record.compositions.iter())
         .filter(|c| c.id == *target)
         .flat_map(|c| shown_by(record, c))
@@ -979,10 +1101,8 @@ fn hybrid_default(
         .collect();
     compositions.retain(|c| {
         let shown = shown_by(record, c);
-        let both = c.id != *target
-            && c.provenance.is_actionable()
-            && flat.as_ref().is_some_and(|f| shown.contains(&f))
-            && shown.iter().any(|t| replaced.contains(t));
+        let both =
+            c.id != *target && shown.contains(&flat) && shown.iter().any(|t| replaced.contains(t));
         if both {
             left_out.push(LeftOut::Composition(c.id.clone()));
         }
@@ -994,19 +1114,17 @@ fn hybrid_default(
     if recorded == target {
         return Some(target.clone());
     }
-    let only_flat = record.compositions.iter().any(|c| {
-        c.id == *recorded
-            && shown_by(record, c)
-                .iter()
-                .all(|t| Some(*t) == flat.as_ref())
-    });
+    let only_flat = record
+        .compositions
+        .iter()
+        .any(|c| c.id == *recorded && shown_by(record, c).iter().all(|t| *t == flat));
     if only_flat {
         return Some(recorded.clone());
     }
     differences.push(Difference {
         group: PropertyGroup::OnOff,
         subject: Subject::Presentation,
-        file: tree(&flat),
+        file: tree(flat),
         record: tree(recorded),
     });
     let kept = compositions.iter().any(|c| c.id == *recorded);
@@ -1021,10 +1139,11 @@ fn hybrid_default(
 fn build(
     recorded: &VideoPresentation,
     file: &Stating,
-    either_or: Option<&CompositionId>,
+    hybrid: Option<&Hybrid>,
     prefer_record: bool,
     differences: &mut Vec<Difference>,
 ) -> Effective {
+    let either_or = hybrid.map(|h| &h.target);
     let stated = &file.document;
     let mut doc = recorded.clone();
     let mut left_out = Vec::new();
@@ -1043,7 +1162,7 @@ fn build(
         // The file's evidence is what the file says now.
         t.mp4_header = s.mp4_header.clone();
         t.raw = s.raw.clone();
-        let record_states = (t.time_map.as_ref()).is_some_and(|m| m.provenance.is_actionable());
+        let record_states = t.time_map.is_some();
         let cannot = file.unsupported.iter().find(|(id, _)| *id == t.id);
         if let Some((_, why)) = cannot {
             if record_states {
@@ -1167,7 +1286,7 @@ fn build(
                     _ => None,
                 })
                 .collect();
-            let together = shown.len() > 1 && g.provenance.is_actionable();
+            let together = shown.len() > 1;
             if together {
                 differences.push(Difference {
                     group: PropertyGroup::Groups,
@@ -1201,7 +1320,7 @@ fn build(
     let (compositions, default) = compositions_of(
         recorded,
         stated,
-        either_or,
+        hybrid,
         prefer_record,
         differences,
         &mut left_out,
@@ -1214,24 +1333,82 @@ fn build(
         &stated.links
     };
     let refused = place(&mut doc, compositions, links, preferred, &mut left_out);
-    for l in refused {
-        let file: Vec<_> = (stated.links.iter())
-            .filter(|s| s.kind == l.kind && matches!(s.to, LinkTarget::Track(_)))
-            .collect();
-        if matches!(l.to, LinkTarget::Track(_)) && !file.is_empty() && !stated.links.contains(&l) {
-            let shown = |l: &Link| json!({"from": l.from, "kind": l.kind, "to": l.to});
-            differences.push(Difference {
-                group: PropertyGroup::Links,
-                subject: Subject::Track(l.from.clone()),
-                file: tree(&file.iter().map(|l| shown(l)).collect::<Vec<_>>()),
-                record: tree(&[shown(&l)]),
-            });
-        }
-    }
+    conflicts(&doc.links, &stated.links, &refused, differences);
     doc.default_composition = default.filter(|d| doc.compositions.iter().any(|c| c.id == *d));
     Effective {
         document: doc,
         left_out,
+    }
+}
+
+/// A difference for each link of the record that the file's links leave no
+/// room for, naming only the file's links in the way: another target where a
+/// track may have one, or the chain that would close into a loop.
+fn conflicts(kept: &[Link], stated: &[Link], refused: &[Link], differences: &mut Vec<Difference>) {
+    let mut from: HashMap<(LinkKind, &TrackId), Vec<(&Link, &TrackId)>> = HashMap::new();
+    for l in kept {
+        if let LinkTarget::Track(to) = &l.to {
+            from.entry((l.kind, &l.from)).or_default().push((l, to));
+        }
+    }
+    let stated: HashSet<(LinkKind, &TrackId, &TrackId)> = (stated.iter())
+        .filter_map(|l| match &l.to {
+            LinkTarget::Track(to) => Some((l.kind, &l.from, to)),
+            _ => None,
+        })
+        .collect();
+    let in_file = |l: &Link| matches!(&l.to, LinkTarget::Track(to) if stated.contains(&(l.kind, &l.from, to)));
+    for l in refused {
+        let LinkTarget::Track(to) = &l.to else {
+            continue;
+        };
+        if in_file(l) {
+            continue;
+        }
+        let one_target = matches!(
+            l.kind,
+            LinkKind::DefaultSubtitles | LinkKind::ForcedSubtitles
+        );
+        let mut against: Vec<&Link> = Vec::new();
+        if one_target {
+            let same = from.get(&(l.kind, &l.from)).into_iter().flatten();
+            against.extend(same.map(|(l, _)| *l));
+        }
+        if matches!(l.kind, LinkKind::FallbackFor | LinkKind::ForcedSubtitles) {
+            // The shortest chain from the link's target back to its start.
+            let mut came: HashMap<&TrackId, &Link> = HashMap::new();
+            let mut queue = VecDeque::from([to]);
+            'search: while let Some(t) = queue.pop_front() {
+                for (step, next) in from.get(&(l.kind, t)).into_iter().flatten() {
+                    if *next == to || came.contains_key(next) {
+                        continue;
+                    }
+                    came.insert(next, step);
+                    if **next == l.from {
+                        break 'search;
+                    }
+                    queue.push_back(next);
+                }
+            }
+            let mut at = &l.from;
+            while let Some(step) = came.get(at) {
+                against.push(step);
+                at = &step.from;
+            }
+        }
+        let shown = |l: &Link| json!({"from": l.from, "kind": l.kind, "to": l.to});
+        let file: Vec<_> = (against.into_iter())
+            .filter(|l| in_file(l))
+            .map(shown)
+            .collect();
+        if !file.is_empty() {
+            differences.push(Difference {
+                group: PropertyGroup::Links,
+                subject: Subject::Track(l.from.clone()),
+                file: tree(&file),
+                record: tree(&[shown(l)]),
+            });
+        }
     }
 }
 

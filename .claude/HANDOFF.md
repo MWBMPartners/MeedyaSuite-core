@@ -14,6 +14,10 @@
 
 ## 0. CURRENT POSITION — read this first
 
+### Step 12 second review fixes (2026-12-31, same branch; **not yet re-reviewed**; the counts below it are superseded)
+
+Fixed: what a record keeps only for reference is in neither view (D-074); the hybrid exception only when unambiguous (one shown picture, one fallback composition), and nothing linked to a rejected alternative moves to the file's layout; a Matroska role flag of 0 keeps that role out (D-073); a refused link's difference names only the file's links in the way; unreadable or over-long titles and out-of-range flags are in `notes`. Other findings are on #205. Measured on macOS: 1594 / 2162 (`--all-features`), 0 failing; Linux 1586 / 2153 worked out. NOT RUN: Linux CI, Windows, real media files or tools.
+
 ### Step 12 review fixes (2026-12-31, same branch; **not yet re-reviewed**; counts in the step 12 note below are superseded)
 
 Fixed: labels chosen one by one (D-072); hybrid known for Matroska and limited to the stated fallback; the file's fallback wins an opposite one; a record group no longer undoes the file's layout; a timing the model cannot hold is not replaced by the record's; the record is validated; archival values never mask; switched-off tracks; unreadable languages told (`notes`); view ids and native evidence; identifier exhaustion is an error. Smaller points are on #205. Measured on macOS: 1594 / 2149 (`--all-features`), 0 failing; Linux 1586 / 2140 worked out.
