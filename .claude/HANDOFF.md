@@ -18,6 +18,10 @@
 
 Fixed: every read of an entry section checks the match again; part of a layout or a group is never kept as the whole (status `sidecar_only` for what lives only in `document`); a record with an unreadable document is not replaced; track IDs unique across the record; MP4 timing is in `written_against`; `raw` evidence comes from the output file; plus `RECORD_MINOR` written, newer-minor values passed over, whole `bpm` read and NaN/inf refused, undescribed tracks reported. Measured on macOS: 1594 / 2114 (`--all-features`), 0 failing; Linux 1586 / 2105 worked out. NOT RUN: Linux CI, Windows, real media tools, **Open (no issues opened yet):** unknown nested members and unknown document fields are dropped on replacing; repeated rows in `written_against.tracks` are not refused; language warnings from `document` are not passed on; edit lists of sound and subtitle tracks are not read, so not compared; the old `.meedya.json` digest is from a first read and an array-shaped newer version passes; unknown members of an old `.meedya.json` are dropped; `cargo doc` warnings.
 
+### Step 11 re-check fixes (2026-12-31; **not yet re-reviewed**; the counts below this note are superseded)
+
+A newer-minor record stored as ours keeps only this version's `written_against` values; an edit list's member order is not a change; MP4 `hdlr` evidence is taken track by track, and a Matroska track whose evidence cannot be read is an error. Measured on macOS: 1594 / 2116 (`--all-features`), 0 failing; Linux 1586 / 2107 worked out.
+
 ### Sidecar plan, step 11: the layout record (2026-12-31, branch `work/issue-140-170-171-sidecar-and-store`; **not yet reviewed**; format PROVISIONAL)
 
 `meedya-sidecar` feature `presentation`: `Record`, `embed_record`, `read_record`, `derive_record` (`src/presentation.rs`); D-063, D-064. Measured on macOS: 1594 / 2101 (`--all-features`), 0 failing; Linux 1586 / 2092 worked out. NOT RUN: Linux CI, Windows, real media tools (test files are built byte by byte). Next: steps 12 (comparison) and 13 (output plan). Known: `cargo doc -D warnings` on `meedya-sidecar` fails on the older ambiguous `[`scan`]` link in `lib.rs`.

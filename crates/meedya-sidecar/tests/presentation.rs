@@ -14,6 +14,7 @@ use common::*;
 use meedya_composition::capability::{Container, Target};
 use meedya_composition::isobmff::{read_layout, Mp4Layout};
 use meedya_composition::matroska::{read_tracks, MkvLayout};
+use meedya_composition::mp4_links::translate_layout_with_links;
 use meedya_composition::mp4_translate::translate_layout;
 use meedya_composition::output_plan::*;
 use meedya_composition::source_facts::SourceFacts;
@@ -716,6 +717,9 @@ fn a_newer_minor_may_record_more_and_is_written_as_ours() {
     let (mut other, at) = blank();
     embed_record(&mut other, &at, &got.record, &stamp()).unwrap();
     assert_eq!(section(&other).get("minor"), Some(&Tree::Int(0)));
+    // What was written as this version reads back against the same file.
+    let back = read_record(&other, &at, &facts).unwrap().unwrap();
+    assert!(back.notes.is_empty(), "{:?}", back.notes);
 }
 
 #[test]
@@ -865,4 +869,63 @@ fn a_layout_the_plan_leaves_out_is_removed_though_every_track_stays() {
     assert!(record.document.compositions.is_empty());
     assert!(record.document.default_composition.is_none());
     assert_eq!(states(&record, "composition"), ["archival_only"]);
+}
+
+/// The member `name` of an object, to change it.
+fn member_mut<'a>(tree: &'a mut Tree, name: &str) -> &'a mut Tree {
+    match tree {
+        Tree::Object(m) => &mut m.iter_mut().find(|(n, _)| n == name).unwrap().1,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_order_of_an_edit_lists_members_is_not_a_change() {
+    let file = timed(1000, 0);
+    let facts = FileFacts::Mp4(&file);
+    let doc = translate_layout(AssetId::new("f").unwrap(), &file)
+        .unwrap()
+        .presentation;
+    let mut record = Record::new(doc, &facts).unwrap();
+    let Tree::List(tracks) = member_mut(&mut record.written_against, "tracks") else {
+        panic!("no tracks");
+    };
+    let Tree::Object(list) = member_mut(&mut tracks[0], "edit_list") else {
+        panic!("no edit list");
+    };
+    list.reverse();
+    assert_eq!(list[0].0, "entries");
+    let (mut m, at) = blank();
+    embed_record(&mut m, &at, &record, &stamp()).unwrap();
+    assert!(read_record(&m, &at, &facts).unwrap().is_some());
+}
+
+#[test]
+fn a_fault_elsewhere_in_the_file_loses_no_evidence() {
+    let read = |tracks: &[(u32, &[u8; 4])]| {
+        let mut mvhd = vec![0; 12];
+        mvhd.extend(1000u32.to_be_bytes());
+        mvhd.extend([0; 20]);
+        mvhd.extend(mat());
+        mvhd.extend([0; 28]);
+        let mut moov = bx(b"mvhd", &mvhd);
+        for (id, handler) in tracks {
+            moov.extend(trak(*id, 0, handler));
+        }
+        let file = [bx(b"ftyp", b"isom\0\0\x02\0"), bx(b"moov", &moov)].concat();
+        read_layout(&file).unwrap()
+    };
+    let clean = read(&[(1, b"vide"), (2, b"clcp")]);
+    let doc = translate_layout_with_links(AssetId::new("f").unwrap(), &clean)
+        .unwrap()
+        .timed
+        .translation
+        .presentation;
+    let evidence = doc.companion_tracks[0].raw.clone();
+    assert_eq!(evidence, [RawField::new("hdlr", "clcp")]);
+    // Two other video tracks with one number: the whole file no longer
+    // translates.
+    let faulty = read(&[(1, b"vide"), (2, b"clcp"), (3, b"vide"), (3, b"vide")]);
+    let record = Record::new(doc, &FileFacts::Mp4(&faulty)).unwrap();
+    assert_eq!(record.document.companion_tracks[0].raw, evidence);
 }

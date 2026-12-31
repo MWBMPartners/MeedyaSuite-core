@@ -29,7 +29,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use meedya_composition::isobmff::{Mp4Layout, VideoTrackFacts};
 use meedya_composition::matroska::{MkvLayout, MkvTrackFacts};
 use meedya_composition::mkv_translate::translate_matroska;
-use meedya_composition::mp4_links::translate_layout_with_links;
 use meedya_composition::output_plan::{Disposition, ItemRef, LossCode, OutputPlan};
 use meedya_composition::{
     from_json, rebind, to_json, AssetId, DocumentError, LinkTarget, Mp4TrackHeader, NativeTrackId,
@@ -319,8 +318,9 @@ struct Observed {
     stream_index: Option<u64>,
     header: Option<Mp4TrackHeader>,
     values: Vec<(String, Tree)>,
-    /// The evidence the file's own reader keeps for this track.
-    raw: Vec<RawField>,
+    /// The evidence the file's own reader keeps for this track; `None` when
+    /// it could not be read.
+    raw: Option<Vec<RawField>>,
 }
 
 fn int(n: impl TryInto<i64>) -> Tree {
@@ -338,7 +338,7 @@ fn mp4_track(id: u32, kind: TrackKind, header: &Mp4TrackHeader) -> Observed {
         kind,
         stream_index: None,
         header: Some(header.clone()),
-        raw: Vec::new(),
+        raw: Some(Vec::new()),
         values: vec![
             ("layer".into(), int(header.layer)),
             ("flags".into(), int(header.flags)),
@@ -417,34 +417,38 @@ fn mkv_track(t: &MkvTrackFacts, uid: u64) -> Observed {
         stream_index: Some((t.entry as u64).saturating_sub(1)),
         header: None,
         values,
-        raw: Vec::new(),
+        raw: None,
     }
 }
 
-/// Each track's raw evidence, as a fresh reading of the file gives it.
-fn raw_evidence(file: &FileFacts<'_>) -> Vec<(NativeTrackId, Vec<RawField>)> {
-    let Ok(asset) = AssetId::new("file") else {
-        return Vec::new();
-    };
-    let document = match file {
-        FileFacts::Mp4(layout) => translate_layout_with_links(asset, layout)
-            .ok()
-            .map(|t| t.timed.translation.presentation),
-        FileFacts::Matroska(layout) => translate_matroska(asset, layout)
-            .ok()
-            .map(|t| t.presentation),
-    };
-    let Some(doc) = document else {
-        return Vec::new();
-    };
+/// Each Matroska track's raw evidence, as a fresh reading of the file gives
+/// it. `None` when the file could not be translated.
+fn matroska_evidence(layout: &MkvLayout) -> Option<HashMap<NativeTrackId, Vec<RawField>>> {
+    let asset = AssetId::new("file").ok()?;
+    let doc = translate_matroska(asset, layout).ok()?.presentation;
     let video = doc.tracks.into_iter().map(|t| (t.native_id, t.raw));
     let other = doc
         .companion_tracks
         .into_iter()
         .map(|t| (t.native_id, t.raw));
-    video
-        .chain(other)
-        .filter_map(|(id, raw)| Some((id?, raw)))
+    let all = video.chain(other);
+    Some(all.filter_map(|(id, raw)| Some((id?, raw))).collect())
+}
+
+/// The raw evidence of one MP4 or MOV track that is not video: its handler,
+/// spelled as `mp4_links` spells it. Taken track by track, so that a fault
+/// elsewhere in the file loses nothing.
+fn handler_evidence(handler: Option<[u8; 4]>) -> Vec<RawField> {
+    let text = |h: [u8; 4]| {
+        if h.iter().all(|b| (0x20..0x7F).contains(b)) {
+            h.iter().map(|b| char::from(*b)).collect()
+        } else {
+            format!("0x{:08X}", u32::from_be_bytes(h))
+        }
+    };
+    handler
+        .map(|h| RawField::new("hdlr", text(h)))
+        .into_iter()
         .collect()
 }
 
@@ -465,7 +469,9 @@ fn observe(file: &FileFacts<'_>) -> Vec<Observed> {
                     }
                     _ => TrackKind::Other,
                 };
-                mp4_track(t.track_id, kind, &t.header)
+                let mut o = mp4_track(t.track_id, kind, &t.header);
+                o.raw = Some(handler_evidence(t.handler.map(|h| h.0)));
+                o
             });
             video.chain(other).collect()
         }
@@ -475,10 +481,11 @@ fn observe(file: &FileFacts<'_>) -> Vec<Observed> {
             .filter_map(|t| t.track_uid.map(|uid| mkv_track(t, uid)))
             .collect(),
     };
-    let evidence: HashMap<_, _> = raw_evidence(file).into_iter().collect();
-    for o in &mut observed {
-        if let Some(raw) = evidence.get(&o.id) {
-            o.raw.clone_from(raw);
+    if let FileFacts::Matroska(layout) = file {
+        if let Some(evidence) = matroska_evidence(layout) {
+            for o in &mut observed {
+                o.raw = evidence.get(&o.id).cloned();
+            }
         }
     }
     observed
@@ -634,7 +641,11 @@ impl Record {
                 id: id.clone(),
                 stream_index_seen: one.stream_index,
             });
-            evidence.push((one.header.clone(), one.raw.clone()));
+            let raw = one
+                .raw
+                .clone()
+                .ok_or_else(|| fault("its details could not be read from the file"))?;
+            evidence.push((one.header.clone(), raw));
             found.push((track, one));
         }
         let against = written_against(file, &found);
@@ -683,7 +694,10 @@ impl Record {
             ("draft".to_owned(), Tree::Bool(true)),
             ("document".to_owned(), document_tree(&self.document)?),
             ("mapping".to_owned(), Tree::List(mapping)),
-            ("written_against".to_owned(), self.written_against.clone()),
+            (
+                "written_against".to_owned(),
+                version_1_values(&self.written_against),
+            ),
             ("status".to_owned(), Tree::List(self.status.clone())),
         ];
         if let Some(original) = &self.original {
@@ -692,6 +706,46 @@ impl Record {
         members.push(("essential".into(), Tree::List(Vec::new())));
         Ok(Tree::Object(members))
     }
+}
+
+/// The members of `tree` that are named in `names`, in their order.
+fn only(tree: &Tree, names: &[&str]) -> Tree {
+    match tree {
+        Tree::Object(members) => Tree::Object(
+            members
+                .iter()
+                .filter(|(n, _)| names.contains(&n.as_str()))
+                .cloned()
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `written_against` with only the values [`RECORD_MINOR`] defines. A record
+/// written as that version must not carry a newer one's, which its own reader
+/// would take for a change to the file.
+fn version_1_values(written_against: &Tree) -> Tree {
+    let top = [&MOVIE_FIELDS[..], &["tracks"]].concat();
+    let mut out = only(written_against, &top);
+    let Tree::Object(members) = &mut out else {
+        return out;
+    };
+    for (_, value) in members.iter_mut().filter(|(n, _)| n == "tracks") {
+        let Tree::List(tracks) = value else {
+            continue;
+        };
+        for track in tracks {
+            *track = only(track, TRACK_FIELDS);
+            let Tree::Object(values) = track else {
+                continue;
+            };
+            for (_, list) in values.iter_mut().filter(|(n, _)| n == "edit_list") {
+                *list = only(list, &["version", "entries"]);
+            }
+        }
+    }
+    out
 }
 
 fn serde_tree<T: serde::Serialize>(value: &T) -> Result<Tree, RecordError> {
@@ -834,6 +888,21 @@ fn parse_record(held: &Tree, minor: i64) -> Result<Record, NotApplied> {
     })
 }
 
+/// Whether two values say the same: the members of an object in any order,
+/// the items of a list in theirs.
+fn same(a: &Tree, b: &Tree) -> bool {
+    match (a, b) {
+        (Tree::Object(x), Tree::Object(_)) => {
+            let Tree::Object(y) = b else { return false };
+            x.len() == y.len() && x.iter().all(|(n, v)| b.get(n).is_some_and(|w| same(v, w)))
+        }
+        (Tree::List(x), Tree::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w))
+        }
+        _ => a == b,
+    }
+}
+
 /// The differences between what was recorded and what the file holds now, and
 /// whether recorded values were passed over. That happens only for a `newer`
 /// minor version, whose added values this code cannot check.
@@ -842,7 +911,11 @@ fn compare(recorded: &Tree, now: &Tree, newer: bool) -> (Vec<Changed>, bool) {
     let mut passed_over = false;
     let differ =
         |out: &mut Vec<Changed>, track: Option<&TrackId>, field: &str, a, b: Option<&Tree>| {
-            if a != b {
+            let equal = match (a, b) {
+                (Some(a), Some(b)) => same(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !equal {
                 out.push(Changed {
                     track: track.cloned(),
                     field: field.to_owned(),

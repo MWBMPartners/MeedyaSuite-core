@@ -1367,3 +1367,9 @@ Merged the model, sidecar and companion lanes with merge commits; conflicts were
 
 - Both reviews' must-fix findings on `meedya-sidecar` (entry lookup, partial layouts, unreadable documents, shared track IDs, timing, raw evidence) and the cheap ones; each with a test seen to fail when its fix was taken out.
 - Measured on macOS: 1594 default, 2114 `--all-features`, 0 failing.
+
+---
+
+## 2026-12-31 — step 11 re-check findings fixed (not yet re-reviewed)
+
+- Three findings on `meedya-sidecar` `presentation`: newer-minor values on storing, edit-list member order, evidence lost when the whole file would not translate. Measured on macOS: 1594 default, 2116 `--all-features`, 0 failing.
