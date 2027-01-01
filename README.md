@@ -209,3 +209,7 @@ MIT. See [LICENSE](LICENSE).
 ## Media preservation planning
 
 See [the application media preservation requirements](docs/media-preservation-integration.md) for proposed responsibilities, native caption protection, timelines, metadata, track relationships and verification. These are development requirements, not claims of implemented support.
+
+## Shared language and track policy targets
+
+The [media track policy plan](docs/media-track-policy-plan.md) covers shared language display names, track identity and audio fallback relationships for the Suite. The Core supplies typed contracts and reference data for consuming apps to implement.

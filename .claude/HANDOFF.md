@@ -12,6 +12,16 @@
 
 ---
 
+## Older note: 23 November 2026 — MacRemuxHelper adoption planning
+
+Local branch `feature/work-in-progress` at `aad49c7`. The adoption goals and acceptance checks are in `docs/media-track-policy-plan.md` and [MeedyaSuite-core #112](https://github.com/MWBMPartners/MeedyaSuite-core/issues/112). Next is review of the planning diff and the shared fixture contract. Existing application work is still in flight.
+
+## Older note: 20 November 2026 planning update
+
+The local documentation update is on `feature/work-in-progress` at `aad49c7`. The goals and next steps are in `docs/media-track-policy-plan.md` and [plan #112](https://github.com/MWBMPartners/MeedyaSuite-core/issues/112), with language display in #99. This is planning work. Existing implementation work stays on its current branch. Next session starts with review of the documentation diff, then the fixture and implementation sequence in the plan. Push and PR decisions wait for the owner.
+
+---
+
 ## 0. CURRENT POSITION — read this first
 
 ### Owner-requested multiview and video composition (2026-12-27; queued, not implemented)
